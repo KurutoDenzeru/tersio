@@ -178,7 +178,7 @@
       },
       "pstackDefault": {
         "type": "enum",
-        "description": "Session-start default; every combo preset above off turns it on",
+        "description": "Session-start default; independent of the combo preset",
         "values": [
           "inherit",
           "off",

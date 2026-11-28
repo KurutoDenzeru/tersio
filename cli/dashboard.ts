@@ -241,6 +241,7 @@ export interface DashboardOptions {
   bind?: string | null;
   /** Supervise the server in a child that restarts on source change. */
   watch?: boolean;
+  embedded?: boolean;
   open: boolean;
   exportFile: string | null;
   /** The resolved display currency: --currency, then the stored default, then USD. */
@@ -1190,6 +1191,7 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
   const hasSource = existsSync(path.join(findPackageRoot(path.dirname(fileURLToPath(import.meta.url))), 'tersio.ts'));
   const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   if (
+    !options.embedded &&
     (options.watch || (shouldAutoWatch(hasSource, tty) && !options.exportFile)) &&
     process.env.TERSIO_DASHBOARD_CHILD !== '1'
   ) {
@@ -1541,29 +1543,29 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       const body = file
         ? readSessionTrace(file)
         : {
-            sessionFile: '',
-            project: '',
-            title: '',
-            cwd: '',
-            startedAt: 0,
-            endedAt: 0,
-            tracks: [],
-            markers: [],
-            summary: {
-              wallMs: 0,
-              modelMs: 0,
-              toolMs: 0,
-              idleMs: 0,
-              turns: 0,
-              requests: 0,
-              toolCalls: 0,
-              agents: 0,
-              totalTokens: 0,
-              costUsd: 0,
-            },
-            toolStats: [],
-            truncated: false,
-          };
+          sessionFile: '',
+          project: '',
+          title: '',
+          cwd: '',
+          startedAt: 0,
+          endedAt: 0,
+          tracks: [],
+          markers: [],
+          summary: {
+            wallMs: 0,
+            modelMs: 0,
+            toolMs: 0,
+            idleMs: 0,
+            turns: 0,
+            requests: 0,
+            toolCalls: 0,
+            agents: 0,
+            totalTokens: 0,
+            costUsd: 0,
+          },
+          toolStats: [],
+          truncated: false,
+        };
       json(res, 200, body);
       return;
     }
@@ -1699,15 +1701,21 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       sockets.add(socket);
       socket.on('close', () => sockets.delete(socket));
     });
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
+    if (!options.embedded) {
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+    }
     const onListening = (boundPort: number): void => {
+      const url = `http://127.0.0.1:${boundPort}`;
+      if (options.embedded) {
+        process.stderr.write(`[ok] Dashboard live → ${url}\n`);
+        return;
+      }
       try {
         process.title = 'tersio dashboard';
       } catch {
         /* non-POSIX shells keep node */
       }
-      const url = `http://127.0.0.1:${boundPort}`;
       console.log(`[ok] Dashboard live → ${url} (Ctrl-C to stop)`);
       for (const lan of lanUrls(boundPort, listenHost)) {
         console.log(`[lan] ${lan}`);
