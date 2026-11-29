@@ -2,9 +2,9 @@
 // omp model route. Nothing here starts a proxy; headroom's own install does that.
 import fs from 'node:fs';
 import path from 'node:path';
-import { homeDir } from './utils.ts';
-import { hostCap } from './host-caps.ts';
-import { sqliteRead } from './sqlite.ts';
+import {homeDir} from './utils.ts';
+import {hostCap} from './host-caps.ts';
+import {sqliteRead} from './sqlite.ts';
 
 /** Headroom's default proxy port, written into the durable config of the tools its init omits. */
 export const HEADROOM_PORT = 8787;
@@ -344,6 +344,7 @@ function proxyApiPath(api: string): '' | '/v1' {
 export function isHeadroomCompatibleApi(api: string): boolean {
   return /anthropic|openai|google-gemini-cli/i.test(api);
 }
+
 /** The provider blocks in omp's models.yml, with line numbers for a surgical baseUrl rewrite. */
 function ompProviderBlocks(text: string): OmpProviderBlock[] {
   const lines = text.split(/\r?\n/);
@@ -688,7 +689,9 @@ export function routeOmpModel(model: string, port: number = HEADROOM_PORT): bool
   const baseUrl = `http://127.0.0.1:${port}${proxyApiPath(endpoint.api)}`;
   const blockLines = [`  ${endpoint.provider}:`];
   // A mixed-dialect provider must keep model-level API selection from its catalog.
-  if (!ompProviderIsMultiDialect(endpoint.provider)) blockLines.push(`    api: ${endpoint.api}`);
+  // OMP 19.3 removed Gemini CLI, but older versions resolve its API from the built-in catalog.
+  if (endpoint.api !== 'google-gemini-cli' && !ompProviderIsMultiDialect(endpoint.provider))
+    blockLines.push(`    api: ${endpoint.api}`);
   blockLines.push(`    # tersio-headroom-upstream: ${endpoint.baseUrl}`, `    baseUrl: ${baseUrl}`);
   const lines = text.split(/\r?\n/);
   const at = lines.findIndex((line) => /^providers:\s*$/.test(line));

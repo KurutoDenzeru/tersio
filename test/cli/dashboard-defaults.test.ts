@@ -1,15 +1,24 @@
-import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {type ChildProcess, spawn} from 'node:child_process';
+import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { expect, test } from 'vitest';
+import {fileURLToPath} from 'node:url';
+import {expect, test, vi} from 'vitest';
 
-import { withResolvers } from '../../extensions/shared/utils.ts';
+import {resolveHostBinary, withResolvers} from '../../extensions/shared/utils.ts';
+import {fakeExecutable} from '../helpers/env.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const installer = path.join(root, 'dist', 'tersio.js');
+
+function sourceCli(): { runtime: string; entry: string } {
+  const runtime = process.versions.bun
+    ? process.execPath
+    : resolveHostBinary(process.platform === 'win32' ? 'bun.exe' : 'bun');
+  if (!runtime) throw new Error('Bun is required for source dashboard repair tests');
+  return { runtime, entry: path.join(root, 'tersio.ts') };
+}
 
 function serverEnv(home: string): NodeJS.ProcessEnv {
   return {
@@ -36,9 +45,60 @@ function serverEnv(home: string): NodeJS.ProcessEnv {
   };
 }
 
+function repairFixture(home: string, exitCode = 0): { env: NodeJS.ProcessEnv; started: string; release: string } {
+  const bin = path.join(home, 'bin');
+  const script = path.join(home, 'fake-npm.cjs');
+  const started = path.join(home, 'npm-started');
+  const release = path.join(home, 'npm-release');
+  writeFileSync(
+    script,
+    `const fs = require('node:fs');
+const release = process.env.TERSIO_TEST_NPM_RELEASE;
+const finish = () => {
+  if (!fs.existsSync(release)) return;
+  watcher.close();
+  process.exit(${exitCode});
+};
+const watcher = fs.watch(require('node:path').dirname(release), finish);
+fs.writeFileSync(process.env.TERSIO_TEST_NPM_STARTED, '');
+finish();
+`,
+  );
+  fakeExecutable(bin, 'npm', `exec "${process.execPath}" "${script}"`, `"${process.execPath}" "${script}"`);
+  const codex = fakeExecutable(bin, 'codex', 'echo codex 0.0.0', 'echo codex 0.0.0');
+  return {
+    started,
+    release,
+    env: {
+      ...serverEnv(home),
+      PATH: bin,
+      TERSIO_RUNTIME: 'node',
+      TERSIO_TEST_NPM_STARTED: started,
+      TERSIO_TEST_NPM_RELEASE: release,
+      PI_CODING_AGENT: 'true',
+      PI_CODING_AGENT_DIR: path.join(home, '.pi', 'agent'),
+      PIG_HOME: path.join(home, '.pig'),
+      PIG_CODING_AGENT_DIR: path.join(home, '.pig', 'agent'),
+      PIG_USE_PI_DIRS: '0',
+      DSH_HOME: path.join(home, '.dsh'),
+      CODEX_HOME: path.join(home, '.codex'),
+      CODEX_CLI_PATH: codex,
+      TERSIO_HEADROOM_BIN: path.join(home, 'no-headroom'),
+      CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+      LOCALAPPDATA: path.join(home, 'localappdata'),
+      APPDATA: path.join(home, 'appdata'),
+    },
+  };
+}
+
 // A real child process needs wall-clock watchdogs; fake timers cannot drive its startup or exit.
-function startDashboard(home: string): Promise<{ child: ChildProcess; url: string }> {
+function startDashboard(
+  home: string,
+  env = serverEnv(home),
+  source = false,
+): Promise<{ child: ChildProcess; url: string }> {
   return new Promise((resolve, reject) => {
+    const program = source ? sourceCli() : { runtime: process.execPath, entry: installer };
     let settled = false;
     let out = '';
     const done = (fn: () => void): void => {
@@ -47,9 +107,9 @@ function startDashboard(home: string): Promise<{ child: ChildProcess; url: strin
       clearTimeout(timer);
       fn();
     };
-    const child = spawn(process.execPath, [installer, 'dashboard', '--port', '0'], {
+    const child = spawn(program.runtime, [program.entry, 'dashboard', '--port', '0'], {
       cwd: root,
-      env: serverEnv(home),
+      env,
     });
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
@@ -143,12 +203,14 @@ type McpScenario = 'dashboard' | 'plain' | 'unavailable';
 async function exerciseMcp(
   args: string[],
   scenario: McpScenario,
-  options: { blockedPort?: number; terminate?: boolean } = {},
+  options: { blockedPort?: number; terminate?: boolean; repairExitCode?: number } = {},
 ): Promise<void> {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-mcp-dashboard-'));
-  const child = spawn(process.execPath, [installer, ...args], {
+  const repair = options.repairExitCode === undefined ? undefined : repairFixture(home, options.repairExitCode);
+  const program = repair ? sourceCli() : { runtime: process.execPath, entry: installer };
+  const child = spawn(program.runtime, [program.entry, ...args], {
     cwd: root,
-    env: { ...serverEnv(home), ...(options.terminate ? { TERSIO_RUNTIME: 'node' } : {}) },
+    env: { ...(repair?.env ?? serverEnv(home)), ...(options.terminate ? { TERSIO_RUNTIME: 'node' } : {}) },
   });
   let stdout = '';
   let stderr = '';
@@ -194,6 +256,7 @@ async function exerciseMcp(
     check();
     return promise;
   };
+  let pendingRepair: Promise<Response> | undefined;
   try {
     let url: string | undefined;
     if (scenario === 'dashboard') {
@@ -221,6 +284,23 @@ async function exerciseMcp(
       const response = await fetch(`${url}/api/build`, { signal: AbortSignal.timeout(5_000) });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual(expect.objectContaining({ id: expect.any(String) }));
+      if (repair) {
+        pendingRepair = fetch(`${url}/doctor/fix`, { method: 'POST', signal: AbortSignal.timeout(12_000) });
+        await vi.waitFor(() => expect(existsSync(repair.started)).toBe(true), { timeout: 10_000, interval: 20 });
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list' })}\n`);
+        await waitForOutput(() => stdout.includes('"id":4'));
+        writeFileSync(repair.release, '');
+        const fixed = await pendingRepair;
+        expect(fixed.status).toBe(200);
+        expect(await fixed.json()).toEqual({
+          ok: options.repairExitCode === 0,
+          failed: options.repairExitCode === 0 ? [] : ['ponytail'],
+        });
+        await waitForOutput(() =>
+          stderr.includes(options.repairExitCode === 0 ? '[ok] ponytail' : '[fail] ponytail'),
+        );
+        expect(stderr).toContain('Doctor --fix: restoring plugin extension files');
+      }
     }
 
     if (options.terminate) child.kill('SIGTERM');
@@ -235,8 +315,8 @@ async function exerciseMcp(
     }
     expect(stdout.endsWith('\n')).toBe(true);
     const messages: unknown[] = stdout.slice(0, -1).split('\n').map((line) => JSON.parse(line));
-    expect(messages).toHaveLength(3);
-    expect(messages).toMatchObject([
+    expect(messages).toHaveLength(repair ? 4 : 3);
+    expect(messages.slice(0, 3)).toMatchObject([
       { jsonrpc: '2.0', id: 1, result: { serverInfo: { name: 'tersio' } } },
       {
         jsonrpc: '2.0',
@@ -259,6 +339,7 @@ async function exerciseMcp(
         result: { resources: [{ uri: 'tersio://settings' }, { uri: 'tersio://hosts' }] },
       },
     ]);
+    if (repair) expect(messages[3]).toMatchObject({ jsonrpc: '2.0', id: 4, result: { tools: expect.any(Array) } });
     if (scenario === 'plain') {
       expect(stderr).not.toContain('[ok] Dashboard live');
       expect(stderr).not.toContain('[warn] MCP dashboard unavailable:');
@@ -273,6 +354,8 @@ async function exerciseMcp(
       }
     }
   } finally {
+    if (repair) writeFileSync(repair.release, '');
+    if (pendingRepair) await pendingRepair.catch(() => undefined);
     child.stdin.destroy();
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
@@ -283,6 +366,39 @@ async function exerciseMcp(
 
 test('MCP optionally serves the dashboard and closes it when stdin ends', async () => {
   await exerciseMcp(['mcp', '--dashboard', '--port', '0'], 'dashboard');
+}, 25_000);
+
+test.each([0, 1])('MCP doctor repair keeps stdout valid during npm exit %i', async (repairExitCode) => {
+  await exerciseMcp(['mcp', '--dashboard', '--port', '0', '--verbose'], 'dashboard', { repairExitCode });
+}, 25_000);
+
+test('standalone dashboard keeps doctor repair logs on stdout', async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-repair-'));
+  try {
+    const repair = repairFixture(home);
+    const { child, url } = await startDashboard(home, repair.env, true);
+    let stdout = '';
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+    let pendingRepair: Promise<Response> | undefined;
+    try {
+      pendingRepair = fetch(`${url}/doctor/fix`, { method: 'POST', signal: AbortSignal.timeout(12_000) });
+      await vi.waitFor(() => expect(existsSync(repair.started)).toBe(true), { timeout: 10_000, interval: 20 });
+      writeFileSync(repair.release, '');
+      const fixed = await pendingRepair;
+      expect(fixed.status).toBe(200);
+      expect(await fixed.json()).toEqual({ ok: true, failed: [] });
+      await vi.waitFor(() => expect(stdout).toContain('[ok] ponytail'), { timeout: 5_000, interval: 20 });
+      expect(stdout).toContain('Doctor --fix: restoring plugin extension files');
+    } finally {
+      writeFileSync(repair.release, '');
+      if (pendingRepair) await pendingRepair.catch(() => undefined);
+      await stopDashboard(child);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 }, 25_000);
 
 test('MCP without the dashboard flag stays on stdio', async () => {
