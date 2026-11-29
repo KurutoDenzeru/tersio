@@ -287,6 +287,11 @@ test('routes a compatible provider with no models.yml block, then aborts that on
       expect.objectContaining({ provider: 'openrouter', baseUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:8787/) }),
     );
     expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toContain('  openrouter:\n');
+
+    // The abort exists to keep this one request off the wire; the route it wrote must serve the resend.
+    h.abort.mockClear();
+    await h.emit('before_provider_request');
+    expect(h.abort).not.toHaveBeenCalled();
   });
 });
 
