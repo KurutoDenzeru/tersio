@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
-import { withHome } from '../helpers/env.ts';
+import {afterEach, describe, expect, test} from 'vitest';
+import {withHome} from '../helpers/env.ts';
 import {
   codexRouteFrom,
   defaultOmpModel,
@@ -14,10 +14,10 @@ import {
   readHeadroomRoute,
   sameProxyEndpoint,
 } from '../../extensions/shared/headroom-routing.ts';
-import { routeOmpDefaultModel, routeOmpModel } from '../../extensions/shared/headroom-proxy.ts';
-import { headroomRouteUpstreams } from '../../extensions/shared/headroom-routes.ts';
-import { ensureAgentProviderRoute } from '../../extensions/shared/headroom-agent.ts';
-import { sqliteAvailable, sqliteExec } from '../../extensions/shared/sqlite.ts';
+import {routeOmpDefaultModel, routeOmpModel} from '../../extensions/shared/headroom-proxy.ts';
+import {headroomRouteUpstreams} from '../../extensions/shared/headroom-routes.ts';
+import {ensureAgentProviderRoute} from '../../extensions/shared/headroom-agent.ts';
+import {sqliteAvailable, sqliteExec} from '../../extensions/shared/sqlite.ts';
 
 const PROXY = 'http://127.0.0.1:8787/';
 const MODELS = `providers:
@@ -348,6 +348,41 @@ insert into model_cache (provider_id, version, updated_at, models) values ('comm
     expect(written).toContain('  commandcode:\n    api: openai-completions\n');
     expect(written).toContain('# tersio-headroom-upstream: https://api.commandcode.ai/provider/v1');
     expect(readHeadroomRoute('omp', PROXY).routed).toBe(true);
+  });
+
+  test('keeps a Gemini CLI catalog route without writing the removed OMP API', () => {
+    if (!sqliteAvailable()) return;
+    const model = 'google-antigravity/gemini-demo';
+    const dir = tempAgentDir(MODELS, `modelRoles:\n  default: ${model}\n`);
+    const cache = CACHE_SCHEMA.replaceAll('commandcode', 'google-antigravity')
+      .replace('deepseek/deepseek-v4.1-flash', 'gemini-demo')
+      .replace('openai-completions', 'google-gemini-cli')
+      .replace('https://api.google-antigravity.ai/provider/v1', 'https://daily-cloudcode-pa.googleapis.com');
+    sqliteExec(path.join(dir, 'models.db'), cache);
+
+    expect(routeOmpModel(model, 8787)).toBe(true);
+    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(
+      MODELS.replace(
+        'providers:\n',
+        'providers:\n  google-antigravity:\n    # tersio-headroom-upstream: https://daily-cloudcode-pa.googleapis.com\n    baseUrl: http://127.0.0.1:8787\n',
+      ),
+    );
+  });
+
+  test('preserves fields on an existing Gemini CLI provider when routing it', () => {
+    const models = MODELS.replace(
+      'providers:\n',
+      'providers:\n  google-antigravity:\n    api: google-gemini-cli\n    auth: oauth\n    headers:\n      X-Team: unchanged\n    baseUrl: https://daily-cloudcode-pa.googleapis.com\n',
+    );
+    const dir = tempAgentDir(models, CONFIG);
+
+    expect(routeOmpModel('google-antigravity/gemini-demo', 8787)).toBe(true);
+    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(
+      models.replace(
+        '    baseUrl: https://daily-cloudcode-pa.googleapis.com\n',
+        '    # tersio-headroom-upstream: https://daily-cloudcode-pa.googleapis.com\n    baseUrl: http://127.0.0.1:8787\n',
+      ),
+    );
   });
 
   test('accepts an Anthropic-compatible catalog provider', () => {

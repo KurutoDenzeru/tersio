@@ -64,6 +64,11 @@ Reviewed 2026-10-11. Each entry below is resolved in the repo, so its log entry 
 
 The entries below are editing and verification discipline. No test, lint rule, or config can pin them, because each one describes a choice made while writing the change rather than a state the repo ends in. They stay as written.
 
+## 2026-11-29 — Targeted tests missed a TypeScript build failure
+**What happened:** The embedded doctor repair passed its targeted tests but `bun run build` failed on two calls to the optional `process.disconnect` API.
+**Root cause:** The verification ran runtime tests without compiling the changed TypeScript.
+**Prevention rule:** Run the project's TypeScript check after changing TypeScript, in addition to behavior-specific tests.
+
 ## 2026-10-30 — A layout instruction was paraphrased, so the default view shipped stacked
 **What happened:** the user described the default node arrangement in words. I read "rtk at the bottom" as a vertical stack and shipped a column of modes. The user rejected it twice before the arrangement matched.
 **Root cause:** the instruction was converted to coordinates from memory instead of from the words, and the result was reported without comparing the rendered positions against the instruction.

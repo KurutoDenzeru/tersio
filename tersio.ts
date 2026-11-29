@@ -14,6 +14,7 @@ import {
   dashboardWatch,
   doctor,
   mcp,
+  mcpDashboard,
   modes,
   PACKAGE_BIN,
   PACKAGE_VERSION,
@@ -57,7 +58,8 @@ Options:
   --yes, -y
   --dry-run
   --verbose
-  --port <n> (dashboard: pin port, default ephemeral)
+  --port <n> (dashboard|mcp --dashboard: default $TERSIO_DASHBOARD_PORT or 3456; 0 selects an available port)
+  --dashboard (mcp: also serve the Dashboard on loopback)
   --open (dashboard: open browser)
   --local (dashboard: listen on loopback only)
   --watch (dashboard: restart on source change and rebuild the UI on save; automatic in a source checkout)
@@ -109,6 +111,16 @@ async function main(): Promise<void> {
   }
 
   if (mcp) {
+    if (mcpDashboard) {
+      void import('./cli/dashboard.ts')
+        .then(({ runDashboard }) =>
+          runDashboard({ port: dashboardPort, bind: '127.0.0.1', open: false, exportFile: null, currency, embedded: true }),
+        )
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          process.stderr.write(`[warn] MCP dashboard unavailable: ${message.replace(/[\r\n]+/g, ' ')}\n`);
+        });
+    }
     const { runMcpServer } = await import('./cli/mcp.ts');
     await runMcpServer();
     closeRL();

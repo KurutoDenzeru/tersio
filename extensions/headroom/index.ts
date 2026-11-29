@@ -13,21 +13,22 @@ import {
   setSharedComboMode,
   systemPromptIncludes,
 } from '../shared/session-state.ts';
-import { hostIdOf, injectPromptText, onHostEvent, sessionChangeEvents, setExtensionLabel } from '../shared/host.ts';
-import { announceStatus } from '../shared/status.ts';
-import type { HostScope } from '../shared/plugin-settings.ts';
-import { readHeadroomDefault, saveModeState } from '../shared/plugin-settings.ts';
-import { resolveHeadroomBinary } from '../shared/utils.ts';
+import {hostIdOf, injectPromptText, onHostEvent, sessionChangeEvents, setExtensionLabel} from '../shared/host.ts';
+import {announceStatus} from '../shared/status.ts';
+import type {HostScope} from '../shared/plugin-settings.ts';
+import {readHeadroomDefault, saveModeState} from '../shared/plugin-settings.ts';
+import {resolveHeadroomBinary} from '../shared/utils.ts';
 import {
   headroomHostSupported,
   headroomProxyPort,
   headroomProxyUrl,
   isHeadroomCompatibleApi,
   ompProviderUpstream,
+  routeOmpDefaultModel,
   routeOmpModel,
 } from '../shared/headroom-proxy.ts';
-import type { HeadroomRoute } from '../shared/headroom-routing.ts';
-import { describeHeadroomRoute, readHeadroomRoute, sameProxyEndpoint } from '../shared/headroom-routing.ts';
+import type {HeadroomRoute} from '../shared/headroom-routing.ts';
+import {describeHeadroomRoute, readHeadroomRoute, sameProxyEndpoint} from '../shared/headroom-routing.ts';
 import {
   headroomRestartConflict,
   headroomRoutedHosts,
@@ -40,7 +41,7 @@ import {
   releaseHeadroomLease,
   touchHeadroomLease,
 } from '../shared/headroom-runtime.ts';
-import { ensureTersioMcp } from '../shared/mcp-config.ts';
+import {ensureTersioMcp} from '../shared/mcp-config.ts';
 import type {
   AgentModel,
   ExtensionApi,
@@ -107,10 +108,26 @@ function isOffCommand(text: unknown): boolean {
   return normalizeInputCommand(text) === 'normal mode';
 }
 
-function hasUpstreamHeader(model: AgentModel): boolean {
-  return Object.entries(model.headers ?? {}).some(
-    ([name, value]) => name.toLowerCase() === 'x-headroom-base-url' && typeof value === 'string' && value.trim() !== '',
-  );
+function hasUpstreamHeader(model: AgentModel, originalUpstream: string | undefined): boolean {
+  const headers = Object.entries(model.headers ?? {}).filter(([name]) => name.toLowerCase() === 'x-headroom-base-url');
+  if (headers.length !== 1 || typeof headers[0]?.[1] !== 'string') return false;
+  const upstream =
+    originalUpstream ?? ompProviderUpstream(model.provider, headroomProxyPort(), `${model.provider}/${model.id}`)?.url;
+  if (!upstream) return false;
+  try {
+    const url = new URL(headers[0][1]);
+    const rootUpstream = upstream.replace(/\/+$/, '');
+    const expected = new URL(model.api.startsWith('openai') ? rootUpstream.replace(/\/v1$/, '') : rootUpstream);
+    url.pathname = url.pathname.replace(/\/+$/, '');
+    expected.pathname = expected.pathname.replace(/\/+$/, '');
+    return (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      !sameProxyEndpoint(url.href, headroomProxyUrl()) &&
+      url.href === expected.href
+    );
+  } catch {
+    return false;
+  }
 }
 
 export default function headroomSessionExtension(pi: ExtensionApi): void {
@@ -131,7 +148,11 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
     setSharedComboMode('headroom', normalized);
     saveModeState(host, getSharedComboState());
     // Turning the mode on is the moment the agent needs the retrieve tool; wiring is idempotent.
-    if (normalized === 'on') ensureTersioMcp(host);
+    if (normalized === 'on') {
+      ensureTersioMcp(host);
+      // Roles and fallbacks never start a turn, so route them now instead of on their first request.
+      if (host === 'omp' && resolveHeadroomBinary()) routeOmpDefaultModel(headroomProxyPort());
+    }
     announceStatus(ctx);
     return true;
   }
@@ -229,7 +250,7 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
     const routed = routeModel(model);
     const baseUrl = routed.baseUrl;
     if (!pi.setModel) {
-      throw new Error('Headroom: this host cannot apply a safe request-local model route.');
+      throw new Error('Headroom: this host cannot update the selected model route.');
     }
     // Only the selected provider is written, not every role and fallback in config.yml.
     if (!routeOmpModel(`${model.provider}/${model.id}`, headroomProxyPort())) {
@@ -353,8 +374,12 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
     // Only OMP routes per model; every other host just needs the proxy up. A model saved with the proxy
     // endpoint needs its upstream header even when the mode is off, or its requests reach the proxy's global upstream.
     const proxied = host === 'omp' && model !== undefined && sameProxyEndpoint(model.baseUrl, headroomProxyUrl());
-    if (host === 'omp' && ctx && model && currentMode !== 'off') await prepareSessionRoute(ctx);
-    else if (proxied && ctx) {
+    if (host === 'omp' && ctx && model && currentMode !== 'off') {
+      await prepareSessionRoute(ctx);
+      // Roles and fallbacks never start a turn, so nothing else routes them before their first request.
+      // Without a binary the proxy is dead, and rewriting endpoints would break every model instead.
+      if (currentMode === 'on' && resolveHeadroomBinary()) routeOmpDefaultModel(headroomProxyPort());
+    } else if (proxied && ctx) {
       try {
         await prepareSessionRoute(ctx);
       } catch (error) {
@@ -382,13 +407,36 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
     const model = ctx.model ?? ctx.models?.current();
     const routed = model ? sameProxyEndpoint(model.baseUrl, headroomProxyUrl()) : false;
     if (currentMode === 'on' && !routed) {
-      stopHeadroomRequest(ctx, 'active model is not routed through the Headroom proxy');
+      // Headroom cannot proxy this API at all, so there is no route for the request to require. Aborting
+      // would only kill a request the mode could never have compressed, such as the judge or title model.
+      if (model && !isHeadroomCompatibleApi(model.api)) return;
+      // The endpoint of an in-flight request is already built from the old baseUrl, so routing here only
+      // helps the next request; letting this one continue would send it direct while the mode claims it did not.
+      const name = model ? `${model.provider}/${model.id} (${model.api})` : 'unknown';
+      const prepared =
+        host === 'omp' && ctx && model && model === ctx.models?.current()
+          ? await prepareSessionRoute(ctx).catch(() => undefined)
+          : undefined;
+      stopHeadroomRequest(
+        ctx,
+        prepared?.routed
+          ? `${name} was not routed through the Headroom proxy; its route is written now, resend the request`
+          : `${name} is not routed through the Headroom proxy`,
+      );
       return;
     }
     if (!routed) return;
     try {
-      // A saved proxy endpoint from an earlier session carries no upstream header; add it before the request leaves.
-      if (host === 'omp' && currentMode !== 'on' && model && !hasUpstreamHeader(model)) await prepareSessionRoute(ctx);
+      // The request's headers are already built; changing the selected model cannot repair this request.
+      if (
+        host === 'omp' &&
+        model &&
+        model.api !== 'openai-codex-responses' &&
+        !hasUpstreamHeader(model, originals.get(`${model.provider}/${model.id}`)?.baseUrl)
+      ) {
+        stopHeadroomRequest(ctx, `${model.provider}/${model.id} has no valid x-headroom-base-url header`);
+        return;
+      }
       touchHeadroomLease(sessionId);
       const bin = resolveHeadroomBinary();
       if (!bin) {

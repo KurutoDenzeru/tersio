@@ -1,43 +1,43 @@
-import { existsSync, promises as fs } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import {existsSync, promises as fs} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  dryRun,
   HOME,
   NPM_BIN,
   OMP_AGENT_DIR,
   OMP_PLUGINS_DIR,
   PACKAGE_NAME,
   PACKAGE_VERSION,
-  removeExtensionFromConfig,
-  dryRun,
-  verbose,
   readPluginsPackage,
+  removeExtensionFromConfig,
   shimCommand,
+  verbose,
 } from './common.ts';
-import { execNetwork, sayTagged } from './interactive.ts';
-import { wireRtk } from './rtk-wiring.ts';
-import { ensureHeadroomRuntime, headroomProxyPids, reapProxies } from '../extensions/shared/headroom-runtime.ts';
-import { HEADROOM_INSTALL_HINT } from '../extensions/headroom/index.ts';
+import {execNetwork, sayTagged} from './interactive.ts';
+import {wireRtk} from './rtk-wiring.ts';
+import {ensureHeadroomRuntime, headroomProxyPids, reapProxies} from '../extensions/shared/headroom-runtime.ts';
+import {HEADROOM_INSTALL_HINT} from '../extensions/headroom/index.ts';
 import {
-  RTK_INSTALL_DOCS,
   readTextIfExists,
   resolveHeadroomBinary,
   resolveHostBinary,
   resolveRtkBinary,
+  RTK_INSTALL_DOCS,
 } from '../extensions/shared/utils.ts';
-import { headroomProxyUrl } from '../extensions/shared/headroom-proxy.ts';
-import { runLatestUpdate } from './update.ts';
+import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
+import {runLatestUpdate} from './update.ts';
 import {
+  isObsoleteTreeFile,
   OPENCODE_ENTRY,
   PONYTAIL_PKG,
-  TREE_FILES,
-  isObsoleteTreeFile,
   syncPluginManifest,
   syncTreeFiles,
+  TREE_FILES,
   treeFilesFor,
 } from './manifest.ts';
-import { detectHosts, hostExtensionsDir } from './hosts.ts';
+import {detectHosts, hostExtensionsDir} from './hosts.ts';
 
 type FixTarget = 'extensions' | 'registrations' | 'rtk' | 'ponytail' | 'cli' | 'service' | 'headroom';
 type FixRequest = FixTarget | 'all';
@@ -468,6 +468,23 @@ async function runDoctorRepairs(targets: FixRequest[]): Promise<string[]> {
   if (want('headroom')) await attempt('headroom', fixHeadroomProxies);
   if (want('service')) await attempt('opencode service', fixOpencodeService);
   return failed;
+}
+
+if (process.argv.at(-1) === '--dashboard-repair' && process.send) {
+  void runDoctorRepairs(['extensions', 'registrations', 'ponytail']).then(
+    (failed) => {
+      if (process.connected) {
+        process.send?.(failed, () => {
+          if (process.connected) process.disconnect?.();
+        });
+      }
+    },
+    (error: unknown) => {
+      console.error(error);
+      process.exitCode = 1;
+      if (process.connected) process.disconnect?.();
+    },
+  );
 }
 
 export { runDoctorRepairs };

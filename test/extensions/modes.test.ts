@@ -53,11 +53,11 @@ function piHarness(entries: SessionEntry[] = []): { pi: TestPi; ctx: TestCtx } {
   const notifications: string[] = [];
   const statuses = new Map<string, string>();
   cavemanSessionExtension({
-    setLabel() {},
+    setLabel() { },
     registerCommand(name: string, config: { handler: CommandHandler }) {
       commands.set(name, config.handler);
     },
-    registerTool() {},
+    registerTool() { },
     appendEntry(customType: string, data: Record<string, unknown>) {
       entries.push({ type: 'custom', customType, data });
     },
@@ -94,11 +94,11 @@ function harness(entries: SessionEntry[] = []): { pi: TestPi; ctx: TestCtx } {
   cavemanSessionExtension({
     // The injected zod is how the extensions recognise an OMP host.
     zod: { z: {} },
-    setLabel() {},
+    setLabel() { },
     registerCommand(name: string, config: { handler: CommandHandler }) {
       commands.set(name, config.handler);
     },
-    registerTool() {},
+    registerTool() { },
     appendEntry(customType: string, data: Record<string, unknown>) {
       entries.push({ type: 'custom', customType, data });
     },
@@ -524,10 +524,10 @@ function injectHandler(): ponytailEventHandler {
   comboToggleExtension({
     // The injected zod is how the extensions recognise an OMP host.
     zod: { z: {} },
-    setLabel() {},
-    registerCommand() {},
-    registerTool() {},
-    appendEntry() {},
+    setLabel() { },
+    registerCommand() { },
+    registerTool() { },
+    appendEntry() { },
     on(event: string, h: ponytailEventHandler) {
       if (event === 'before_agent_start') handler = h;
     },
@@ -686,9 +686,9 @@ test('Pi Ponytail follows mode changes written to the current session', async ()
   const entries: SessionEntry[] = [{ type: 'custom', customType: 'ponytail-mode', data: { mode: 'full' } }];
   const handlers = new Map<string, Parameters<Parameters<typeof ponytailExtension>[0]['on']>[1]>();
   ponytailExtension({
-    appendEntry() {},
-    sendUserMessage() {},
-    registerCommand() {},
+    appendEntry() { },
+    sendUserMessage() { },
+    registerCommand() { },
     on(event, handler) {
       handlers.set(event, handler);
     },
@@ -733,7 +733,7 @@ function instantiate(factory: (pi: ExtensionApi) => void, entries: SessionEntry[
     handlers,
     // Present `zod` marks this as the OMP host, so the adapter treats `systemPrompt` as an array.
     zod: { z: { object: (shape: unknown) => shape } },
-    setLabel() {},
+    setLabel() { },
     registerCommand(name, config) {
       commands.set(name, config.handler);
     },
@@ -807,6 +807,37 @@ test('/pstack off clears the footer and stops injecting', async () => {
   expect(await pstackInject(pi, ctx)).not.toContain(BODY);
 });
 
+test('a worker inherits pstack once and stops after the parent turns it off', async () => {
+  await withHome(async (home) => {
+    mkdirSync(path.join(home, '.tersio'), { recursive: true });
+    writeFileSync(path.join(home, '.tersio', 'settings.json'), JSON.stringify({ comboSetupComplete: true }), 'utf8');
+    resetSharedComboState();
+    const parentEntries: SessionEntry[] = [];
+    const parent = instantiate(pstackSessionExtension, parentEntries);
+    const parentCtx = context(parentEntries).ctx;
+    await parent.commands.get('pstack')!('on', parentCtx);
+
+    const workerEntries: SessionEntry[] = [];
+    const worker = instantiate(pstackSessionExtension, workerEntries);
+    const workerCtx = { ...context(workerEntries).ctx, hasUI: false };
+    await worker.handlers.get('session_start')!({} as never, workerCtx);
+    const prompt = [OMP_SUBAGENT_MARKER];
+    const injected = (await worker.handlers.get('before_agent_start')!({ systemPrompt: prompt } as never, workerCtx)) as
+      | { systemPrompt: string[] }
+      | undefined;
+
+    expect(injected?.systemPrompt[0]).toBe(OMP_SUBAGENT_MARKER);
+    expect(injected?.systemPrompt.join('\n').match(/pstack mode active for this session\./g)).toHaveLength(1);
+    expect(injected?.systemPrompt.join('\n')).toContain(BODY);
+    expect(
+      await worker.handlers.get('before_agent_start')!({ systemPrompt: injected?.systemPrompt } as never, workerCtx),
+    ).toBeUndefined();
+
+    await parent.commands.get('pstack')!('off', parentCtx);
+    expect(await worker.handlers.get('before_agent_start')!({ systemPrompt: prompt } as never, workerCtx)).toBeUndefined();
+  });
+});
+
 test('an unknown pstack level warns and leaves the mode alone', async () => {
   resetSharedComboState();
   const entries: SessionEntry[] = [];
@@ -862,6 +893,48 @@ test('a combo preset keeps a pstack the session already had', async () => {
   );
 });
 
+test.each([
+  {
+    name: 'global max with independent pstack',
+    settings: { comboSetupComplete: true, comboDefault: 'max', pstackDefault: 'on' },
+    expected:
+      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:ON | 🕸️ codegraph:ON',
+  },
+  {
+    name: 'host max with independent Headroom over global lite',
+    settings: {
+      comboSetupComplete: true,
+      comboDefault: 'lite',
+      cavemanDefault: 'lite',
+      rtkDefault: true,
+      ponytailDefault: 'lite',
+      hosts: { omp: { comboDefault: 'max', headroomDefault: 'on' } },
+    },
+    expected:
+      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:ON | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:ON',
+  },
+])('$name restores the preset and independent modes', async ({ settings, expected }) => {
+  await withHome(async (home) => {
+    mkdirSync(path.join(home, '.tersio'), { recursive: true });
+    writeFileSync(path.join(home, '.tersio', 'settings.json'), JSON.stringify(settings), 'utf8');
+    resetSharedComboState();
+    const entries: SessionEntry[] = [];
+    const combo = instantiate(comboToggleExtension, entries);
+    const { statuses, ctx } = context(entries);
+
+    await combo.handlers.get('session_start')!({} as never, ctx);
+
+    expect(statuses.at(-1)).toBe(expected);
+    expect(entries).toContainEqual({ type: 'custom', customType: 'combo-level', data: { level: 'max' } });
+
+    resetSharedComboState();
+    const resumed = instantiate(comboToggleExtension, entries);
+    const replay = context(entries);
+    await resumed.handlers.get('session_start')!({} as never, replay.ctx);
+    expect(replay.statuses.at(-1)).toBe(expected);
+  });
+});
+
 test('a host section feeds the combo defaults this host starts from', async () => {
   await withHome(async (home) => {
     mkdirSync(path.join(home, '.tersio'), { recursive: true });
@@ -882,10 +955,10 @@ test('a host section feeds the combo defaults this host starts from', async () =
     const statuses = new Map<string, string>();
     comboToggleExtension({
       zod: { z: {} },
-      setLabel() {},
-      registerCommand() {},
-      registerTool() {},
-      appendEntry() {},
+      setLabel() { },
+      registerCommand() { },
+      registerTool() { },
+      appendEntry() { },
       on(event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) {
         handlers.set(event, handler);
       },
@@ -902,7 +975,7 @@ test('a host section feeds the combo defaults this host starts from', async () =
             if (name === 'tersio') notifications.push(v);
           }
         },
-        notify() {},
+        notify() { },
       },
     };
     await handlers.get('session_start')!({}, ctx);
