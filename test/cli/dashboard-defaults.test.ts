@@ -12,10 +12,15 @@ import {fakeExecutable} from '../helpers/env.ts';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const installer = path.join(root, 'dist', 'tersio.js');
 
-function sourceCli(): { runtime: string; entry: string } {
-  const runtime = process.versions.bun
+function bunRuntime(): string | undefined {
+  return process.versions.bun
     ? process.execPath
-    : resolveHostBinary(process.platform === 'win32' ? 'bun.exe' : 'bun');
+    : (resolveHostBinary(process.platform === 'win32' ? 'bun.exe' : 'bun') ?? undefined);
+}
+
+// Source runs load tersio.ts under Bun, so a Node-only machine skips those cases instead of failing collection.
+function sourceCli(): { runtime: string; entry: string } {
+  const runtime = bunRuntime();
   if (!runtime) throw new Error('Bun is required for source dashboard repair tests');
   return { runtime, entry: path.join(root, 'tersio.ts') };
 }
@@ -296,9 +301,7 @@ async function exerciseMcp(
           ok: options.repairExitCode === 0,
           failed: options.repairExitCode === 0 ? [] : ['ponytail'],
         });
-        await waitForOutput(() =>
-          stderr.includes(options.repairExitCode === 0 ? '[ok] ponytail' : '[fail] ponytail'),
-        );
+        await waitForOutput(() => stderr.includes(options.repairExitCode === 0 ? '[ok] ponytail' : '[fail] ponytail'));
         expect(stderr).toContain('Doctor --fix: restoring plugin extension files');
       }
     }
@@ -314,7 +317,10 @@ async function exerciseMcp(
       await expect(fetch(`${url}/api/build`, { signal: AbortSignal.timeout(5_000) })).rejects.toThrow();
     }
     expect(stdout.endsWith('\n')).toBe(true);
-    const messages: unknown[] = stdout.slice(0, -1).split('\n').map((line) => JSON.parse(line));
+    const messages: unknown[] = stdout
+      .slice(0, -1)
+      .split('\n')
+      .map((line) => JSON.parse(line));
     expect(messages).toHaveLength(repair ? 4 : 3);
     expect(messages.slice(0, 3)).toMatchObject([
       { jsonrpc: '2.0', id: 1, result: { serverInfo: { name: 'tersio' } } },
@@ -368,38 +374,46 @@ test('MCP optionally serves the dashboard and closes it when stdin ends', async 
   await exerciseMcp(['mcp', '--dashboard', '--port', '0'], 'dashboard');
 }, 25_000);
 
-test.each([0, 1])('MCP doctor repair keeps stdout valid during npm exit %i', async (repairExitCode) => {
-  await exerciseMcp(['mcp', '--dashboard', '--port', '0', '--verbose'], 'dashboard', { repairExitCode });
-}, 25_000);
+test.skipIf(!bunRuntime()).each([0, 1])(
+  'MCP doctor repair keeps stdout valid during npm exit %i',
+  async (repairExitCode) => {
+    await exerciseMcp(['mcp', '--dashboard', '--port', '0', '--verbose'], 'dashboard', { repairExitCode });
+  },
+  25_000,
+);
 
-test('standalone dashboard keeps doctor repair logs on stdout', async () => {
-  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-repair-'));
-  try {
-    const repair = repairFixture(home);
-    const { child, url } = await startDashboard(home, repair.env, true);
-    let stdout = '';
-    child.stdout?.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
-    let pendingRepair: Promise<Response> | undefined;
+test.skipIf(!bunRuntime())(
+  'standalone dashboard keeps doctor repair logs on stdout',
+  async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-repair-'));
     try {
-      pendingRepair = fetch(`${url}/doctor/fix`, { method: 'POST', signal: AbortSignal.timeout(12_000) });
-      await vi.waitFor(() => expect(existsSync(repair.started)).toBe(true), { timeout: 10_000, interval: 20 });
-      writeFileSync(repair.release, '');
-      const fixed = await pendingRepair;
-      expect(fixed.status).toBe(200);
-      expect(await fixed.json()).toEqual({ ok: true, failed: [] });
-      await vi.waitFor(() => expect(stdout).toContain('[ok] ponytail'), { timeout: 5_000, interval: 20 });
-      expect(stdout).toContain('Doctor --fix: restoring plugin extension files');
+      const repair = repairFixture(home);
+      const { child, url } = await startDashboard(home, repair.env, true);
+      let stdout = '';
+      child.stdout?.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString();
+      });
+      let pendingRepair: Promise<Response> | undefined;
+      try {
+        pendingRepair = fetch(`${url}/doctor/fix`, { method: 'POST', signal: AbortSignal.timeout(12_000) });
+        await vi.waitFor(() => expect(existsSync(repair.started)).toBe(true), { timeout: 10_000, interval: 20 });
+        writeFileSync(repair.release, '');
+        const fixed = await pendingRepair;
+        expect(fixed.status).toBe(200);
+        expect(await fixed.json()).toEqual({ ok: true, failed: [] });
+        await vi.waitFor(() => expect(stdout).toContain('[ok] ponytail'), { timeout: 5_000, interval: 20 });
+        expect(stdout).toContain('Doctor --fix: restoring plugin extension files');
+      } finally {
+        writeFileSync(repair.release, '');
+        if (pendingRepair) await pendingRepair.catch(() => undefined);
+        await stopDashboard(child);
+      }
     } finally {
-      writeFileSync(repair.release, '');
-      if (pendingRepair) await pendingRepair.catch(() => undefined);
-      await stopDashboard(child);
+      rmSync(home, { recursive: true, force: true });
     }
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-}, 25_000);
+  },
+  25_000,
+);
 
 test('MCP without the dashboard flag stays on stdio', async () => {
   await exerciseMcp(['mcp', '--port', '0'], 'plain');
@@ -409,7 +423,9 @@ test('MCP stays available when its dashboard cannot bind', async () => {
   await exerciseMcp(['mcp', '--dashboard', '--port', '65536'], 'unavailable');
 }, 25_000);
 
-test.skipIf(process.platform === 'win32' || (!process.versions.bun && Number(process.versions.node.split('.')[0]) < 22))(
+test.skipIf(
+  process.platform === 'win32' || (!process.versions.bun && Number(process.versions.node.split('.')[0]) < 22),
+)(
   'MCP dashboard exits on SIGTERM with stdin still open',
   async () => {
     await exerciseMcp(['mcp', '--dashboard', '--port', '0'], 'dashboard', { terminate: true });

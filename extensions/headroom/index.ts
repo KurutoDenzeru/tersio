@@ -1,17 +1,17 @@
 // /headroom session mode: tracks the user's Headroom (headroomlabs-ai) install. Opt-in, so no preset turns it on.
 
 import {
-    getSharedComboState,
-    hasModeState,
-    isOmpSubagentPrompt,
-    lastCustomValue,
-    normalizeInputCommand,
-    normalizeMode,
-    reconcileSharedComboEntries,
-    sessionEntries,
-    setSharedComboListener,
-    setSharedComboMode,
-    systemPromptIncludes,
+  getSharedComboState,
+  hasModeState,
+  isOmpSubagentPrompt,
+  lastCustomValue,
+  normalizeInputCommand,
+  normalizeMode,
+  reconcileSharedComboEntries,
+  sessionEntries,
+  setSharedComboListener,
+  setSharedComboMode,
+  systemPromptIncludes,
 } from '../shared/session-state.ts';
 import {hostIdOf, injectPromptText, onHostEvent, sessionChangeEvents, setExtensionLabel} from '../shared/host.ts';
 import {announceStatus} from '../shared/status.ts';
@@ -19,36 +19,36 @@ import type {HostScope} from '../shared/plugin-settings.ts';
 import {readHeadroomDefault, saveModeState} from '../shared/plugin-settings.ts';
 import {resolveHeadroomBinary} from '../shared/utils.ts';
 import {
-    headroomHostSupported,
-    headroomProxyPort,
-    headroomProxyUrl,
-    isHeadroomCompatibleApi,
-    ompProviderUpstream,
-    routeOmpDefaultModel,
-    routeOmpModel,
+  headroomHostSupported,
+  headroomProxyPort,
+  headroomProxyUrl,
+  isHeadroomCompatibleApi,
+  ompProviderUpstream,
+  routeOmpDefaultModel,
+  routeOmpModel,
 } from '../shared/headroom-proxy.ts';
 import type {HeadroomRoute} from '../shared/headroom-routing.ts';
 import {describeHeadroomRoute, readHeadroomRoute, sameProxyEndpoint} from '../shared/headroom-routing.ts';
 import {
-    headroomRestartConflict,
-    headroomRoutedHosts,
-    headroomRouteUpstreams,
-    repairHeadroomRoute,
+  headroomRestartConflict,
+  headroomRoutedHosts,
+  headroomRouteUpstreams,
+  repairHeadroomRoute,
 } from '../shared/headroom-routes.ts';
 import {
-    ensureHeadroomRuntime,
-    liveHeadroomUpstreams,
-    releaseHeadroomLease,
-    touchHeadroomLease,
+  ensureHeadroomRuntime,
+  liveHeadroomUpstreams,
+  releaseHeadroomLease,
+  touchHeadroomLease,
 } from '../shared/headroom-runtime.ts';
 import {ensureTersioMcp} from '../shared/mcp-config.ts';
 import type {
-    AgentModel,
-    ExtensionApi,
-    ExtensionCtx,
-    InputEvent,
-    SessionEntry,
-    SystemPromptEvent,
+  AgentModel,
+  ExtensionApi,
+  ExtensionCtx,
+  InputEvent,
+  SessionEntry,
+  SystemPromptEvent,
 } from '../shared/types.ts';
 
 const DEFAULT_MODE = 'off';

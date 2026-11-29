@@ -4,15 +4,15 @@ import path from 'node:path';
 import {afterEach, describe, expect, test} from 'vitest';
 import {withHome} from '../helpers/env.ts';
 import {
-    codexRouteFrom,
-    defaultOmpModel,
-    describeHeadroomRoute,
-    dshProviderBaseUrls,
-    dshRouteFrom,
-    ompModelRoute,
-    piRouteFrom,
-    readHeadroomRoute,
-    sameProxyEndpoint,
+  codexRouteFrom,
+  defaultOmpModel,
+  describeHeadroomRoute,
+  dshProviderBaseUrls,
+  dshRouteFrom,
+  ompModelRoute,
+  piRouteFrom,
+  readHeadroomRoute,
+  sameProxyEndpoint,
 } from '../../extensions/shared/headroom-routing.ts';
 import {routeOmpDefaultModel, routeOmpModel} from '../../extensions/shared/headroom-proxy.ts';
 import {headroomRouteUpstreams} from '../../extensions/shared/headroom-routes.ts';

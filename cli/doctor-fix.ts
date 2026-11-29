@@ -3,39 +3,39 @@ import {spawnSync} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import {
-    dryRun,
-    HOME,
-    NPM_BIN,
-    OMP_AGENT_DIR,
-    OMP_PLUGINS_DIR,
-    PACKAGE_NAME,
-    PACKAGE_VERSION,
-    readPluginsPackage,
-    removeExtensionFromConfig,
-    shimCommand,
-    verbose,
+  dryRun,
+  HOME,
+  NPM_BIN,
+  OMP_AGENT_DIR,
+  OMP_PLUGINS_DIR,
+  PACKAGE_NAME,
+  PACKAGE_VERSION,
+  readPluginsPackage,
+  removeExtensionFromConfig,
+  shimCommand,
+  verbose,
 } from './common.ts';
 import {execNetwork, sayTagged} from './interactive.ts';
 import {wireRtk} from './rtk-wiring.ts';
 import {ensureHeadroomRuntime, headroomProxyPids, reapProxies} from '../extensions/shared/headroom-runtime.ts';
 import {HEADROOM_INSTALL_HINT} from '../extensions/headroom/index.ts';
 import {
-    readTextIfExists,
-    resolveHeadroomBinary,
-    resolveHostBinary,
-    resolveRtkBinary,
-    RTK_INSTALL_DOCS,
+  readTextIfExists,
+  resolveHeadroomBinary,
+  resolveHostBinary,
+  resolveRtkBinary,
+  RTK_INSTALL_DOCS,
 } from '../extensions/shared/utils.ts';
 import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
 import {runLatestUpdate} from './update.ts';
 import {
-    isObsoleteTreeFile,
-    OPENCODE_ENTRY,
-    PONYTAIL_PKG,
-    syncPluginManifest,
-    syncTreeFiles,
-    TREE_FILES,
-    treeFilesFor,
+  isObsoleteTreeFile,
+  OPENCODE_ENTRY,
+  PONYTAIL_PKG,
+  syncPluginManifest,
+  syncTreeFiles,
+  TREE_FILES,
+  treeFilesFor,
 } from './manifest.ts';
 import {detectHosts, hostExtensionsDir} from './hosts.ts';
 
@@ -207,9 +207,9 @@ async function fixOpencodeEntry(): Promise<void> {
     TREE_FILES.filter((file) => !file.includes('/')),
     { dryRun, verbose },
   );
-  if (staleNested && !dryRun) await fs.rm(nested, { recursive: true, force: true }).catch(() => { });
+  if (staleNested && !dryRun) await fs.rm(nested, { recursive: true, force: true }).catch(() => {});
   if (dryRun) sayTagged(`  [dry-run] would remove the redundant rtk plugin entry`);
-  else await fs.rm(path.join(HOME, '.config', 'opencode', 'plugins', 'rtk.ts'), { force: true }).catch(() => { });
+  else await fs.rm(path.join(HOME, '.config', 'opencode', 'plugins', 'rtk.ts'), { force: true }).catch(() => {});
   const raw = await readTextIfExists(configPath);
   let config: Record<string, unknown> = {};
   try {

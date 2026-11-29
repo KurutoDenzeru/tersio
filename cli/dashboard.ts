@@ -1565,29 +1565,29 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       const body = file
         ? readSessionTrace(file)
         : {
-          sessionFile: '',
-          project: '',
-          title: '',
-          cwd: '',
-          startedAt: 0,
-          endedAt: 0,
-          tracks: [],
-          markers: [],
-          summary: {
-            wallMs: 0,
-            modelMs: 0,
-            toolMs: 0,
-            idleMs: 0,
-            turns: 0,
-            requests: 0,
-            toolCalls: 0,
-            agents: 0,
-            totalTokens: 0,
-            costUsd: 0,
-          },
-          toolStats: [],
-          truncated: false,
-        };
+            sessionFile: '',
+            project: '',
+            title: '',
+            cwd: '',
+            startedAt: 0,
+            endedAt: 0,
+            tracks: [],
+            markers: [],
+            summary: {
+              wallMs: 0,
+              modelMs: 0,
+              toolMs: 0,
+              idleMs: 0,
+              turns: 0,
+              requests: 0,
+              toolCalls: 0,
+              agents: 0,
+              totalTokens: 0,
+              costUsd: 0,
+            },
+            toolStats: [],
+            truncated: false,
+          };
       json(res, 200, body);
       return;
     }

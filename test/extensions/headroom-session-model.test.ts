@@ -274,7 +274,10 @@ test('leaves a request alone when its API cannot route through Headroom', async 
 
     // No route can exist for this API, so the mode has nothing to enforce; the request must still reach the model.
     expect(h.abort).not.toHaveBeenCalled();
-    expect(h.notify).toHaveBeenCalledWith('Headroom: custom uses custom-api; leaving its endpoint unchanged.', 'warning');
+    expect(h.notify).toHaveBeenCalledWith(
+      'Headroom: custom uses custom-api; leaving its endpoint unchanged.',
+      'warning',
+    );
   });
 });
 
@@ -286,7 +289,12 @@ test('routes a compatible provider with no models.yml block, then aborts that on
     );
     const h = harness(undefined);
     await h.emit('session_start');
-    h.select({ id: 'free', provider: 'openrouter', api: 'openai-completions', baseUrl: 'https://openrouter.ai/api/v1' });
+    h.select({
+      id: 'free',
+      provider: 'openrouter',
+      api: 'openai-completions',
+      baseUrl: 'https://openrouter.ai/api/v1',
+    });
 
     await h.emit('before_provider_request');
 
@@ -297,7 +305,10 @@ test('routes a compatible provider with no models.yml block, then aborts that on
       'warning',
     );
     expect(h.setModel).toHaveBeenLastCalledWith(
-      expect.objectContaining({ provider: 'openrouter', baseUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:8787/) }),
+      expect.objectContaining({
+        provider: 'openrouter',
+        baseUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:8787/),
+      }),
     );
     expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toContain('  openrouter:\n');
 
