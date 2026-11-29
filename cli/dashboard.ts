@@ -1742,28 +1742,14 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       if (options.open) openBrowser(url);
     };
 
-    let attemptPort = options.port;
     server.once('listening', () => {
-      server.on('error', rejectOnce);
       const address = server.address();
-      const port = typeof address === 'object' && address ? address.port : attemptPort;
+      const port = typeof address === 'object' && address ? address.port : options.port;
       onListening(port);
     });
-
-    const tryListen = (): void => {
-      const errorHandler = (err: NodeJS.ErrnoException): void => {
-        server.removeListener('error', errorHandler);
-        if (err.code === 'EADDRINUSE' && options.port > 0 && attemptPort < options.port + 10) {
-          attemptPort += 1;
-          tryListen();
-        } else {
-          rejectOnce(err);
-        }
-      };
-      server.once('error', errorHandler);
-      server.listen(attemptPort, listenHost);
-    };
-    tryListen();
+    // Only the requested port: a busy one is a reported failure, not a reason to move.
+    server.on('error', rejectOnce);
+    server.listen(options.port, listenHost);
   });
 }
 

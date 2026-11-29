@@ -82,6 +82,18 @@ function stopDashboard(child: ChildProcess): Promise<void> {
   });
 }
 
+function closeBlocker(blocker: http.Server): Promise<void> {
+  const { promise, resolve, reject } = withResolvers<void>();
+  // A real server close cannot be bounded by fake timers.
+  const timer = setTimeout(() => reject(new Error('Port release timed out')), 5_000);
+  blocker.close((error) => {
+    clearTimeout(timer);
+    if (error) reject(error);
+    else resolve();
+  });
+  return promise;
+}
+
 test('dashboard saves CodeGraph defaults only for hosts that load its extension', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-codegraph-hosts-'));
   const settingsFile = path.join(home, '.tersio', 'settings.json');
@@ -190,10 +202,6 @@ async function exerciseMcp(
       if (!url) throw new Error(`MCP dashboard URL missing: ${stderr}`);
       const address = new URL(url);
       expect(address.hostname).toBe('127.0.0.1');
-      if (options.blockedPort !== undefined) {
-        expect(Number(address.port)).toBeGreaterThan(options.blockedPort);
-        expect(Number(address.port)).toBeLessThanOrEqual(options.blockedPort + 10);
-      }
     } else if (scenario === 'unavailable') {
       await waitForOutput(() => stderr.includes('[warn] MCP dashboard unavailable:'));
     }
@@ -257,6 +265,12 @@ async function exerciseMcp(
     } else if (scenario === 'unavailable') {
       expect(stderr).toMatch(/\[warn\] MCP dashboard unavailable: [^\r\n]+\n/);
       expect(stderr).not.toContain('[ok] Dashboard live');
+      // Node's listen error names the port without an errno code; the message must still be that port.
+      if (options.blockedPort !== undefined) {
+        expect(stderr).toContain(
+          `MCP dashboard unavailable: Failed to start server. Is port ${options.blockedPort} in use?`,
+        );
+      }
     }
   } finally {
     child.stdin.destroy();
@@ -287,7 +301,7 @@ test.skipIf(process.platform === 'win32' || (!process.versions.bun && Number(pro
   25_000,
 );
 
-test('MCP dashboard retries a port already in use', async () => {
+test('MCP dashboard refuses a busy port instead of moving', async () => {
   const blocker = http.createServer();
   const { promise: listening, resolve: resolveListening, reject: rejectListening } = withResolvers<void>();
   const controller = new AbortController();
@@ -308,17 +322,39 @@ test('MCP dashboard retries a port already in use', async () => {
   try {
     const address = blocker.address();
     if (!address || typeof address === 'string') throw new Error('Port reservation has no TCP address');
-    await exerciseMcp(['mcp', '--dashboard', '--port', String(address.port)], 'dashboard', {
+    // Unavailable, not dashboard: MCP must stay on stdio and name the port it could not bind.
+    await exerciseMcp(['mcp', '--dashboard', '--port', String(address.port)], 'unavailable', {
       blockedPort: address.port,
     });
   } finally {
-    const { promise: closed, resolve: resolveClosed, reject: rejectClosed } = withResolvers<void>();
-    const timer = setTimeout(() => rejectClosed(new Error('Port release timed out')), 5_000);
-    blocker.close((error) => {
-      clearTimeout(timer);
-      if (error) rejectClosed(error);
-      else resolveClosed();
+    await closeBlocker(blocker);
+  }
+}, 25_000);
+
+test('MCP stays available when port 65535 is already in use', async () => {
+  const blocker = http.createServer();
+  const { promise: reservation, resolve: resolveReservation, reject: rejectReservation } = withResolvers<boolean>();
+  const controller = new AbortController();
+  // A real network reservation cannot be bounded by fake timers.
+  const timer = setTimeout(() => {
+    controller.abort();
+    rejectReservation(new Error('Port reservation timed out'));
+  }, 5_000);
+  blocker.once('error', (error: NodeJS.ErrnoException) => {
+    clearTimeout(timer);
+    if (error.code === 'EADDRINUSE') resolveReservation(false);
+    else rejectReservation(error);
+  });
+  blocker.listen({ port: 65535, host: '127.0.0.1', signal: controller.signal }, () => {
+    clearTimeout(timer);
+    resolveReservation(true);
+  });
+  const reserved = await reservation;
+  try {
+    await exerciseMcp(['mcp', '--dashboard', '--port', '65535'], 'unavailable', {
+      blockedPort: 65535,
     });
-    await closed;
+  } finally {
+    if (reserved) await closeBlocker(blocker);
   }
 }, 25_000);

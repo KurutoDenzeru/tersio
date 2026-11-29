@@ -860,21 +860,23 @@ test('session stats honor the reset watermark without touching transcripts', asy
 
 // --- usage-store ----------------------------------------------------------
 function withEnv(dir: string, fn: () => void): void {
-  const prevDb = process.env.TERSIO_USAGE_DB;
-  const prevSessions = process.env.TERSIO_SESSIONS_DIR;
-  const prevReset = process.env.TERSIO_RESET_FILE;
-  process.env.TERSIO_USAGE_DB = path.join(dir, 'usage.db');
-  process.env.TERSIO_SESSIONS_DIR = path.join(dir, 'sessions');
-  process.env.TERSIO_RESET_FILE = path.join(dir, 'reset.json');
+  const env: Record<string, string> = {
+    TERSIO_HOME: dir,
+    TERSIO_USAGE_DB: path.join(dir, 'usage.db'),
+    TERSIO_SESSIONS_DIR: path.join(dir, 'sessions'),
+    TERSIO_RESET_FILE: path.join(dir, 'reset.json'),
+  };
+  for (const [key, name] of SOURCE_ENV) env[key] = path.join(dir, name);
+  const prev = new Map(Object.keys(env).map((key) => [key, process.env[key]]));
+  writeFileSync(path.join(dir, 'settings.json'), '{"retentionDays":0}', 'utf8');
+  Object.assign(process.env, env);
   try {
     fn();
   } finally {
-    if (prevDb === undefined) delete process.env.TERSIO_USAGE_DB;
-    else process.env.TERSIO_USAGE_DB = prevDb;
-    if (prevSessions === undefined) delete process.env.TERSIO_SESSIONS_DIR;
-    else process.env.TERSIO_SESSIONS_DIR = prevSessions;
-    if (prevReset === undefined) delete process.env.TERSIO_RESET_FILE;
-    else process.env.TERSIO_RESET_FILE = prevReset;
+    for (const [key, value] of prev) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 }
 
@@ -897,6 +899,44 @@ test('missing usage db reads null without throwing', () => {
       expect(readUsageDb()).toBe(null);
     });
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!hasSqlite())('usage-store fixtures isolate retention and snapshot sources', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-usage-isolation-'));
+  const home = path.join(dir, 'home');
+  const fixture = path.join(dir, 'fixture');
+  const keys = ['TERSIO_HOME', ...SOURCE_ENV.map(([key]) => key)];
+  const previous = new Map(keys.map((key) => [key, process.env[key]]));
+  mkdirSync(home);
+  mkdirSync(fixture);
+  writeFileSync(path.join(home, 'settings.json'), '{"retentionDays":7}', 'utf8');
+  process.env.TERSIO_HOME = home;
+  for (const [key, name] of SOURCE_ENV) process.env[key] = path.join(home, name);
+  try {
+    withEnv(fixture, () => {
+      mkdirSync(process.env.TERSIO_SESSIONS_DIR!, { recursive: true });
+      const timestamp = new Date(Date.now() - 30 * 86_400_000).toISOString();
+      const row = { timestamp, message: { role: 'assistant', model: 'm', usage: { input: 10, output: 1 } } };
+      writeFileSync(path.join(process.env.TERSIO_SESSIONS_DIR!, 's.jsonl'), `${JSON.stringify(row)}\n`, 'utf8');
+      expect(syncUsageDb()).toBe(true);
+      expect(syncUsageDb()).toBe(true);
+      expect(readUsageDb()?.tokens.messages).toBe(1);
+      expect(dataSources().map((source) => source.source).toSorted()).toEqual(
+        ['usage.db', 'settings.json', 'stats.db', 'agent.db', 'rtk.db'].map((name) => path.join(fixture, name)).toSorted(),
+      );
+      writeFileSync(path.join(fixture, 'settings.json'), '{"retentionDays":7}', 'utf8');
+      expect(syncUsageDb()).toBe(true);
+      expect(readUsageDb()?.tokens.messages).toBe(0);
+    });
+    expect(process.env.TERSIO_HOME).toBe(home);
+    expect(existsSync(path.join(home, 'backups'))).toBe(false);
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -1050,8 +1090,8 @@ test.skipIf(!hasSqlite())('v9 databases migrate in place without re-parsing tran
           `CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`,
           `CREATE TABLE files (path TEXT PRIMARY KEY, mtime REAL NOT NULL, size INTEGER NOT NULL);`,
           `CREATE TABLE messages (file TEXT NOT NULL, t REAL, model TEXT NOT NULL,` +
-            ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
-            ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT);`,
+          ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
+          ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT);`,
           `INSERT INTO files VALUES ('${file}',1,2);`,
           `INSERT INTO messages VALUES ('${file}',1,'m',10,1,NULL,0,0,NULL,'completed',NULL,NULL,'[]','pi');`,
           `INSERT INTO messages VALUES ('${file}',2,'m',20,2,NULL,0,0,NULL,'completed',NULL,NULL,'[]','pi');`,
@@ -1088,11 +1128,11 @@ test.skipIf(!hasSqlite())('v10 databases gain the id column without re-parsing',
           `CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`,
           `CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL);`,
           `CREATE TABLE messages (file_id INTEGER NOT NULL REFERENCES files(id), t REAL, model TEXT NOT NULL,` +
-            ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
-            ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT);`,
+          ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
+          ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT);`,
           `INSERT INTO files (path, mtime, size) VALUES ('${file}',1,2);`,
           `INSERT INTO messages (file_id, t, model, i, o, d, cr, cw, usd, st, code, note, tools, h)` +
-            ` VALUES (1,1,'m',10,1,NULL,0,0,NULL,'completed',NULL,NULL,'[]','pi');`,
+          ` VALUES (1,1,'m',10,1,NULL,0,0,NULL,'completed',NULL,NULL,'[]','pi');`,
           `INSERT INTO meta VALUES ('parser_version','10');`,
         ].join(''),
       );
@@ -1126,11 +1166,11 @@ test.skipIf(!hasSqlite())('v12 databases gain the ttft column and backfill it fr
           `CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`,
           `CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size REAL NOT NULL);`,
           `CREATE TABLE messages (file_id INTEGER NOT NULL REFERENCES files(id), t REAL, model TEXT NOT NULL,` +
-            ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
-            ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT);`,
+          ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
+          ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT);`,
           `INSERT INTO files (path, mtime, size) VALUES ('${file}',1,2);`,
           `INSERT INTO messages (file_id, t, model, i, o, d, cr, cw, usd, st, code, note, tools, h, a, id)` +
-            ` VALUES (1,1,'m',10,1,4000,0,0,NULL,'completed',NULL,NULL,'[]','pi','main','row-1');`,
+          ` VALUES (1,1,'m',10,1,4000,0,0,NULL,'completed',NULL,NULL,'[]','pi','main','row-1');`,
           `INSERT INTO meta VALUES ('parser_version','12');`,
         ].join(''),
       );
@@ -1215,7 +1255,7 @@ test.skipIf(!hasSqlite())('clearUsageDb hides the rows and keeps the store file'
       expect(existsSync(process.env.TERSIO_USAGE_DB!), 'the rows are kept, so the file stays').toBe(true);
       expect(readUsageDb()?.tokens.messages ?? 0).toBe(0);
       const kept = sqliteRead(process.env.TERSIO_USAGE_DB!, 'SELECT COUNT(*) FROM messages;');
-      expect(Number(kept[0]?.[0])).toBeGreaterThan(0);
+      expect(Number(kept.trim())).toBeGreaterThan(0);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1229,13 +1269,13 @@ test.skipIf(!hasSqlite())('a parser bump keeps rows whose transcript rotated awa
     withEnv(dir, () => {
       seedSessions(dir);
       expect(syncUsageDb()).toBe(true);
-      const before = Number(sqliteRead(process.env.TERSIO_USAGE_DB!, 'SELECT COUNT(*) FROM messages;')[0]?.[0]);
+      const before = Number(sqliteRead(process.env.TERSIO_USAGE_DB!, 'SELECT COUNT(*) FROM messages;').trim());
       expect(before).toBeGreaterThan(0);
       // The transcript is gone and the store claims an older parser, which used to drop every row.
       rmSync(process.env.TERSIO_SESSIONS_DIR!, { recursive: true, force: true });
       sqliteExec(process.env.TERSIO_USAGE_DB!, "UPDATE meta SET v = '1' WHERE k = 'parser_version';");
       expect(syncUsageDb()).toBe(true);
-      const after = Number(sqliteRead(process.env.TERSIO_USAGE_DB!, 'SELECT COUNT(*) FROM messages;')[0]?.[0]);
+      const after = Number(sqliteRead(process.env.TERSIO_USAGE_DB!, 'SELECT COUNT(*) FROM messages;').trim());
       expect(after, 'rotation is not a reason to lose history').toBe(before);
       expect(readUsageDb()?.tokens.messages).toBeGreaterThan(0);
     });
@@ -1315,13 +1355,13 @@ test.skipIf(!hasSqlite())('Codex fallback migration keeps unknown costs unpriced
       sqliteExec(
         db,
         `CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);` +
-          `CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL);` +
-          `CREATE TABLE messages (file_id INTEGER NOT NULL REFERENCES files(id), t REAL, model TEXT NOT NULL, i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, tf REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL, usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT, tc TEXT, p TEXT, cwd TEXT);` +
-          `INSERT INTO meta VALUES ('parser_version','18');` +
-          `INSERT INTO files (path,mtime,size) VALUES (${quotedLegacyCodex},0,0),(${quotedLegacyHost},0,0);` +
-          `INSERT INTO messages (file_id,t,model,i,o,d,tf,cr,cw,usd,st,tools,h,a,id,tc,p,cwd) VALUES ` +
-          `(1,${Date.parse(at)},'fixture-unknown-model',1000,100,NULL,NULL,0,0,${fallback.usd},'completed','[]','codex','main','legacy-codex',NULL,'openai','/tmp/project'),` +
-          `(2,${Date.parse(next)},'fixture-reported-model',100,0,NULL,NULL,0,0,0.25,'completed','[]','omp','main','rotated-host-cost',NULL,NULL,'/tmp/project');`,
+        `CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL);` +
+        `CREATE TABLE messages (file_id INTEGER NOT NULL REFERENCES files(id), t REAL, model TEXT NOT NULL, i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, tf REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL, usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT, tc TEXT, p TEXT, cwd TEXT);` +
+        `INSERT INTO meta VALUES ('parser_version','18');` +
+        `INSERT INTO files (path,mtime,size) VALUES (${quotedLegacyCodex},0,0),(${quotedLegacyHost},0,0);` +
+        `INSERT INTO messages (file_id,t,model,i,o,d,tf,cr,cw,usd,st,tools,h,a,id,tc,p,cwd) VALUES ` +
+        `(1,${Date.parse(at)},'fixture-unknown-model',1000,100,NULL,NULL,0,0,${fallback.usd},'completed','[]','codex','main','legacy-codex',NULL,'openai','/tmp/project'),` +
+        `(2,${Date.parse(next)},'fixture-reported-model',100,0,NULL,NULL,0,0,0.25,'completed','[]','omp','main','rotated-host-cost',NULL,NULL,'/tmp/project');`,
       );
 
       expect(syncUsageDb()).toBe(true);

@@ -257,9 +257,36 @@ test('aborts a fallback request when its API cannot route through Headroom', asy
 
     expect(h.abort).toHaveBeenCalledOnce();
     expect(h.notify).toHaveBeenCalledWith(
-      expect.stringContaining('active model is not routed through the Headroom proxy; request aborted.'),
+      expect.stringContaining(
+        'custom/fallback (custom-api) is not routed through the Headroom proxy; request aborted.',
+      ),
       'warning',
     );
+  });
+});
+
+test('routes a compatible provider with no models.yml block, then aborts that one request instead of bypassing', async () => {
+  await fixture(async (dir) => {
+    sqliteExec(
+      path.join(dir, 'models.db'),
+      `insert into model_cache values ('openrouter', '[{"id":"free","provider":"openrouter","api":"openai-completions","baseUrl":"https://openrouter.ai/api/v1"}]');`,
+    );
+    const h = harness(undefined);
+    await h.emit('session_start');
+    h.select({ id: 'free', provider: 'openrouter', api: 'openai-completions', baseUrl: 'https://openrouter.ai/api/v1' });
+
+    await h.emit('before_provider_request');
+
+    // This request's endpoint was built before the hook, so it must not be sent direct while the mode says proxied.
+    expect(h.abort).toHaveBeenCalledOnce();
+    expect(h.notify).toHaveBeenCalledWith(
+      expect.stringContaining('openrouter/free (openai-completions) was not routed through the Headroom proxy'),
+      'warning',
+    );
+    expect(h.setModel).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: 'openrouter', baseUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:8787/) }),
+    );
+    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toContain('  openrouter:\n');
   });
 });
 
