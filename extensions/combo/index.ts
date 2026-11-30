@@ -28,7 +28,7 @@ import {
   setExtensionLabel,
 } from '../shared/host.ts';
 import type { HostScope } from '../shared/plugin-settings.ts';
-import { announceStatus, bindStatusHost } from '../shared/status.ts';
+import { announceStatus, bindStatusHost, formatStatus } from '../shared/status.ts';
 import {
   isComboSetupComplete,
   readCavemanDefault,
@@ -101,7 +101,7 @@ async function loadPonytailInstructions(mode: string): Promise<string> {
   return ponytailFallback(mode);
 }
 
-// What a fresh session starts from: a stored per-mode default wins, and with none the Combo preset supplies the three it owns. pstackDefault and headroomDefault count as their own defaults, so a session that stores only one still honors it instead of losing it to the preset. A host's own section wins over the shared keys, and a host that stores only a preset gets that preset's three modes rather than a mix of its preset and the shared levels.
+// What a fresh session starts from: a stored per-mode default wins, and with none the Combo preset supplies the three it owns. pstackDefault, headroomDefault and codegraphDefault are independent defaults, so a session that stores any of them still honors them without changing the preset's three modes. A host's own section wins over the shared keys, and a host that stores only a preset gets that preset's three modes rather than a mix of its preset and the shared levels.
 function savedModes(host: HostScope): {
   caveman: string;
   rtk: string;
@@ -112,29 +112,28 @@ function savedModes(host: HostScope): {
 } {
   const settings = readPluginSettings();
   const own = (settings.hosts as Record<string, Record<string, unknown>> | undefined)?.[host] ?? {};
-  // CodeGraph is not part of a preset, so its own default applies regardless of the preset.
-  const independent = { codegraph: readCodegraphDefault(host) };
-  const hasOwnModes = ['cavemanDefault', 'rtkDefault', 'ponytailDefault', 'pstackDefault', 'headroomDefault'].some(
-    (key) => key in own,
-  );
+  // pstack, Headroom and CodeGraph are not part of a preset, so their own defaults apply regardless of the preset.
+  const independent = {
+    pstack: readPstackDefault(host),
+    headroom: readHeadroomDefault(host),
+    codegraph: readCodegraphDefault(host),
+  };
+  const presetKeys = ['cavemanDefault', 'rtkDefault', 'ponytailDefault'];
+  const hasOwnModes = presetKeys.some((key) => key in own);
   if (!hasOwnModes && 'comboDefault' in own) {
     const preset = COMBO_LEVELS[readComboDefault(host)] ?? COMBO_LEVELS.off;
-    return { ...preset, pstack: readPstackDefault(host), headroom: readHeadroomDefault(host), ...independent };
+    return { ...preset, ...independent };
   }
-  const hasModeDefaults = ['cavemanDefault', 'rtkDefault', 'ponytailDefault', 'pstackDefault', 'headroomDefault'].some(
-    (key) => key in settings || key in own,
-  );
+  const hasModeDefaults = presetKeys.some((key) => key in settings || key in own);
   const preset = COMBO_LEVELS[readComboDefault(host)];
   return hasModeDefaults
     ? {
-        caveman: readCavemanDefault(host),
-        rtk: readRtkDefault(host) ? 'on' : 'off',
-        ponytail: readPonytailDefault(host),
-        pstack: readPstackDefault(host),
-        headroom: readHeadroomDefault(host),
-        ...independent,
-      }
-    : { ...preset, pstack: 'off', headroom: 'off', ...independent };
+      caveman: readCavemanDefault(host),
+      rtk: readRtkDefault(host) ? 'on' : 'off',
+      ponytail: readPonytailDefault(host),
+      ...independent,
+    }
+    : { ...preset, ...independent };
 }
 
 // Registers the shared-state listener for this session's UI; the factory calls it per context.
@@ -209,19 +208,20 @@ export default function comboToggleExtension(pi: ExtensionApi): void {
         .toLowerCase();
 
       if (!arg || arg === 'status') {
-        reconcile(ctx);
+        const state = reconcile(ctx);
         announceStatus(ctx);
+        ctx?.ui?.notify?.(formatStatus(state), 'info');
         return;
       }
 
       if (arg === 'help') {
         ctx?.ui?.notify?.(
           '/combo off      — disables caveman, rtk and ponytail. pstack keeps its own setting\n' +
-            '/combo lite     — light, the recommended level: caveman=lite, rtk=on, ponytail=lite\n' +
-            '/combo balanced — middle, not recommended: caveman=full, rtk=on, ponytail=full\n' +
-            '/combo max      — aggressive: caveman=ultra, rtk=on, ponytail=ultra\n' +
-            'pstack is not part of a preset. Set it on its own with /pstack on|off\n' +
-            'headroom is not part of a preset either. Set it on its own with /headroom on|off',
+          '/combo lite     — light, the recommended level: caveman=lite, rtk=on, ponytail=lite\n' +
+          '/combo balanced — middle, not recommended: caveman=full, rtk=on, ponytail=full\n' +
+          '/combo max      — aggressive: caveman=ultra, rtk=on, ponytail=ultra\n' +
+          'pstack is not part of a preset. Set it on its own with /pstack on|off\n' +
+          'headroom is not part of a preset either. Set it on its own with /headroom on|off',
           'info',
         );
         return;

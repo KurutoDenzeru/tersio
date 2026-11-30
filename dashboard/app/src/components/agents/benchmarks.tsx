@@ -555,9 +555,9 @@ export function BenchmarksPage() {
           </div>
           <h1 className="font-display text-2xl leading-tight tracking-tight">Benchmark</h1>
           <p className="mono max-w-[92ch] text-xs leading-relaxed text-dim">
-            Every mode measured against a base case on the same prompts, then published per mode.
-            These tables are read from docs/BENCH_*.md when the page loads, so a figure lives in one
-            place. One model, five runs per prompt, and no bill savings claimed.
+            Published benchmark reports, not live usage. The dashboard time range does not filter
+            these results. Models, fixtures, and run counts vary by report. A single agentic run is
+            a smoke test, not a ranking.
           </p>
           <div className="grid overflow-hidden rounded-xl border border-line bg-panel [&>*]:border-line [&>*:not(:first-child)]:border-t sm:grid-cols-2 sm:[&>*:nth-child(even)]:border-l sm:[&>*:nth-child(n+3)]:border-t lg:grid-cols-4 lg:[&>*]:border-t-0 lg:[&>*:not(:first-child)]:border-l">
             <Headline
@@ -771,9 +771,9 @@ export function BenchmarksPage() {
                     unmeasured(file)
                       ? "Protocol published, no run recorded yet"
                       : (file.meta.Mode ?? file.meta.Stack ?? file.meta.Model ?? "") +
-                        " · " +
-                        file.tables.length +
-                        " tables"
+                      " · " +
+                      file.tables.length +
+                      " tables"
                   }
                   actions={
                     <span className="mono text-[10px] tabular-nums text-dim">

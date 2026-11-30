@@ -519,6 +519,7 @@ interface TestChain {
 interface TestCtx {
   hasUI: boolean;
   notifications: string[];
+  statuses: string[];
   sessionManager: { getBranch: () => SessionEntry[] };
   ui: {
     notify(message: string): void;
@@ -537,11 +538,11 @@ function fakePi(sessionEntries: SessionEntry[] = []): TestPi {
     commands,
     handlers,
     zod: { z: { object: (shape) => shape, array: () => chain, string: () => chain } },
-    setLabel() {},
+    setLabel() { },
     registerCommand(name, config) {
       commands.set(name, config.handler);
     },
-    registerTool() {},
+    registerTool() { },
     on(event, handler) {
       handlers.set(event, handler);
     },
@@ -554,19 +555,21 @@ function fakePi(sessionEntries: SessionEntry[] = []): TestPi {
 
 function context(entries: SessionEntry[] = [], hasUI = false): TestCtx {
   const notifications: string[] = [];
+  const statusValues: string[] = [];
   return {
     hasUI,
     notifications,
+    statuses: statusValues,
     sessionManager: { getBranch: () => entries },
     ui: {
       notify(message) {
         notifications.push(message);
       },
       setStatus(_n: string, v: string | undefined) {
-        if (v !== undefined) notifications.push(v);
+        if (v !== undefined) statusValues.push(v);
       },
     },
-    async reload() {},
+    async reload() { },
   };
 }
 
@@ -609,9 +612,9 @@ async function upstreamPonytail(level: string): Promise<string> {
   return build!(level);
 }
 
-// The last status line, filtered out from the other notify traffic.
-function status(notifications: string[]): string {
-  return notifications.filter((n) => n.startsWith('🧩 ')).at(-1) || '';
+// The last footer status line, filtered out from the other status traffic.
+function status(lines: string[]): string {
+  return lines.filter((n) => n.startsWith('🧩 ')).at(-1) || '';
 }
 
 test('parent Combo max is inherited by separately instantiated marked children', async () => {
@@ -779,7 +782,7 @@ test('individual Caveman change immediately makes Combo CUSTOM and children inhe
     headroom: 'off',
     codegraph: 'off',
   });
-  expect(status(comboCtx.notifications)).toBe(
+  expect(status(comboCtx.statuses)).toBe(
     '🧩 CUSTOM | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
   expect(instruction(await inject(instantiate(cavemanSessionExtension), MARKED_PROMPT))).toMatch(/Caveman lite active/);
@@ -788,7 +791,7 @@ test('individual Caveman change immediately makes Combo CUSTOM and children inhe
 
   await command(caveman, 'caveman', 'ultra', context(entries, true));
   expect(getSharedComboState().level).toBe('max');
-  expect(status(comboCtx.notifications)).toBe(
+  expect(status(comboCtx.statuses)).toBe(
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
 });
@@ -812,14 +815,14 @@ test('individual RTK change returns Combo to its preset when values realign', as
     headroom: 'off',
     codegraph: 'off',
   });
-  expect(status(comboCtx.notifications)).toBe(
+  expect(status(comboCtx.statuses)).toBe(
     '🧩 CUSTOM | 🪨 caveman:ULTRA | 🗜️ rtk:OFF | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
   expect(await inject(instantiate(rtkSessionExtension), MARKED_PROMPT)).toBe(undefined);
 
   await command(rtk, 'rtk', 'on', context(entries, true));
   expect(getSharedComboState().level).toBe('max');
-  expect(status(comboCtx.notifications)).toBe(
+  expect(status(comboCtx.statuses)).toBe(
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
 });
@@ -847,7 +850,7 @@ test('individually matching preset values activates Combo', async () => {
     headroom: 'off',
     codegraph: 'off',
   });
-  expect(status(comboCtx.notifications)).toBe(
+  expect(status(comboCtx.statuses)).toBe(
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:ON | 🕸️ codegraph:OFF',
   );
 });
@@ -871,7 +874,7 @@ test('Combo status restores the preset indicator when persisted modes realign', 
     headroom: 'off',
     codegraph: 'off',
   });
-  expect(status(ctx.notifications)).toBe(
+  expect(status(ctx.statuses)).toBe(
     '🧩 CUSTOM | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:LITE | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
   expect(instruction(await inject(instantiate(comboToggleExtension), MARKED_PROMPT))).toMatch(/level: lite/);
@@ -887,7 +890,7 @@ test('Combo status restores the preset indicator when persisted modes realign', 
     headroom: 'off',
     codegraph: 'off',
   });
-  expect(status(ctx.notifications)).toBe(
+  expect(status(ctx.statuses)).toBe(
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
 });
@@ -912,7 +915,7 @@ test('redundant trailing entries do not drop a matching preset (#21)', async () 
     headroom: 'off',
     codegraph: 'off',
   });
-  expect(status(ctx.notifications)).toBe(
+  expect(status(ctx.statuses)).toBe(
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
   resetSharedComboState();
@@ -924,19 +927,19 @@ test('mode commands confirm the session-wide active set', async () => {
   const combo = instantiate(comboToggleExtension, entries);
   const ctx = context(entries, true);
   await command(combo, 'combo', 'max', ctx);
-  expect(status(ctx.notifications)).toBe(
+  expect(status(ctx.statuses)).toBe(
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
   const caveman = instantiate(cavemanSessionExtension, entries);
   const cavemanCtx = context(entries, true);
   await command(caveman, 'caveman', 'full', cavemanCtx);
-  expect(status(cavemanCtx.notifications)).toBe(
+  expect(status(cavemanCtx.statuses)).toBe(
     '🧩 CUSTOM | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
   const rtk = instantiate(rtkSessionExtension, entries);
   const rtkCtx = context(entries, true);
   await command(rtk, 'rtk', 'off', rtkCtx);
-  expect(status(rtkCtx.notifications)).toBe(
+  expect(status(rtkCtx.statuses)).toBe(
     '🧩 CUSTOM | 🪨 caveman:FULL | 🗜️ rtk:OFF | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
   resetSharedComboState();
@@ -949,13 +952,13 @@ test('Combo status names the preset, and a later mode entry moves it to CUSTOM',
   const ctx = context(entries, true);
 
   await command(combo, 'combo', 'lite', ctx);
-  expect(status(ctx.notifications)).toBe(
+  expect(status(ctx.statuses)).toBe(
     '🧩 LITE | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:LITE | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
 
   entries.push({ type: 'custom', customType: 'ponytail-mode', data: { mode: 'ultra' } });
   await command(combo, 'combo', 'status', ctx);
-  expect(status(ctx.notifications)).toBe(
+  expect(status(ctx.statuses)).toBe(
     '🧩 CUSTOM | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
 });
@@ -1137,15 +1140,15 @@ function mini(): Mini & { api: ExtensionApi } {
   const commands = new Map<string, Command>();
   const handlers = new Map<string, Handler>();
   const api = {
-    setLabel: () => {},
+    setLabel: () => { },
     registerCommand: (name: string, config: { handler: Command }) => {
       commands.set(name, config.handler);
     },
-    registerTool: () => {},
+    registerTool: () => { },
     on: (event: string, handler: Handler) => {
       handlers.set(event, handler);
     },
-    appendEntry: () => {},
+    appendEntry: () => { },
     exec: async () => ({ stdout: '', stderr: '', code: 0 }),
     zod: {
       z: {
@@ -1223,11 +1226,11 @@ test('/tersio no longer duplicates mode switches', async () => {
 function instance(): ExtensionApi {
   const chain = { min: () => chain, describe: () => chain };
   return {
-    setLabel() {},
-    registerCommand() {},
-    registerTool() {},
-    appendEntry() {},
-    on() {},
+    setLabel() { },
+    registerCommand() { },
+    registerTool() { },
+    appendEntry() { },
+    on() { },
     zod: { z: { object: (shape: Record<string, unknown>) => shape, array: () => chain, string: () => chain } },
   } as unknown as ExtensionApi;
 }
@@ -1310,7 +1313,7 @@ interface FakePi {
 
 const createPi = (): FakePi => {
   const commands = new Map<string, handlerReturnsHandler>();
-  const noop = (): void => {};
+  const noop = (): void => { };
   return {
     commands,
     registerCommand(name, config) {
@@ -1330,7 +1333,7 @@ const createPi = (): FakePi => {
   };
 };
 
-const ctx = { hasUI: false, ui: { notify: (): void => {} }, cwd: root, sessionManager: { getBranch: () => [] } };
+const ctx = { hasUI: false, ui: { notify: (): void => { } }, cwd: root, sessionManager: { getBranch: () => [] } };
 
 // A resolved value starts a model turn, so a handler that already printed everything must resolve undefined.
 test('no tersio command handler resolves a value', async () => {
@@ -1654,10 +1657,10 @@ function harness(_entries: SessionEntry[]): { handlers: Map<string, restoreEvent
   const notifications: string[] = [];
   const chain = { min: () => chain, describe: () => chain };
   rtkSessionExtension({
-    setLabel() {},
-    registerCommand() {},
-    registerTool() {},
-    appendEntry() {},
+    setLabel() { },
+    registerCommand() { },
+    registerTool() { },
+    appendEntry() { },
     on(event: string, handler: restoreEventHandler) {
       handlers.set(event, handler);
     },
@@ -1713,9 +1716,9 @@ function firstRunHarness(
   const pi = {
     // The injected zod is how the extensions recognise an OMP host.
     zod: { z: {} },
-    setLabel: () => {},
-    registerCommand: () => {},
-    registerTool: () => {},
+    setLabel: () => { },
+    registerCommand: () => { },
+    registerTool: () => { },
     on: (event: string, handler: (event: unknown, ctx: ExtensionCtx) => Promise<unknown>) => {
       handlers.set(event, handler);
     },
@@ -1731,8 +1734,8 @@ function firstRunHarness(
         prompts.push(title);
         return selection;
       },
-      setStatus: () => {},
-      notify: () => {},
+      setStatus: () => { },
+      notify: () => { },
     },
   } as unknown as ExtensionCtx;
   comboToggleExtension(pi);
@@ -1965,6 +1968,7 @@ interface statusTestChain {
 interface statusTestCtx {
   hasUI: boolean;
   notifications: string[];
+  statuses: string[];
   sessionManager: { getBranch: () => SessionEntry[] };
   ui: {
     notify(message: string): void;
@@ -1982,11 +1986,11 @@ function statusFakePi(entries: SessionEntry[] = []): statusTestPi {
     handlers,
     // Present `zod` marks this as the OMP host; without it the fake reads as pi and skips the shared events.
     zod: { z: { object: (shape) => shape, array: () => chain, string: () => chain } },
-    setLabel() {},
+    setLabel() { },
     registerCommand(name, config) {
       commands.set(name, config.handler);
     },
-    registerTool() {},
+    registerTool() { },
     on(event, handler) {
       handlers.set(event, handler);
     },
@@ -1998,24 +2002,26 @@ function statusFakePi(entries: SessionEntry[] = []): statusTestPi {
 
 function statusContext(entries: SessionEntry[] = [], hasUI = true): statusTestCtx {
   const notifications: string[] = [];
+  const footer: string[] = [];
   return {
     hasUI,
     notifications,
+    statuses: footer,
     sessionManager: { getBranch: () => entries },
     ui: {
       notify(message) {
         notifications.push(message);
       },
       setStatus(_name, value) {
-        if (value !== undefined) notifications.push(value);
+        if (value !== undefined) footer.push(value);
       },
     },
-    async reload() {},
+    async reload() { },
   };
 }
 
 /** Lines the status module sent, not every notice. */
-function statuses(notifications: string[]): string[] {
+function statusLines(notifications: string[]): string[] {
   return notifications.filter((n) => n.startsWith('🧩 '));
 }
 
@@ -2042,7 +2048,7 @@ test('a new session announces the status', async () => {
   const pi2 = statusInstantiate(comboToggleExtension, entries);
   const resumed = statusContext(entries);
   await statusFire(pi2, 'session_start', resumed);
-  expect(statuses(resumed.notifications)).toEqual([
+  expect(statusLines(resumed.statuses)).toEqual([
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   ]);
 });
@@ -2058,7 +2064,7 @@ test('every session event announces the status, and an unchanged state stays sil
     const fresh = statusContext(entries);
     const worker = statusInstantiate(comboToggleExtension, entries);
     await statusFire(worker, event, fresh);
-    expect(statuses(fresh.notifications), `${event} announces`).toEqual([
+    expect(statusLines(fresh.statuses), `${event} announces`).toEqual([
       '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:FULL | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
     ]);
 
@@ -2067,7 +2073,7 @@ test('every session event announces the status, and an unchanged state stays sil
     const worker2 = statusInstantiate(comboToggleExtension, entries);
     await statusFire(worker2, event, repeat);
     await statusFire(worker2, event, repeat);
-    expect(statuses(repeat.notifications), `${event} dedupes`).toHaveLength(1);
+    expect(statusLines(repeat.statuses), `${event} dedupes`).toHaveLength(1);
   }
 });
 
@@ -2078,7 +2084,7 @@ test('a /new session switch restores the configured defaults', async () => {
   const pi = statusInstantiate(comboToggleExtension, entries);
   const fresh = statusContext(entries);
   await statusFire(pi, 'session_switch', fresh);
-  expect(statuses(fresh.notifications)).toEqual([
+  expect(statusLines(fresh.statuses)).toEqual([
     '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:FULL | 🥔 pstack:OFF | 🕸️ codegraph:ON',
   ]);
 });
@@ -2094,7 +2100,7 @@ test('a subagent session announces the inherited status', async () => {
     const worker = statusInstantiate(factory);
     const workerCtx = statusContext([], false);
     await statusFire(worker, 'session_start', workerCtx);
-    expect(statuses(workerCtx.notifications)).toEqual([
+    expect(statusLines(workerCtx.statuses)).toEqual([
       '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
     ]);
   }
@@ -2111,10 +2117,10 @@ test('the status survives compaction and still matches the live state', async ()
   const worker = statusInstantiate(comboToggleExtension, entries);
   await statusFire(worker, 'session_compact', afterCompact);
 
-  expect(statuses(afterCompact.notifications)).toEqual([
+  expect(statusLines(afterCompact.statuses)).toEqual([
     '🧩 LITE | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:LITE | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   ]);
-  expect(formatStatus(getSharedComboState())).toBe(statuses(afterCompact.notifications)[0]);
+  expect(formatStatus(getSharedComboState())).toBe(statusLines(afterCompact.statuses)[0]);
 });
 
 test('persisted entries win over the configured default', async () => {
@@ -2130,7 +2136,7 @@ test('persisted entries win over the configured default', async () => {
   await statusFire(pi, 'session_start', statusCtx);
 
   // HOME points at a missing dir, so any default read here is "off".
-  expect(statuses(statusCtx.notifications)).toEqual([
+  expect(statusLines(statusCtx.statuses)).toEqual([
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   ]);
 });
@@ -2141,14 +2147,14 @@ test('a mode command reports the new state, and /tersio status agrees', async ()
   const combo = statusInstantiate(comboToggleExtension, entries);
   const statusCtx = statusContext(entries);
   await combo.commands.get('combo')!('max', statusCtx);
-  expect(statuses(statusCtx.notifications)).toEqual([
+  expect(statusLines(statusCtx.statuses)).toEqual([
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   ]);
 
   const tersio = statusInstantiate(tersioCommandsExtension, entries);
   const asked = statusContext(entries);
   await tersio.commands.get('tersio')!('status', asked);
-  expect(statuses(asked.notifications)).toEqual([
+  expect(statusLines(asked.statuses)).toEqual([
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   ]);
 });
@@ -2210,13 +2216,13 @@ type tersioHandler = (args: string, ctx: ExtensionCtx) => Promise<void>;
 function tersioHarness(
   execImpl?: (cmd: string, args: string[]) => Promise<{ stdout: string; stderr: string; code: number }>,
 ) {
-  let capturedHandler: tersioHandler = async () => {};
+  let capturedHandler: tersioHandler = async () => { };
   const appended: Array<{ type: string; data: Record<string, unknown> }> = [];
   const notifications: string[] = [];
   const execCalls: Array<{ cmd: string; args: string[] }> = [];
   let reloaded = 0;
   tersioCommandsExtension({
-    setLabel() {},
+    setLabel() { },
     registerCommand(_name: string, config: { handler: tersioHandler }) {
       capturedHandler = config.handler;
     },
@@ -2233,7 +2239,7 @@ function tersioHarness(
     hasUI: true,
     sessionManager: { getBranch: () => [] },
     ui: {
-      setStatus() {},
+      setStatus() { },
       notify(m: string) {
         notifications.push(m);
       },

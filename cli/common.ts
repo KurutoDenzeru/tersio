@@ -129,6 +129,7 @@ const doctor = command === 'doctor' || args.includes('--doctor');
 const fix = args.includes('--fix') || args.some((a) => a.startsWith('--fix='));
 const dashboard = command === 'dashboard';
 const mcp = command === 'mcp';
+const mcpDashboard = mcp && args.includes('--dashboard');
 const modes = command === 'modes';
 const codexHook = command === 'codex-hook';
 const codegraph = command === 'codegraph';
@@ -280,7 +281,7 @@ async function writeConfigLines(
   options: WriteOptions = {},
 ): Promise<void> {
   await fs.mkdir(path.dirname(configPath), { recursive: true });
-  await fs.copyFile(configPath, `${configPath}.bak`).catch(() => {});
+  await fs.copyFile(configPath, `${configPath}.bak`).catch(() => { });
   await fs.writeFile(configPath, lines.join('\n'), 'utf8');
   if (verbose && !options.quiet) console.log(logMsg);
 }
@@ -524,6 +525,7 @@ export {
   command,
   unknownCommand,
   mcp,
+  mcpDashboard,
   modes,
   codegraph,
   codexHook,

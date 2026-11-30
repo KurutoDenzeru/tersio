@@ -1,124 +1,125 @@
 import {
-  CODEGRAPH_SYNC_MODES,
-  type CodegraphSyncMode,
-  codegraphReachable,
-  tersioSettingsFile,
+    CODEGRAPH_SYNC_MODES,
+    codegraphReachable,
+    type CodegraphSyncMode,
+    tersioSettingsFile,
 } from '../extensions/shared/plugin-settings.ts';
 // Dashboard server + usage APIs. Binds 127.0.0.1; --export writes a file. No Promise.withResolvers (Node 20.12).
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { readActivity, recordActivity } from './activity.ts';
-import { cacheGet, cachePut } from '../extensions/shared/cache-store.ts';
-import { existsSync, promises as fs, readFileSync, rmSync, statSync, watch } from 'node:fs';
+import {type ChildProcess, execFileSync, fork, spawn} from 'node:child_process';
+import {readActivity, recordActivity} from './activity.ts';
+import {cacheGet, cachePut} from '../extensions/shared/cache-store.ts';
+import {existsSync, promises as fs, readFileSync, rmSync, statSync, watch} from 'node:fs';
 import http from 'node:http';
-import type { Socket } from 'node:net';
+import type {Socket} from 'node:net';
 import net from 'node:net';
 import os from 'node:os';
-import { gzipSync } from 'node:zlib';
-import { readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
+import {gzipSync} from 'node:zlib';
+import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import type { CurrencyCode } from './currency.ts';
-import { isCurrencyCode } from './currency.ts';
-import { qrTerminal } from './qr.ts';
-import { ensureHeadroomRuntime } from '../extensions/shared/headroom-runtime.ts';
-import { handleBenchRoutes } from './dashboard-bench.ts';
-import { handleCodeGraphRoutes } from './dashboard-codegraph.ts';
-import { handleHeadroomRoutes } from './dashboard-headroom.ts';
-import { handleVendorRoutes } from './dashboard-vendor.ts';
-import { handleHostRoutes } from './dashboard-hosts.ts';
+import {fileURLToPath} from 'node:url';
+import type {CurrencyCode} from './currency.ts';
+import {isCurrencyCode} from './currency.ts';
+import {qrTerminal} from './qr.ts';
+import {ensureHeadroomRuntime} from '../extensions/shared/headroom-runtime.ts';
+import {handleBenchRoutes} from './dashboard-bench.ts';
+import {handleCodeGraphRoutes} from './dashboard-codegraph.ts';
+import {handleHeadroomRoutes} from './dashboard-headroom.ts';
+import {handleVendorRoutes} from './dashboard-vendor.ts';
+import {handleHostRoutes} from './dashboard-hosts.ts';
 import {
-  ACCENT_DEFAULTS,
-  CAVEMAN_DEFAULTS,
-  CODEGRAPH_DEFAULTS,
-  COMBO_PRESET_MODES,
-  HEADROOM_DEFAULTS,
-  OMP_AGENT_DIR,
-  OMP_PLUGINS_DIR,
-  PACKAGE_NAME,
-  PACKAGE_VERSION,
-  PONYTAIL_DEFAULTS,
-  PSTACK_DEFAULTS,
+    ACCENT_DEFAULTS,
+    CAVEMAN_DEFAULTS,
+    CODEGRAPH_DEFAULTS,
+    COMBO_PRESET_MODES,
+    HEADROOM_DEFAULTS,
+    OMP_AGENT_DIR,
+    OMP_PLUGINS_DIR,
+    PACKAGE_NAME,
+    PACKAGE_VERSION,
+    PONYTAIL_DEFAULTS,
+    PSTACK_DEFAULTS,
 } from './common.ts';
-import type { BackupSchedule, HostDefaultField } from './profile.ts';
+import type {BackupSchedule, HostDefaultField} from './profile.ts';
 import {
-  applyComboPreset,
-  BACKUP_SCHEDULES,
-  clampSidebarWidth,
-  comboLevelOf,
-  formatCliStatus,
-  RETENTION_DAYS,
-  saveHostDefaults,
-  storedProfile,
-  writePluginSettings,
+    applyComboPreset,
+    BACKUP_SCHEDULES,
+    clampSidebarWidth,
+    comboLevelOf,
+    formatCliStatus,
+    RETENTION_DAYS,
+    saveHostDefaults,
+    storedProfile,
+    writePluginSettings,
 } from './profile.ts';
-import { readState } from '../extensions/shared/state.ts';
-import { REMOTE_MARKS } from '../extensions/shared/brand-marks.ts';
-import type { UpdatePrefs } from './dashboard-update.ts';
-import { setUpdatePrefs, startApply, startCheck, startUpdateWatch, updateView } from './dashboard-update.ts';
-import { normalizeComboLevel } from '../extensions/shared/session-state.ts';
-import { detectHosts, dshHome, dshPresent, dshVersionBinary, hostAgentInfo } from './hosts.ts';
-import { checkHostTrees } from './host-tree.ts';
+import {readState} from '../extensions/shared/state.ts';
+import {REMOTE_MARKS} from '../extensions/shared/brand-marks.ts';
+import type {UpdatePrefs} from './dashboard-update.ts';
+import {setUpdatePrefs, startApply, startCheck, startUpdateWatch, updateView} from './dashboard-update.ts';
+import {normalizeComboLevel} from '../extensions/shared/session-state.ts';
+import {detectHosts, dshHome, dshPresent, dshVersionBinary, hostAgentInfo} from './hosts.ts';
+import {checkHostTrees} from './host-tree.ts';
 import {
-  findPackageRoot,
-  homeDir,
-  openCommand,
-  resolveCodexBinary,
-  resolveHeadroomBinary,
-  resolveHostBinary,
-  resolveRtkBinary,
-  ruleBodyProblem,
-  tersioHome,
+    findPackageRoot,
+    homeDir,
+    openCommand,
+    resolveCodexBinary,
+    resolveHeadroomBinary,
+    resolveHostBinary,
+    resolveRtkBinary,
+    ruleBodyProblem,
+    tersioHome,
+    withResolvers,
 } from '../extensions/shared/utils.ts';
-import { codexHome } from '../extensions/shared/codex-state.ts';
-import { claudeHome } from '../extensions/shared/claude-state.ts';
-import { tersioMcpConfigured, tersioMcpSupported } from '../extensions/shared/mcp-config.ts';
+import {codexHome} from '../extensions/shared/codex-state.ts';
+import {claudeHome} from '../extensions/shared/claude-state.ts';
+import {tersioMcpConfigured, tersioMcpSupported} from '../extensions/shared/mcp-config.ts';
 import {
-  BACKUP_DAILY_DAYS,
-  BACKUP_KEEP,
-  BACKUP_MONTHLY_MONTHS,
-  BACKUP_YEARLY_YEARS,
-  backupDir,
-  backupDiskBytes,
-  createDataBackup,
-  dataSources,
-  deleteDataBackup,
-  listDataBackups,
-  restoreDataBackup,
+    BACKUP_DAILY_DAYS,
+    BACKUP_KEEP,
+    BACKUP_MONTHLY_MONTHS,
+    BACKUP_YEARLY_YEARS,
+    backupDir,
+    backupDiskBytes,
+    createDataBackup,
+    dataSources,
+    deleteDataBackup,
+    listDataBackups,
+    restoreDataBackup,
 } from '../extensions/shared/snapshots.ts';
 import {
-  applyTarget,
-  emptyConfig,
-  listSyncVersions,
-  publicFields,
-  readSync,
-  restoreSync,
-  runSync,
-  saveSync,
-  syncTarget,
-  testTarget,
+    applyTarget,
+    emptyConfig,
+    listSyncVersions,
+    publicFields,
+    readSync,
+    restoreSync,
+    runSync,
+    saveSync,
+    syncTarget,
+    testTarget,
 } from './dashboard-sync.ts';
-import { remoteFor } from '../extensions/shared/sync-remote.ts';
+import {remoteFor} from '../extensions/shared/sync-remote.ts';
 import {
-  cachedScorecard,
-  cachedScorecardSync,
-  CAVEMAN_PIN,
-  PSTACK_PIN,
-  refreshScorecard,
-  upstreamHistory,
+    cachedScorecard,
+    cachedScorecardSync,
+    CAVEMAN_PIN,
+    PSTACK_PIN,
+    refreshScorecard,
+    upstreamHistory,
 } from './upstream.ts';
-import { resetCounts, resetStatistics } from './reset.ts';
+import {resetCounts, resetStatistics} from './reset.ts';
 
-import { readBackupSchedule } from '../extensions/shared/usage-store.ts';
+import {readBackupSchedule} from '../extensions/shared/usage-store.ts';
 import {
-  emptyRequestEntry,
-  isAgentView,
-  isRangeKey,
-  readAgentRequestEntry,
-  readHeadroomReport,
-  readSessionTrace,
+    emptyRequestEntry,
+    isAgentView,
+    isRangeKey,
+    readAgentRequestEntry,
+    readHeadroomReport,
+    readSessionTrace,
 } from '../extensions/shared/agent-stats.ts';
-import { agentStats, DEFAULT_AGENT_RANGE } from '../extensions/shared/agent-snapshot.ts';
-import type { AgentView, RangeKey } from '../extensions/shared/agent-types.ts';
+import {agentStats, DEFAULT_AGENT_RANGE} from '../extensions/shared/agent-snapshot.ts';
+import type {AgentView, RangeKey} from '../extensions/shared/agent-types.ts';
 
 /** The listen address: loopback by default; LAN access requires an explicit bind. */
 export function resolveBind(bind?: string | null): string {
@@ -241,6 +242,7 @@ export interface DashboardOptions {
   bind?: string | null;
   /** Supervise the server in a child that restarts on source change. */
   watch?: boolean;
+  embedded?: boolean;
   open: boolean;
   exportFile: string | null;
   /** The resolved display currency: --currency, then the stored default, then USD. */
@@ -1186,10 +1188,32 @@ export function shouldAutoWatch(hasSource: boolean, tty: boolean, env: NodeJS.Pr
   return hasSource && tty && env.TERSIO_NO_WATCH !== '1' && env.TERSIO_DASHBOARD_CHILD !== '1';
 }
 
+function runEmbeddedDoctorRepairs(): Promise<string[]> {
+  const source = fileURLToPath(new URL('./doctor-fix.ts', import.meta.url));
+  const entry = existsSync(source) ? source : fileURLToPath(new URL('./doctor-fix.js', import.meta.url));
+  const { promise, resolve, reject } = withResolvers<string[]>();
+  const child = fork(entry, [...process.argv.slice(2), '--dashboard-repair'], {
+    stdio: ['ignore', 2, 2, 'ipc'],
+  });
+  let failed: string[] | null = null;
+  child.on('message', (message: unknown) => {
+    if (Array.isArray(message) && message.every((item): item is string => typeof item === 'string')) {
+      failed = message;
+    }
+  });
+  child.once('error', reject);
+  child.once('close', (code, signal) => {
+    if (code === 0 && failed !== null) resolve(failed);
+    else reject(new Error(`Doctor repair process exited (${signal ?? code ?? 'unknown'}).`));
+  });
+  return promise;
+}
+
 async function runDashboard(options: DashboardOptions): Promise<void> {
   const hasSource = existsSync(path.join(findPackageRoot(path.dirname(fileURLToPath(import.meta.url))), 'tersio.ts'));
   const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   if (
+    !options.embedded &&
     (options.watch || (shouldAutoWatch(hasSource, tty) && !options.exportFile)) &&
     process.env.TERSIO_DASHBOARD_CHILD !== '1'
   ) {
@@ -1587,8 +1611,10 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
     }
     if (req.url === '/doctor/fix' && req.method === 'POST') {
       try {
-        const { runDoctorRepairs } = await import('./doctor-fix.ts');
-        const failed = await runDoctorRepairs(['extensions', 'registrations', 'ponytail']);
+        // Standalone dashboards load the repair dependencies only when this route is called.
+        const failed = options.embedded
+          ? await runEmbeddedDoctorRepairs()
+          : await (await import('./doctor-fix.ts')).runDoctorRepairs(['extensions', 'registrations', 'ponytail']);
         recordActivity(
           'doctor',
           'Doctor repair',
@@ -1699,15 +1725,21 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       sockets.add(socket);
       socket.on('close', () => sockets.delete(socket));
     });
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
+    if (!options.embedded) {
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+    }
     const onListening = (boundPort: number): void => {
+      const url = `http://127.0.0.1:${boundPort}`;
+      if (options.embedded) {
+        process.stderr.write(`[ok] Dashboard live → ${url}\n`);
+        return;
+      }
       try {
         process.title = 'tersio dashboard';
       } catch {
         /* non-POSIX shells keep node */
       }
-      const url = `http://127.0.0.1:${boundPort}`;
       console.log(`[ok] Dashboard live → ${url} (Ctrl-C to stop)`);
       for (const lan of lanUrls(boundPort, listenHost)) {
         console.log(`[lan] ${lan}`);
@@ -1734,28 +1766,14 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       if (options.open) openBrowser(url);
     };
 
-    let attemptPort = options.port;
     server.once('listening', () => {
-      server.on('error', rejectOnce);
       const address = server.address();
-      const port = typeof address === 'object' && address ? address.port : attemptPort;
+      const port = typeof address === 'object' && address ? address.port : options.port;
       onListening(port);
     });
-
-    const tryListen = (): void => {
-      const errorHandler = (err: NodeJS.ErrnoException): void => {
-        server.removeListener('error', errorHandler);
-        if (err.code === 'EADDRINUSE' && options.port > 0 && attemptPort < options.port + 10) {
-          attemptPort += 1;
-          tryListen();
-        } else {
-          rejectOnce(err);
-        }
-      };
-      server.once('error', errorHandler);
-      server.listen(attemptPort, listenHost);
-    };
-    tryListen();
+    // Only the requested port: a busy one is a reported failure, not a reason to move.
+    server.on('error', rejectOnce);
+    server.listen(options.port, listenHost);
   });
 }
 
