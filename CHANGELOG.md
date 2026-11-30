@@ -1,3 +1,17 @@
+## Unreleased
+
+### Added
+- `tersio mcp --dashboard` serves the dashboard on loopback beside stdio MCP. A bind failure warns and leaves MCP running, and `--port` now defaults to `$TERSIO_DASHBOARD_PORT` or `3456`. Thanks to @FrancoStino (#113).
+- Monthly Dependabot updates for the Bun dependencies and the GitHub Actions.
+
+### Changed
+- **A busy dashboard port is now a reported failure.** The server listens on the requested port only, instead of walking up to ten ports. Thanks to @FrancoStino (#113).
+- **Headroom routes OMP roles and fallbacks when the mode turns on**, not on their first request. `pstackDefault`, `headroomDefault`, and `codegraphDefault` stop depending on the Combo preset, so a stored one survives a preset change. Thanks to @FrancoStino (#113).
+
+### Fixed
+- Embedded dashboard doctor repairs run in a forked child, so MCP stdout stays valid JSON-RPC while the repair output is collected. Thanks to @FrancoStino (#113).
+- Headroom no longer aborts a request for an API it cannot proxy, and an `x-headroom-base-url` header must match the real upstream before it counts as routed. Thanks to @FrancoStino (#113).
+
 ## v2.25.23
 
 ### Added
