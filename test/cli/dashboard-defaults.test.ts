@@ -314,7 +314,7 @@ async function exerciseMcp(
     else expect(exit).toMatchObject({ code: 0, signal: null });
 
     if (url) {
-      await expect(fetch(`${url}/api/build`, { signal: AbortSignal.timeout(5_000) })).rejects.toThrow();
+      await expect(fetch(`${url}/api/build`, { signal: AbortSignal.timeout(5_000) })).rejects.toThrow(/ECONNREFUSED|ECONNRESET|fetch failed/);
     }
     expect(stdout.endsWith('\n')).toBe(true);
     const messages: unknown[] = stdout

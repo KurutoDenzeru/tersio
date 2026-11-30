@@ -555,18 +555,18 @@ function fakePi(sessionEntries: SessionEntry[] = []): TestPi {
 
 function context(entries: SessionEntry[] = [], hasUI = false): TestCtx {
   const notifications: string[] = [];
-  const statuses: string[] = [];
+  const statusValues: string[] = [];
   return {
     hasUI,
     notifications,
-    statuses,
+    statuses: statusValues,
     sessionManager: { getBranch: () => entries },
     ui: {
       notify(message) {
         notifications.push(message);
       },
       setStatus(_n: string, v: string | undefined) {
-        if (v !== undefined) statuses.push(v);
+        if (v !== undefined) statusValues.push(v);
       },
     },
     async reload() { },
@@ -613,8 +613,8 @@ async function upstreamPonytail(level: string): Promise<string> {
 }
 
 // The last footer status line, filtered out from the other status traffic.
-function status(statuses: string[]): string {
-  return statuses.filter((n) => n.startsWith('🧩 ')).at(-1) || '';
+function status(lines: string[]): string {
+  return lines.filter((n) => n.startsWith('🧩 ')).at(-1) || '';
 }
 
 test('parent Combo max is inherited by separately instantiated marked children', async () => {
@@ -2021,7 +2021,7 @@ function statusContext(entries: SessionEntry[] = [], hasUI = true): statusTestCt
 }
 
 /** Lines the status module sent, not every notice. */
-function statuses(notifications: string[]): string[] {
+function statusLines(notifications: string[]): string[] {
   return notifications.filter((n) => n.startsWith('🧩 '));
 }
 
@@ -2048,7 +2048,7 @@ test('a new session announces the status', async () => {
   const pi2 = statusInstantiate(comboToggleExtension, entries);
   const resumed = statusContext(entries);
   await statusFire(pi2, 'session_start', resumed);
-  expect(statuses(resumed.statuses)).toEqual([
+  expect(statusLines(resumed.statuses)).toEqual([
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   ]);
 });
@@ -2064,7 +2064,7 @@ test('every session event announces the status, and an unchanged state stays sil
     const fresh = statusContext(entries);
     const worker = statusInstantiate(comboToggleExtension, entries);
     await statusFire(worker, event, fresh);
-    expect(statuses(fresh.statuses), `${event} announces`).toEqual([
+    expect(statusLines(fresh.statuses), `${event} announces`).toEqual([
       '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:FULL | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
     ]);
 
@@ -2073,7 +2073,7 @@ test('every session event announces the status, and an unchanged state stays sil
     const worker2 = statusInstantiate(comboToggleExtension, entries);
     await statusFire(worker2, event, repeat);
     await statusFire(worker2, event, repeat);
-    expect(statuses(repeat.statuses), `${event} dedupes`).toHaveLength(1);
+    expect(statusLines(repeat.statuses), `${event} dedupes`).toHaveLength(1);
   }
 });
 
@@ -2084,7 +2084,7 @@ test('a /new session switch restores the configured defaults', async () => {
   const pi = statusInstantiate(comboToggleExtension, entries);
   const fresh = statusContext(entries);
   await statusFire(pi, 'session_switch', fresh);
-  expect(statuses(fresh.statuses)).toEqual([
+  expect(statusLines(fresh.statuses)).toEqual([
     '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:FULL | 🥔 pstack:OFF | 🕸️ codegraph:ON',
   ]);
 });
@@ -2100,7 +2100,7 @@ test('a subagent session announces the inherited status', async () => {
     const worker = statusInstantiate(factory);
     const workerCtx = statusContext([], false);
     await statusFire(worker, 'session_start', workerCtx);
-    expect(statuses(workerCtx.statuses)).toEqual([
+    expect(statusLines(workerCtx.statuses)).toEqual([
       '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
     ]);
   }
@@ -2117,10 +2117,10 @@ test('the status survives compaction and still matches the live state', async ()
   const worker = statusInstantiate(comboToggleExtension, entries);
   await statusFire(worker, 'session_compact', afterCompact);
 
-  expect(statuses(afterCompact.statuses)).toEqual([
+  expect(statusLines(afterCompact.statuses)).toEqual([
     '🧩 LITE | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:LITE | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   ]);
-  expect(formatStatus(getSharedComboState())).toBe(statuses(afterCompact.statuses)[0]);
+  expect(formatStatus(getSharedComboState())).toBe(statusLines(afterCompact.statuses)[0]);
 });
 
 test('persisted entries win over the configured default', async () => {
@@ -2136,7 +2136,7 @@ test('persisted entries win over the configured default', async () => {
   await statusFire(pi, 'session_start', statusCtx);
 
   // HOME points at a missing dir, so any default read here is "off".
-  expect(statuses(statusCtx.statuses)).toEqual([
+  expect(statusLines(statusCtx.statuses)).toEqual([
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   ]);
 });
@@ -2147,14 +2147,14 @@ test('a mode command reports the new state, and /tersio status agrees', async ()
   const combo = statusInstantiate(comboToggleExtension, entries);
   const statusCtx = statusContext(entries);
   await combo.commands.get('combo')!('max', statusCtx);
-  expect(statuses(statusCtx.statuses)).toEqual([
+  expect(statusLines(statusCtx.statuses)).toEqual([
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   ]);
 
   const tersio = statusInstantiate(tersioCommandsExtension, entries);
   const asked = statusContext(entries);
   await tersio.commands.get('tersio')!('status', asked);
-  expect(statuses(asked.statuses)).toEqual([
+  expect(statusLines(asked.statuses)).toEqual([
     '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   ]);
 });
