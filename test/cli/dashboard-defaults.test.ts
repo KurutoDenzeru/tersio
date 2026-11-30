@@ -314,7 +314,9 @@ async function exerciseMcp(
     else expect(exit).toMatchObject({ code: 0, signal: null });
 
     if (url) {
-      await expect(fetch(`${url}/api/build`, { signal: AbortSignal.timeout(5_000) })).rejects.toThrow(/ECONNREFUSED|ECONNRESET|fetch failed/);
+      await expect(fetch(`${url}/api/build`, { signal: AbortSignal.timeout(5_000) })).rejects.toThrow(
+        /ECONNREFUSED|ECONNRESET|fetch failed/,
+      );
     }
     expect(stdout.endsWith('\n')).toBe(true);
     const messages: unknown[] = stdout
@@ -371,13 +373,15 @@ async function exerciseMcp(
 }
 
 test('MCP optionally serves the dashboard and closes it when stdin ends', async () => {
-  await exerciseMcp(['mcp', '--dashboard', '--port', '0'], 'dashboard');
+  await expect(exerciseMcp(['mcp', '--dashboard', '--port', '0'], 'dashboard')).resolves.toBeUndefined();
 }, 25_000);
 
 test.skipIf(!bunRuntime()).each([0, 1])(
   'MCP doctor repair keeps stdout valid during npm exit %i',
   async (repairExitCode) => {
-    await exerciseMcp(['mcp', '--dashboard', '--port', '0', '--verbose'], 'dashboard', { repairExitCode });
+    await expect(
+      exerciseMcp(['mcp', '--dashboard', '--port', '0', '--verbose'], 'dashboard', { repairExitCode }),
+    ).resolves.toBeUndefined();
   },
   25_000,
 );
@@ -416,11 +420,11 @@ test.skipIf(!bunRuntime())(
 );
 
 test('MCP without the dashboard flag stays on stdio', async () => {
-  await exerciseMcp(['mcp', '--port', '0'], 'plain');
+  await expect(exerciseMcp(['mcp', '--port', '0'], 'plain')).resolves.toBeUndefined();
 }, 25_000);
 
 test('MCP stays available when its dashboard cannot bind', async () => {
-  await exerciseMcp(['mcp', '--dashboard', '--port', '65536'], 'unavailable');
+  await expect(exerciseMcp(['mcp', '--dashboard', '--port', '65536'], 'unavailable')).resolves.toBeUndefined();
 }, 25_000);
 
 test.skipIf(
@@ -428,7 +432,9 @@ test.skipIf(
 )(
   'MCP dashboard exits on SIGTERM with stdin still open',
   async () => {
-    await exerciseMcp(['mcp', '--dashboard', '--port', '0'], 'dashboard', { terminate: true });
+    await expect(
+      exerciseMcp(['mcp', '--dashboard', '--port', '0'], 'dashboard', { terminate: true }),
+    ).resolves.toBeUndefined();
   },
   25_000,
 );
@@ -455,9 +461,11 @@ test('MCP dashboard refuses a busy port instead of moving', async () => {
     const address = blocker.address();
     if (!address || typeof address === 'string') throw new Error('Port reservation has no TCP address');
     // Unavailable, not dashboard: MCP must stay on stdio and name the port it could not bind.
-    await exerciseMcp(['mcp', '--dashboard', '--port', String(address.port)], 'unavailable', {
-      blockedPort: address.port,
-    });
+    await expect(
+      exerciseMcp(['mcp', '--dashboard', '--port', String(address.port)], 'unavailable', {
+        blockedPort: address.port,
+      }),
+    ).resolves.toBeUndefined();
   } finally {
     await closeBlocker(blocker);
   }
@@ -483,9 +491,9 @@ test('MCP stays available when port 65535 is already in use', async () => {
   });
   const reserved = await reservation;
   try {
-    await exerciseMcp(['mcp', '--dashboard', '--port', '65535'], 'unavailable', {
-      blockedPort: 65535,
-    });
+    await expect(
+      exerciseMcp(['mcp', '--dashboard', '--port', '65535'], 'unavailable', { blockedPort: 65535 }),
+    ).resolves.toBeUndefined();
   } finally {
     if (reserved) await closeBlocker(blocker);
   }

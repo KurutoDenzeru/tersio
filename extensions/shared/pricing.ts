@@ -154,20 +154,22 @@ export function savePricesOverride(prices: Record<string, unknown>): boolean {
   }
 }
 
+/** A stat only, so an override edit is noticed without reading the file. */
+function stampOf(file: string): string | number {
+  try {
+    const s = fs.statSync(file);
+    return `${s.mtimeMs}:${s.size}`;
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * The override's identity, or 0 when absent. A stat only, because this sits on the price lookup path.
  * Size is part of it because a filesystem may report the same mtime for two writes in one tick, and an
  * edit that lands inside that tick would otherwise be invisible until the next refresh.
  */
 function overrideStamp(): string | number {
-  const stampOf = (file: string): string | number => {
-    try {
-      const s = fs.statSync(file);
-      return `${s.mtimeMs}:${s.size}`;
-    } catch {
-      return 0;
-    }
-  };
   const envFile = process.env.TERSIO_PRICES_OVERRIDE_FILE;
   return envFile ? stampOf(envFile) : stampOf(tersioSettingsFile());
 }
