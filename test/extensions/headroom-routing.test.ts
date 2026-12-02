@@ -4,15 +4,15 @@ import path from 'node:path';
 import {afterEach, describe, expect, test} from 'vitest';
 import {withHome} from '../helpers/env.ts';
 import {
-  codexRouteFrom,
-  defaultOmpModel,
-  describeHeadroomRoute,
-  dshProviderBaseUrls,
-  dshRouteFrom,
-  ompModelRoute,
-  piRouteFrom,
-  readHeadroomRoute,
-  sameProxyEndpoint,
+    codexRouteFrom,
+    defaultOmpModel,
+    describeHeadroomRoute,
+    dshProviderBaseUrls,
+    dshRouteFrom,
+    ompModelRoute,
+    piRouteFrom,
+    readHeadroomRoute,
+    sameProxyEndpoint,
 } from '../../extensions/shared/headroom-routing.ts';
 import {routeOmpDefaultModel, routeOmpModel} from '../../extensions/shared/headroom-proxy.ts';
 import {headroomRouteUpstreams} from '../../extensions/shared/headroom-routes.ts';
@@ -350,7 +350,7 @@ insert into model_cache (provider_id, version, updated_at, models) values ('comm
     expect(readHeadroomRoute('omp', PROXY).routed).toBe(true);
   });
 
-  test('keeps a Gemini CLI catalog route without writing the removed OMP API', () => {
+  test('does not route a Gemini CLI catalog model without a verified Cloud Code upstream', () => {
     if (!sqliteAvailable()) return;
     const model = 'google-antigravity/gemini-demo';
     const dir = tempAgentDir(MODELS, `modelRoles:\n  default: ${model}\n`);
@@ -360,29 +360,19 @@ insert into model_cache (provider_id, version, updated_at, models) values ('comm
       .replace('https://api.google-antigravity.ai/provider/v1', 'https://daily-cloudcode-pa.googleapis.com');
     sqliteExec(path.join(dir, 'models.db'), cache);
 
-    expect(routeOmpModel(model, 8787)).toBe(true);
-    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(
-      MODELS.replace(
-        'providers:\n',
-        'providers:\n  google-antigravity:\n    # tersio-headroom-upstream: https://daily-cloudcode-pa.googleapis.com\n    baseUrl: http://127.0.0.1:8787\n',
-      ),
-    );
+    expect(routeOmpModel(model, 8787)).toBe(false);
+    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(MODELS);
   });
 
-  test('preserves fields on an existing Gemini CLI provider when routing it', () => {
+  test('preserves an existing Gemini CLI provider without routing it', () => {
     const models = MODELS.replace(
       'providers:\n',
       'providers:\n  google-antigravity:\n    api: google-gemini-cli\n    auth: oauth\n    headers:\n      X-Team: unchanged\n    baseUrl: https://daily-cloudcode-pa.googleapis.com\n',
     );
     const dir = tempAgentDir(models, CONFIG);
 
-    expect(routeOmpModel('google-antigravity/gemini-demo', 8787)).toBe(true);
-    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(
-      models.replace(
-        '    baseUrl: https://daily-cloudcode-pa.googleapis.com\n',
-        '    # tersio-headroom-upstream: https://daily-cloudcode-pa.googleapis.com\n    baseUrl: http://127.0.0.1:8787\n',
-      ),
-    );
+    expect(routeOmpModel('google-antigravity/gemini-demo', 8787)).toBe(false);
+    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(models);
   });
 
   test('accepts an Anthropic-compatible catalog provider', () => {

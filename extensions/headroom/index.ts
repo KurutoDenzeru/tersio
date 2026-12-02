@@ -1,57 +1,59 @@
 // /headroom session mode: tracks the user's Headroom (headroomlabs-ai) install. Opt-in, so no preset turns it on.
 
 import {
-  getSharedComboState,
-  hasModeState,
-  isOmpSubagentPrompt,
-  lastCustomValue,
-  normalizeInputCommand,
-  normalizeMode,
-  reconcileSharedComboEntries,
-  sessionEntries,
-  setSharedComboListener,
-  setSharedComboMode,
-  systemPromptIncludes,
+    getSharedComboState,
+    hasModeState,
+    isOmpSubagentPrompt,
+    lastCustomValue,
+    normalizeInputCommand,
+    normalizeMode,
+    reconcileSharedComboEntries,
+    sessionEntries,
+    setSharedComboListener,
+    setSharedComboMode,
+    systemPromptIncludes,
 } from '../shared/session-state.ts';
 import {hostIdOf, injectPromptText, onHostEvent, sessionChangeEvents, setExtensionLabel} from '../shared/host.ts';
 import {announceStatus} from '../shared/status.ts';
 import type {HostScope} from '../shared/plugin-settings.ts';
 import {readHeadroomDefault, saveModeState} from '../shared/plugin-settings.ts';
-import {resolveHeadroomBinary} from '../shared/utils.ts';
+import {resolveHeadroomBinary, setOmpHostPaths} from '../shared/utils.ts';
 import {
-  headroomHostSupported,
-  headroomProxyPort,
-  headroomProxyUrl,
-  isHeadroomCompatibleApi,
-  ompProviderUpstream,
-  routeOmpDefaultModel,
-  routeOmpModel,
+    headroomHostSupported,
+    headroomProxyPort,
+    headroomProxyUrl,
+    isHeadroomCompatibleApi,
+    ompProviderUpstream,
+    routeOmpDefaultModel,
+    routeOmpModel,
 } from '../shared/headroom-proxy.ts';
 import type {HeadroomRoute} from '../shared/headroom-routing.ts';
 import {describeHeadroomRoute, readHeadroomRoute, sameProxyEndpoint} from '../shared/headroom-routing.ts';
 import {
-  headroomRestartConflict,
-  headroomRoutedHosts,
-  headroomRouteUpstreams,
-  repairHeadroomRoute,
+    headroomRestartConflict,
+    headroomRoutedHosts,
+    headroomRouteUpstreams,
+    repairHeadroomRoute,
 } from '../shared/headroom-routes.ts';
 import {
-  ensureHeadroomRuntime,
-  liveHeadroomUpstreams,
-  releaseHeadroomLease,
-  touchHeadroomLease,
+    ensureHeadroomRuntime,
+    liveHeadroomUpstreams,
+    releaseHeadroomLease,
+    touchHeadroomLease,
 } from '../shared/headroom-runtime.ts';
 import {ensureTersioMcp} from '../shared/mcp-config.ts';
 import type {
-  AgentModel,
-  ExtensionApi,
-  ExtensionCtx,
-  InputEvent,
-  SessionEntry,
-  SystemPromptEvent,
+    AgentModel,
+    ExtensionApi,
+    ExtensionCtx,
+    InputEvent,
+    SessionEntry,
+    SystemPromptEvent,
 } from '../shared/types.ts';
 
 const DEFAULT_MODE = 'off';
+const CLOUDCODE_UNVERIFIED = 'Cloud Code upstream cannot be verified';
+const CLOUDCODE_RECOVERY = 'turn Headroom off and restore the original endpoint if routed';
 
 /** True when this session needs the proxy: the mode compresses traffic, or a route points at it. */
 export function needsHeadroomProxy(mode: string, routed: boolean): boolean {
@@ -130,8 +132,27 @@ function hasUpstreamHeader(model: AgentModel, originalUpstream: string | undefin
   }
 }
 
+function overridingProviderEndpoint(model: AgentModel): string | undefined {
+  if ((model.api !== 'openai-completions' && model.api !== 'openai-responses') || model.transport === 'pi-native') {
+    return undefined;
+  }
+  const name =
+    model.provider === 'moonshot'
+      ? 'MOONSHOT_BASE_URL'
+      : model.provider === 'sakana'
+        ? process.env.SAKANA_BASE_URL?.trim()
+          ? 'SAKANA_BASE_URL'
+          : 'FUGU_BASE_URL'
+        : undefined;
+  const value = name && process.env[name]?.trim();
+  return value && !sameProxyEndpoint(value, headroomProxyUrl()) ? name : undefined;
+}
+
 export default function headroomSessionExtension(pi: ExtensionApi): void {
   const host = hostIdOf(pi);
+  const agentDir =
+    host === 'omp' ? (pi as ExtensionApi & { pi?: { getAgentDir?: () => string } }).pi?.getAgentDir?.() : undefined;
+  if (agentDir) setOmpHostPaths(agentDir);
   // A host without a known model route would get a promise its traffic never fulfils.
   const supported = headroomHostSupported(host);
   let currentMode = DEFAULT_MODE;
@@ -161,12 +182,14 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
   // so the proxy is not held forever by a process that is gone.
   const sessionId = String(process.pid);
   let routeWarning = '';
-  const originals = new Map<string, AgentModel>();
+  const originals = new Map<string, string>();
+  let protectedFallback: Pick<AgentModel, 'provider' | 'id' | 'api'> | undefined;
+  const routedSources = new WeakMap<AgentModel, AgentModel>();
 
   function routeModel(model: AgentModel): AgentModel {
     if (!isHeadroomCompatibleApi(model.api)) return model;
     const key = `${model.provider}/${model.id}`;
-    let original = originals.get(key);
+    let original = routedSources.get(model);
     if (!original || !sameProxyEndpoint(model.baseUrl, headroomProxyUrl())) {
       const upstream = sameProxyEndpoint(model.baseUrl, headroomProxyUrl())
         ? ompProviderUpstream(model.provider, headroomProxyPort(), key)?.url
@@ -175,7 +198,7 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
         throw new Error(`Headroom: original upstream unavailable for ${key}; refusing an ambiguous proxy request.`);
       }
       original = { ...model, baseUrl: upstream };
-      originals.set(key, original);
+      routedSources.set(model, original);
     }
     const source = original;
     const rootUpstream = source.baseUrl.replace(/\/+$/, '');
@@ -187,7 +210,7 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
     }
     if (!codex) headers['x-headroom-base-url'] = upstream;
     const root = headroomProxyUrl().replace(/\/+$/, '');
-    return {
+    const routed: AgentModel = {
       ...model,
       baseUrl: `${root}${/anthropic|google-gemini-cli/.test(model.api) ? '' : '/v1'}`,
       headers,
@@ -200,16 +223,18 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
         return resolved;
       },
     };
+    routedSources.set(routed, source);
+    return routed;
   }
 
   function warnRoute(message: string, ctx: ExtensionCtx): void {
     if (routeWarning !== message) ctx.ui?.notify?.(message, 'warning');
     routeWarning = message;
   }
-  // OMP 18.22.0 checks the active provider signal after its onPayload hook.
+  // OMP aborts the session operation; an independent side request may use a different signal.
   function stopHeadroomRequest(ctx: ExtensionCtx | undefined, reason: string, notify = true): void {
     if (host === 'omp' && ctx && 'abort' in ctx && typeof ctx.abort === 'function') {
-      if (notify) ctx.ui?.notify?.(`Headroom: ${reason}; request aborted.`, 'warning');
+      if (notify) ctx.ui?.notify?.(`Headroom: ${reason}; session cancellation requested.`, 'warning');
       ctx.abort();
       return;
     }
@@ -236,23 +261,36 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
       baseUrl: model.baseUrl,
       routed: sameProxyEndpoint(model.baseUrl, proxyUrl),
     };
+    if (model.api === 'google-gemini-cli') {
+      warnRoute(`Headroom: ${CLOUDCODE_UNVERIFIED}; ${CLOUDCODE_RECOVERY}.`, ctx);
+      return { ...route, routed: false };
+    }
     const bin = resolveHeadroomBinary();
     if (!bin) return { ...route, routed: false };
     if (!isHeadroomCompatibleApi(model.api)) {
       warnRoute(`Headroom: ${model.provider} uses ${model.api}; leaving its endpoint unchanged.`, ctx);
       return { ...route, routed: false };
     }
+    const override = overridingProviderEndpoint(model);
+    if (override) throw new Error(`Headroom: ${override} redirects ${model.provider}/${model.id} outside the proxy.`);
     touchHeadroomLease(sessionId);
     const ready = await ensureHeadroomRuntime(bin);
     if (!ready.ok) {
       throw new Error(`Headroom: ${ready.detail}; proxy request could not be prepared.`);
     }
+    if ((ctx.models?.current() ?? ctx.model) !== model) return undefined;
+    if (
+      protectedFallback?.provider === model.provider &&
+      protectedFallback.id === model.id &&
+      protectedFallback.api === model.api
+    ) return route;
+    protectedFallback = undefined;
     const routed = routeModel(model);
     const baseUrl = routed.baseUrl;
+    // Only the selected provider is written, not every role and fallback in config.yml.
     if (!pi.setModel) {
       throw new Error('Headroom: this host cannot update the selected model route.');
     }
-    // Only the selected provider is written, not every role and fallback in config.yml.
     if (!routeOmpModel(`${model.provider}/${model.id}`, headroomProxyPort())) {
       throw new Error(
         `Headroom: could not persist a recoverable route for ${model.provider}. Proxy routing is not ready.`,
@@ -264,6 +302,7 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
         `Headroom: could not update the live ${model.provider} model endpoint. Proxy routing is not ready.`,
       );
     }
+    originals.set(`${model.provider}/${model.id}`, routedSources.get(routed)!.baseUrl);
     if (thinking !== undefined) await pi.setThinkingLevel?.(thinking);
     routeWarning = '';
     touchHeadroomLease(sessionId);
@@ -369,6 +408,24 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
 
   // Start, resume, and branch all land here, so every session type shows it.
   pi.on('session_start', async (_event, ctx) => {
+    if (agentDir) {
+      let modelsDbPath = (ctx as ExtensionCtx & { modelRegistry?: { modelsDbPath?: string } }).modelRegistry
+        ?.modelsDbPath;
+      let profile: string | null | undefined;
+      try {
+        // OMP supplies this module only inside its runtime, not in other hosts or build dependencies.
+        const moduleName = '@oh-my-pi/pi-utils';
+        const paths = (await import(moduleName)) as {
+          getModelDbPath?: (dir?: string) => string;
+          getActiveProfile?: () => string | undefined;
+        };
+        modelsDbPath ??= paths.getModelDbPath?.(agentDir);
+        if (paths.getActiveProfile) profile = paths.getActiveProfile() ?? null;
+      } catch {
+        /* Hosts without OMP's path module use the configured path fallback. */
+      }
+      setOmpHostPaths(agentDir, modelsDbPath, profile);
+    }
     restoreMode(ctx);
     const model = ctx?.models?.current() ?? ctx?.model;
     // Only OMP routes per model; every other host just needs the proxy up. A model saved with the proxy
@@ -396,33 +453,51 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
     });
   }
 
-  pi.on('retry_fallback_applied', async (_event, ctx) => {
+  pi.on('retry_fallback_applied', (_event, ctx) => {
     const model = ctx.models?.current() ?? ctx.model;
-    if (currentMode === 'on' || (model && sameProxyEndpoint(model.baseUrl, headroomProxyUrl()))) {
-      await prepareSessionRoute(ctx);
+    if (host !== 'omp' || !model) return;
+    originals.delete(`${model.provider}/${model.id}`);
+    protectedFallback = { provider: model.provider, id: model.id, api: model.api };
+    const routed = sameProxyEndpoint(model.baseUrl, headroomProxyUrl());
+    if (currentMode !== 'on' && !routed) return;
+    if (model.api === 'google-gemini-cli') {
+      stopHeadroomRequest(ctx, `${CLOUDCODE_UNVERIFIED}; side requests may continue; ${CLOUDCODE_RECOVERY}`);
+      return;
+    }
+    if (!isHeadroomCompatibleApi(model.api)) {
+      if (currentMode === 'on') warnRoute(`Headroom: ${model.provider} uses ${model.api}; leaving its endpoint unchanged.`, ctx);
+      return;
+    }
+    const override = overridingProviderEndpoint(model);
+    if (override) {
+      stopHeadroomRequest(ctx, `${override} redirects ${model.provider}/${model.id} outside the proxy`);
+    } else if (currentMode === 'on' && !routed) {
+      stopHeadroomRequest(ctx, `${model.provider}/${model.id} fallback is not routed; automatic retry cannot safely change its model`);
     }
   });
 
   pi.on('before_provider_request', async (_event, ctx) => {
     const model = ctx.model ?? ctx.models?.current();
     const routed = model ? sameProxyEndpoint(model.baseUrl, headroomProxyUrl()) : false;
+    if (model?.api === 'google-gemini-cli' && (currentMode === 'on' || routed)) {
+      stopHeadroomRequest(ctx, `${CLOUDCODE_UNVERIFIED}; side requests may continue; ${CLOUDCODE_RECOVERY}`);
+      return;
+    }
+    if (host === 'omp' && model && (currentMode === 'on' || routed)) {
+      const override = overridingProviderEndpoint(model);
+      if (override) {
+        stopHeadroomRequest(ctx, `${override} redirects ${model.provider}/${model.id} outside the proxy`);
+        return;
+      }
+    }
     if (currentMode === 'on' && !routed) {
       // Headroom cannot proxy this API at all, so there is no route for the request to require. Aborting
       // would only kill a request the mode could never have compressed, such as the judge or title model.
       if (model && !isHeadroomCompatibleApi(model.api)) return;
-      // The endpoint of an in-flight request is already built from the old baseUrl, so routing here only
-      // helps the next request; letting this one continue would send it direct while the mode claims it did not.
+      // The endpoint is already built. OMP's request context also makes models.current() refer to
+      // the request model, which may be a side turn rather than the selected session model.
       const name = model ? `${model.provider}/${model.id} (${model.api})` : 'unknown';
-      const prepared =
-        host === 'omp' && ctx && model && model === ctx.models?.current()
-          ? await prepareSessionRoute(ctx).catch(() => undefined)
-          : undefined;
-      stopHeadroomRequest(
-        ctx,
-        prepared?.routed
-          ? `${name} was not routed through the Headroom proxy; its route is written now, resend the request`
-          : `${name} is not routed through the Headroom proxy`,
-      );
+      stopHeadroomRequest(ctx, `${name} is not routed through the Headroom proxy`);
       return;
     }
     if (!routed) return;
@@ -432,7 +507,7 @@ export default function headroomSessionExtension(pi: ExtensionApi): void {
         host === 'omp' &&
         model &&
         model.api !== 'openai-codex-responses' &&
-        !hasUpstreamHeader(model, originals.get(`${model.provider}/${model.id}`)?.baseUrl)
+        !hasUpstreamHeader(model, originals.get(`${model.provider}/${model.id}`))
       ) {
         stopHeadroomRequest(ctx, `${model.provider}/${model.id} has no valid x-headroom-base-url header`);
         return;

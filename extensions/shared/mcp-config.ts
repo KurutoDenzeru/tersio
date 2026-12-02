@@ -1,25 +1,37 @@
 // One MCP server for every Tersio host. Retrieval, modes, and stats live in `tersio mcp`; no
 // second Headroom MCP entry is installed.
 
-import fs, { realpathSync } from 'node:fs';
+import fs, {realpathSync} from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { HOST_CAPS, hostCap } from './host-caps.ts';
-import { stripJsonComments } from './headroom-routing.ts';
-import { findTopLevelKey, spliceNestedKey, spliceTopLevelKey } from './jsonc-edit.ts';
-import { findPackageRoot, resolveHostBinary } from './utils.ts';
+import {isDeepStrictEqual} from 'node:util';
+import {fileURLToPath} from 'node:url';
+import {HOST_CAPS, hostCap} from './host-caps.ts';
+import {findTopLevelKey, spliceNestedKey, spliceTopLevelKey} from './jsonc-edit.ts';
+import {findPackageRoot, ompMcpProfile, resolveHostBinary} from './utils.ts';
 
 export { spliceTopLevelKey } from './jsonc-edit.ts';
 
 const SERVER = 'tersio';
 const IS_WINDOWS = process.platform === 'win32';
-/** A separate Headroom entry an earlier build wrote; one MCP server is the point. */
-const LEGACY = 'headroom';
+
+function parseJson(text: string): Record<string, unknown> | null {
+  try {
+    const stripped = text.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (part) =>
+      part.startsWith('"') ? part : ' ',
+    );
+    const parsed: unknown = JSON.parse(stripped.replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g, (part) =>
+      part.startsWith('"') ? part : '',
+    ));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
 
 function readJson(file: string): Record<string, unknown> | null {
   if (!fs.existsSync(file)) return {};
   try {
-    return JSON.parse(stripJsonComments(fs.readFileSync(file, 'utf8'))) as Record<string, unknown>;
+    return parseJson(fs.readFileSync(file, 'utf8'));
   } catch {
     return null;
   }
@@ -69,6 +81,8 @@ function launch(): { command: string; args: string[] } {
 
 function entry(host: string): Record<string, unknown> {
   const { command, args } = launch();
+  const profile = host === 'omp' ? ompMcpProfile() : null;
+  if (profile !== null) args.push(`--tersio-omp-profile=${profile}`);
   return mcpKey(host) === 'mcp'
     ? { type: 'local', command: [command, ...args], enabled: true }
     : { command, args, enabled: true };
@@ -79,8 +93,7 @@ export function tersioMcpLaunch(): { command: string; args: string[] } {
   return launch();
 }
 
-function writeIfChanged(file: string, data: Record<string, unknown>): boolean {
-  const next = `${JSON.stringify(data, null, 2)}\n`;
+function writeIfChanged(file: string, next: string): boolean {
   try {
     if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === next) return true;
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -101,7 +114,74 @@ function mcpKey(host: string): 'mcpServers' | 'mcp' {
 
 function serverMap(host: string, data: Record<string, unknown>): Record<string, unknown> {
   const section = data[mcpKey(host)];
-  return section && typeof section === 'object' ? (section as Record<string, unknown>) : {};
+  return section && typeof section === 'object' && !Array.isArray(section) ? section as Record<string, unknown> : {};
+}
+
+function mcpFiles(host: string): string[] {
+  const file = mcpFile(host);
+  if (!file) return [];
+  if (host !== 'opencode') return [file];
+  const dir = path.dirname(file);
+  return ['config.json', 'opencode.json', 'opencode.jsonc'].map((name) => path.join(dir, name));
+}
+
+function mcpState(host: string): {
+  server: unknown;
+  present: boolean;
+  disabled: boolean;
+  source: string | null;
+  commandSource: string | null;
+  argsSource: string | null;
+} | null {
+  let server: unknown;
+  let present = false;
+  let source: string | null = null;
+  let commandSource: string | null = null;
+  let argsSource: string | null = null;
+  let enabledSource: string | null = null;
+  let disabledServers: unknown;
+  let disabledSource: string | null = null;
+  let enabledServers: unknown;
+  for (const file of mcpFiles(host)) {
+    const data = readJson(file);
+    if (!data) return null;
+    const section = data[mcpKey(host)];
+    if (section !== undefined && (!section || typeof section !== 'object' || Array.isArray(section))) return null;
+    const servers = serverMap(host, data);
+    if (Object.hasOwn(servers, SERVER)) {
+      const next = servers[SERVER];
+      const merge = server && next && typeof server === 'object' && typeof next === 'object' &&
+        !Array.isArray(server) && !Array.isArray(next);
+      if (!merge) commandSource = argsSource = enabledSource = null;
+      if (next && typeof next === 'object' && !Array.isArray(next)) {
+        if (Object.hasOwn(next, 'command')) commandSource = file;
+        if (Object.hasOwn(next, 'args')) argsSource = file;
+        if (Object.hasOwn(next, 'enabled')) enabledSource = file;
+      }
+      server = merge ? { ...server as Record<string, unknown>, ...next as Record<string, unknown> } : next;
+      present = true;
+      source = file;
+    }
+    if (host === 'omp') {
+      disabledServers = data.disabledServers;
+      enabledServers = data.enabledServers;
+      if (Object.hasOwn(data, 'disabledServers')) disabledSource = file;
+    }
+  }
+  const entry = server && typeof server === 'object' && !Array.isArray(server)
+    ? server as Record<string, unknown>
+    : null;
+  const disabledByList = Array.isArray(disabledServers) && disabledServers.includes(SERVER);
+  const enabledByList = Array.isArray(enabledServers) && enabledServers.includes(SERVER);
+  const disabled = present && (disabledByList || (entry?.enabled === false && !enabledByList));
+  return {
+    server,
+    present,
+    disabled,
+    source: disabledByList ? disabledSource : disabled ? enabledSource : source,
+    commandSource,
+    argsSource,
+  };
 }
 
 /** True when this host has an MCP config Tersio knows how to write. */
@@ -109,90 +189,114 @@ export function tersioMcpSupported(host: string): boolean {
   return hostCap(host)?.mcp != null;
 }
 
-/** True when this host already reaches Tersio's MCP server, through a config file or its bundle patch. */
+/** True when this host names Tersio's MCP server, through a config file or its bundle patch. */
 export function tersioMcpConfigured(host: string): boolean {
   const bundle = hostCap(host)?.mcpBundle;
   if (bundle) return bundle();
   const file = mcpFile(host);
   if (!file) return false;
-  const data = readJson(file);
-  return Boolean(data && SERVER in serverMap(host, data));
+  return mcpState(host)?.present ?? false;
+}
+
+/** A missing literal launch path, without guessing about PATH, templates, or arbitrary arguments. */
+export function tersioMcpMissingPath(host: string): string | null {
+  const state = mcpState(host);
+  if (state?.disabled) return null;
+  const server = state?.server;
+  if (!server || typeof server !== 'object' || Array.isArray(server)) return null;
+  const { type, command, args } = server as { type?: unknown; command?: unknown; args?: unknown };
+  if (type !== undefined && type !== 'local' && type !== 'stdio') return null;
+  const program = Array.isArray(command) ? command[0] : command;
+  if (typeof program !== 'string') return null;
+  const script = Array.isArray(command) ? command[1] : Array.isArray(args) ? args[0] : undefined;
+  const paths = /^(bun|node|nodejs)(\.exe)?$/i.test(path.basename(program)) ? [program, script] : [program];
+  for (const candidate of paths) {
+    if (
+      typeof candidate !== 'string' ||
+      !path.isAbsolute(candidate) ||
+      /\$(?:\{[^}]*\}|[a-z_][a-z0-9_]*)|%[^%]+%|\{(?:env|file):[^}]*\}/i.test(candidate)
+    ) continue;
+    try {
+      fs.statSync(candidate);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return candidate;
+    }
+  }
+  return null;
 }
 
 function isJsonc(file: string): boolean {
   return file.toLowerCase().endsWith('.jsonc');
 }
 
-/** Applies one text edit to a comment-carrying file, leaving it untouched when nothing changed. */
-function editJsonc(file: string, edit: (text: string) => string | null): boolean {
+/** Computes one comment-preserving edit and checks it against the intended data. */
+function editJsonc(file: string, data: Record<string, unknown>, edit: (text: string) => string | null): string | null {
   let text: string;
   try {
     text = fs.readFileSync(file, 'utf8');
   } catch {
-    return false;
+    return null;
   }
   const next = edit(text);
-  if (next === null) return false;
-  if (next === text) return true;
-  try {
-    fs.writeFileSync(file, next, 'utf8');
-    return true;
-  } catch {
-    return false;
-  }
+  return next !== null && isDeepStrictEqual(parseJson(next), data) ? next : null;
 }
 
-/** Adds Tersio's MCP server, drops the legacy Headroom entry, and leaves other servers alone. */
+/** Adds Tersio's MCP server and leaves other servers alone. */
 export function ensureTersioMcp(host: string): boolean {
   if (hostCap(host)?.mcp === 'plugin') return tersioMcpConfigured(host);
   const file = mcpFile(host);
   if (!file) return false;
+  const state = mcpState(host);
+  if (!state) return false;
+  if (state.present) return true;
   const data = readJson(file);
   if (!data) return false;
   const servers = serverMap(host, data);
-  if (!(SERVER in servers)) servers[SERVER] = entry(host);
-  delete servers[LEGACY];
+  servers[SERVER] = entry(host);
   data[mcpKey(host)] = servers;
-  if (Array.isArray(data.disabledServers)) {
-    data.disabledServers = data.disabledServers.filter((name) => name !== SERVER && name !== LEGACY);
-  }
-  if (!isJsonc(file)) return writeIfChanged(file, data);
+  if (!isJsonc(file) && (host !== 'opencode' || !fs.existsSync(file)))
+    return writeIfChanged(file, `${JSON.stringify(data, null, 2)}\n`);
   const key = mcpKey(host);
-  return editJsonc(file, (text) => {
+  const next = editJsonc(file, data, (text) => {
     // An existing block is edited entry by entry so the comments inside it survive.
-    let next = findTopLevelKey(text, key)
-      ? spliceNestedKey(text, key, SERVER, entry(host))
-      : spliceTopLevelKey(text, key, { [SERVER]: entry(host) });
-    if (next === null) return null;
-    next = spliceNestedKey(next, key, LEGACY, null) ?? next;
-    if (Array.isArray(data.disabledServers))
-      next = spliceTopLevelKey(next, 'disabledServers', data.disabledServers) ?? next;
-    return next;
+    return findTopLevelKey(text, key)
+      ? spliceNestedKey(text, key, SERVER, servers[SERVER])
+      : spliceTopLevelKey(text, key, { [SERVER]: servers[SERVER] });
   });
+  return next !== null && writeIfChanged(file, next);
 }
 
-/** Removes the two entries Tersio can own; a user's own server config survives. */
+/** Removes Tersio's entries; other server configs survive. */
 export function removeTersioMcp(host: string): boolean {
-  const file = mcpFile(host);
-  if (!file) return false;
-  const data = readJson(file);
-  if (!data) return false;
-  const servers = serverMap(host, data);
-  if (!(SERVER in servers) && !(LEGACY in servers)) return false;
-  delete servers[SERVER];
-  delete servers[LEGACY];
-  if (!isJsonc(file)) return writeIfChanged(file, data);
-  const key = mcpKey(host);
-  return editJsonc(file, (text) => {
-    if (!findTopLevelKey(text, key)) return text;
-    const next = spliceNestedKey(text, key, SERVER, null);
-    return next === null ? null : spliceNestedKey(next, key, LEGACY, null);
-  });
+  const state = mcpState(host);
+  if (!state?.present) return false;
+  const edits: Array<{ file: string; next: string }> = [];
+  for (const file of mcpFiles(host).toReversed()) {
+    const data = readJson(file);
+    if (!data) return false;
+    const servers = serverMap(host, data);
+    if (!Object.hasOwn(servers, SERVER)) continue;
+    delete servers[SERVER];
+    const next = host === 'opencode' || isJsonc(file)
+      ? editJsonc(file, data, (text) => spliceNestedKey(text, mcpKey(host), SERVER, null))
+      : `${JSON.stringify(data, null, 2)}\n`;
+    if (next === null) return false;
+    edits.push({ file, next });
+  }
+  return edits.every(({ file, next }) => writeIfChanged(file, next));
 }
 
 /** Where the entry lives, for a dashboard or a doctor row. */
-export function tersioMcpFile(host: string): string | null {
-  return mcpFile(host);
+export function tersioMcpFile(host: string, missingPath?: string): string | null {
+  const state = mcpState(host);
+  if (missingPath && state?.server && typeof state.server === 'object' && !Array.isArray(state.server)) {
+    const { command, args } = state.server as { command?: unknown; args?: unknown };
+    if (command === missingPath || (Array.isArray(command) && (command[0] === missingPath || command[1] === missingPath)))
+      return state.commandSource;
+    if (Array.isArray(args) && args[0] === missingPath) return state.argsSource;
+  }
+  return state?.source ?? mcpFile(host);
 }
 
 /** Every host an MCP reader should name, in the order the host table declares them. */

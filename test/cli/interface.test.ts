@@ -1,16 +1,16 @@
-import { describe, expect, test } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {describe, expect, test} from 'vitest';
+import {spawnSync} from 'node:child_process';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
+import {fileURLToPath} from 'node:url';
+import {createRequire} from 'node:module';
 
-import { bannerLines, bannerTier } from '../../cli/banner.ts';
-import type { HostEntry } from '../../cli/hosts.ts';
-import { detectHosts, hostLabel } from '../../cli/hosts.ts';
-import { cliEnv, fakeRtkBin } from '../helpers/env.ts';
-import { registryUrl, releasesUrl } from '../helpers/registry.ts';
+import {bannerLines, bannerTier} from '../../cli/banner.ts';
+import type {HostEntry} from '../../cli/hosts.ts';
+import {detectHosts, hostLabel} from '../../cli/hosts.ts';
+import {cliEnv, fakeExecutable, fakeRtkBin, hasBun} from '../helpers/env.ts';
+import {registryUrl, releasesUrl} from '../helpers/registry.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const installer = path.join(root, 'dist', 'tersio.js');
@@ -1419,6 +1419,35 @@ test('the Harness MCP row is pinned to this machine, and removed again', () => {
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME;
     else process.env.DSH_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!hasBun())('an invalid OMP profile leaves help and other hosts usable without writing OMP files', () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-invalid-omp-'));
+  const bin = path.join(home, 'bin');
+  fakeExecutable(bin, 'pi', 'exit 0', 'exit /b 0');
+  fakeExecutable(bin, 'omp', 'exit 0', 'exit /b 0');
+  const env = cliEnv(home, {
+    OMP_PROFILE: '../escape',
+    PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
+    PI_OFFLINE: '1',
+    TERSIO_RUNTIME: 'node',
+  });
+  const run = (...args: string[]) => spawnSync('bun', ['run', path.join(root, 'tersio.ts'), ...args], {
+    cwd: home, env, encoding: 'utf8', timeout: 15_000,
+  });
+  try {
+    const help = run('--help');
+    expect(help.status, help.stderr).toBe(0);
+    expect(help.stdout).toContain('Usage:');
+    const pi = run('install', '--host', 'pi', '--dry-run', '--yes', '--headroom-default', 'off');
+    expect(pi.status, pi.stderr).toBe(0);
+    const omp = run('install', '--host', 'omp', '--dry-run', '--yes');
+    expect(omp.status).not.toBe(0);
+    expect(omp.stderr).toContain('Invalid OMP profile');
+    expect(existsSync(path.join(home, '.omp'))).toBe(false);
+  } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });

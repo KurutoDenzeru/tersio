@@ -1,15 +1,17 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { expect, test } from 'vitest';
+import {expect, test} from 'vitest';
 import {
-  ompProviderUpstream,
-  readOmpGateway,
-  restoreOmpGateway,
-  routeOmpDefaultModel,
-  routeOmpGateway,
-  routeOmpModel,
+    ompProfileModelsFiles,
+    ompProviderUpstream,
+    ompRoutedModelsFiles,
+    readOmpGateway,
+    restoreOmpGateway,
+    routeOmpDefaultModel,
+    routeOmpGateway,
+    routeOmpModel,
 } from '../../extensions/shared/headroom-proxy.ts';
-import { withHome } from '../helpers/env.ts';
+import {withHome} from '../helpers/env.ts';
 
 const MODELS = `providers:
   magpie:
@@ -197,7 +199,7 @@ test('routeOmpDefaultModel re-routes an existing provider block whose baseUrl is
   });
 });
 
-test('routeOmpDefaultModel universally routes across dialects: gemini-cli, anthropic, openai-completions, openai-responses', () => {
+test('routeOmpDefaultModel routes supported dialects and leaves unverified Gemini CLI unchanged', () => {
   withHome((home) => {
     const file = writeOmp(
       home,
@@ -224,16 +226,17 @@ test('routeOmpDefaultModel universally routes across dialects: gemini-cli, anthr
     );
     expect(routeOmpDefaultModel(8787)).toBe(true);
     const routed = readFileSync(file, 'utf8');
-    // Anthropic and Gemini route to proxy root (empty proxy path)
-    expect(routed).toContain('# tersio-headroom-upstream: https://daily-cloudcode-pa.googleapis.com');
+    // Gemini stays direct; Anthropic routes to the proxy root.
+    expect(routed).toContain('  google-antigravity:\n    api: google-gemini-cli\n    baseUrl: https://daily-cloudcode-pa.googleapis.com\n');
+    expect(routed).not.toContain('# tersio-headroom-upstream: https://daily-cloudcode-pa.googleapis.com');
     expect(routed).toContain('# tersio-headroom-upstream: https://api.commandcode.ai/provider');
-    expect((routed.match(/baseUrl: http:\/\/127\.0\.0\.1:8787\n/g) ?? []).length).toBe(2);
+    expect((routed.match(/baseUrl: http:\/\/127\.0\.0\.1:8787\n/g) ?? []).length).toBe(1);
     // OpenAI-completions and OpenAI-responses route to /v1
     expect(routed).toContain('# tersio-headroom-upstream: https://api.kilo.ai/api/gateway');
     expect(routed).toContain('# tersio-headroom-upstream: https://opencode.ai/zen/go/v1');
     expect((routed.match(/baseUrl: http:\/\/127\.0\.0\.1:8787\/v1\n/g) ?? []).length).toBe(2);
 
-    // Restore puts all four upstream URLs back and drops all markers
+    // Restore puts the moved upstream URLs back and drops their markers.
     expect(restoreOmpGateway(8787)).toBe(true);
     const restored = readFileSync(file, 'utf8');
     expect(restored).toContain('baseUrl: https://daily-cloudcode-pa.googleapis.com');
@@ -241,6 +244,33 @@ test('routeOmpDefaultModel universally routes across dialects: gemini-cli, anthr
     expect(restored).toContain('baseUrl: https://api.kilo.ai/api/gateway');
     expect(restored).toContain('baseUrl: https://opencode.ai/zen/go/v1');
     expect(restored).not.toContain('tersio-headroom-upstream');
+  });
+});
+
+test('does not re-route a Gemini CLI gateway but can restore an existing proxy route', () => {
+  withHome((home) => {
+    const models = `providers:
+  google-antigravity:
+    api: google-gemini-cli
+    # tersio-headroom-upstream: https://daily-cloudcode-pa.googleapis.com
+    baseUrl: http://127.0.0.1:8787
+`;
+    const file = writeOmp(home, models);
+    const gateway = readOmpGateway(8787);
+    expect(gateway).toEqual({
+      provider: 'google-antigravity',
+      baseUrl: 'https://daily-cloudcode-pa.googleapis.com',
+      model: null,
+    });
+    expect(routeOmpGateway(gateway!, 8787)).toBe(false);
+    expect(readFileSync(file, 'utf8')).toBe(models);
+    expect(restoreOmpGateway(8787)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe(
+      models.replace(
+        '    # tersio-headroom-upstream: https://daily-cloudcode-pa.googleapis.com\n    baseUrl: http://127.0.0.1:8787\n',
+        '    baseUrl: https://daily-cloudcode-pa.googleapis.com\n',
+      ),
+    );
   });
 });
 
@@ -284,5 +314,50 @@ test('legacy YAML upstream markers restore a routed provider without losing its 
     expect(readFileSync(file, 'utf8')).toBe(
       'providers:\n  commandcode:\n    api: openai-completions\n    baseUrl: https://api.commandcode.ai/provider\n',
     );
+  });
+});
+
+test('all profile routes can be restored without touching a manual route', () => {
+  withHome((home) => {
+    const root = path.join(home, '.omp');
+    const managed = (original: string): string =>
+      `providers:\n  example:\n    api: openai-completions\n    # tersio-headroom-upstream: ${original}\n    baseUrl: http://127.0.0.1:8787/v1\n`;
+    const files = [
+      path.join(root, 'agent', 'models.yml'),
+      path.join(root, 'profiles', 'work', 'agent', 'models.yml'),
+      path.join(root, 'profiles', 'manual', 'agent', 'models.yaml'),
+    ];
+    for (const file of files) mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(files[0]!, managed('https://default.test/v1'));
+    writeFileSync(files[1]!, managed('https://work.test/v1'));
+    const manual = 'providers:\n  other:\n    baseUrl: "http://localhost:8787/v1"\n';
+    writeFileSync(files[2]!, manual);
+
+    expect(ompRoutedModelsFiles(8787).sort()).toEqual([...files].sort());
+    for (const file of ompProfileModelsFiles()) restoreOmpGateway(8787, file);
+    expect(readFileSync(files[0]!, 'utf8')).toContain('baseUrl: https://default.test/v1');
+    expect(readFileSync(files[1]!, 'utf8')).toContain('baseUrl: https://work.test/v1');
+    expect(readFileSync(files[2]!, 'utf8')).toBe(manual);
+    expect(ompRoutedModelsFiles(8787)).toEqual([files[2]]);
+  });
+});
+
+test('restoring a provider leaves an independently configured model proxy route intact', () => {
+  withHome((home) => {
+    const text = `providers:
+  example:
+    api: openai-completions
+    # tersio-headroom-upstream: https://example.test/v1
+    baseUrl: http://127.0.0.1:8787/v1
+    models:
+    - id: manual
+      baseUrl: http://127.0.0.1:8787/v1
+`;
+    const file = writeOmp(home, text);
+    expect(restoreOmpGateway(8787)).toBe(true);
+    const restored = readFileSync(file, 'utf8');
+    expect(restored).toContain('baseUrl: https://example.test/v1');
+    expect(restored).toContain('      baseUrl: http://127.0.0.1:8787/v1');
+    expect(ompRoutedModelsFiles(8787)).toEqual([file]);
   });
 });

@@ -1,21 +1,25 @@
-import { CODEGRAPH_SYNC_MODES } from '../extensions/shared/plugin-settings.ts';
+import {CODEGRAPH_SYNC_MODES} from '../extensions/shared/plugin-settings.ts';
 // cli/common.ts — shared foundation: CLI flags, paths, exec, file/config helpers.
-import { execFile } from 'node:child_process';
-import { existsSync, promises as fs } from 'node:fs';
+import {execFile} from 'node:child_process';
+import {existsSync, promises as fs} from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
-import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import { findPackageRoot, readTextIfExists } from '../extensions/shared/utils.ts';
-import type { CurrencyCode } from './currency.ts';
-import { parseCurrencyFlag, readStoredCurrency } from './currency.ts';
-import { recordActivity, shortPath } from './activity.ts';
+import {promisify} from 'node:util';
+import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
+import {findPackageRoot, ompAgentDir, ompPluginsDir, readTextIfExists} from '../extensions/shared/utils.ts';
+import type {CurrencyCode} from './currency.ts';
+import {parseCurrencyFlag, readStoredCurrency} from './currency.ts';
+import {recordActivity, shortPath} from './activity.ts';
 
 const IS_WINDOWS = process.platform === 'win32';
 const RTK_BINARY_NAME = IS_WINDOWS ? 'rtk.exe' : 'rtk';
 const HOME = process.env.HOME || process.env.USERPROFILE || '';
-const OMP_AGENT_DIR = path.join(HOME, '.omp', 'agent');
-const OMP_PLUGINS_DIR = path.join(HOME, '.omp', 'plugins');
+function requiredOmpPath(dir: string | null): string {
+  if (dir === null) throw new Error('Invalid OMP profile');
+  return dir;
+}
+const requiredOmpAgentDir = (): string => requiredOmpPath(ompAgentDir());
+const requiredOmpPluginsDir = (): string => requiredOmpPath(ompPluginsDir());
 const BUN_BIN_DIR = path.join(HOME, '.bun', 'bin');
 const OMP_BIN = IS_WINDOWS ? 'omp.cmd' : 'omp';
 // npm and bun are `.cmd` shims on Windows, and CreateProcess spawns neither a bare name nor a shim, so the spawn name itself carries the extension the way `omp.cmd` does.
@@ -500,8 +504,8 @@ export {
   IS_WINDOWS,
   RTK_BINARY_NAME,
   HOME,
-  OMP_AGENT_DIR,
-  OMP_PLUGINS_DIR,
+  requiredOmpAgentDir as getOmpAgentDir,
+  requiredOmpPluginsDir as getOmpPluginsDir,
   BUN_BIN_DIR,
   OMP_BIN,
   NPM_BIN,

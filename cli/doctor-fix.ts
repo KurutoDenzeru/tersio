@@ -3,39 +3,39 @@ import {spawnSync} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  dryRun,
-  HOME,
-  NPM_BIN,
-  OMP_AGENT_DIR,
-  OMP_PLUGINS_DIR,
-  PACKAGE_NAME,
-  PACKAGE_VERSION,
-  readPluginsPackage,
-  removeExtensionFromConfig,
-  shimCommand,
-  verbose,
+    dryRun,
+    getOmpAgentDir,
+    getOmpPluginsDir,
+    HOME,
+    NPM_BIN,
+    PACKAGE_NAME,
+    PACKAGE_VERSION,
+    readPluginsPackage,
+    removeExtensionFromConfig,
+    shimCommand,
+    verbose,
 } from './common.ts';
 import {execNetwork, sayTagged} from './interactive.ts';
 import {wireRtk} from './rtk-wiring.ts';
-import {ensureHeadroomRuntime, headroomProxyPids, reapProxies} from '../extensions/shared/headroom-runtime.ts';
+import {ensureHeadroomRuntime} from '../extensions/shared/headroom-runtime.ts';
 import {HEADROOM_INSTALL_HINT} from '../extensions/headroom/index.ts';
 import {
-  readTextIfExists,
-  resolveHeadroomBinary,
-  resolveHostBinary,
-  resolveRtkBinary,
-  RTK_INSTALL_DOCS,
+    readTextIfExists,
+    resolveHeadroomBinary,
+    resolveHostBinary,
+    resolveRtkBinary,
+    RTK_INSTALL_DOCS,
 } from '../extensions/shared/utils.ts';
 import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
 import {runLatestUpdate} from './update.ts';
 import {
-  isObsoleteTreeFile,
-  OPENCODE_ENTRY,
-  PONYTAIL_PKG,
-  syncPluginManifest,
-  syncTreeFiles,
-  TREE_FILES,
-  treeFilesFor,
+    isObsoleteTreeFile,
+    OPENCODE_ENTRY,
+    PONYTAIL_PKG,
+    syncPluginManifest,
+    syncTreeFiles,
+    TREE_FILES,
+    treeFilesFor,
 } from './manifest.ts';
 import {detectHosts, hostExtensionsDir} from './hosts.ts';
 
@@ -207,9 +207,9 @@ async function fixOpencodeEntry(): Promise<void> {
     TREE_FILES.filter((file) => !file.includes('/')),
     { dryRun, verbose },
   );
-  if (staleNested && !dryRun) await fs.rm(nested, { recursive: true, force: true }).catch(() => {});
+  if (staleNested && !dryRun) await fs.rm(nested, { recursive: true, force: true }).catch(() => { });
   if (dryRun) sayTagged(`  [dry-run] would remove the redundant rtk plugin entry`);
-  else await fs.rm(path.join(HOME, '.config', 'opencode', 'plugins', 'rtk.ts'), { force: true }).catch(() => {});
+  else await fs.rm(path.join(HOME, '.config', 'opencode', 'plugins', 'rtk.ts'), { force: true }).catch(() => { });
   const raw = await readTextIfExists(configPath);
   let config: Record<string, unknown> = {};
   try {
@@ -423,27 +423,17 @@ async function fixOpencodeService(): Promise<void> {
   });
 }
 
-/**
- * Keep one case of headroom's proxy. Each copy holds hundreds of megabytes and only the one on this
- * port serves the agents, so the rest are stopped and one is started where the routes expect it.
- */
+/** Reuse a healthy proxy or start one without interrupting other users. */
 async function fixHeadroomProxies(): Promise<void> {
   const bin = resolveHeadroomBinary();
   if (!bin) throw new Error(`headroom is not installed — get it from ${HEADROOM_INSTALL_HINT}`);
-  const pids = headroomProxyPids();
   if (dryRun) {
-    sayTagged(
-      `  [dry-run] would stop ${pids.length} headroom proxy process(es) and start one on ${headroomProxyUrl()}`,
-    );
+    sayTagged(`  [dry-run] would reuse a healthy proxy or start one on ${headroomProxyUrl()} without stopping existing proxies`);
     return;
-  }
-  if (pids.length > 0) {
-    reapProxies(pids);
-    sayTagged(`  [rm] stopped ${pids.length} headroom proxy process(es)`);
   }
   const result = await ensureHeadroomRuntime(bin);
   if (!result.ok) throw new Error(result.detail);
-  sayTagged(`  [write] headroom proxy on ${headroomProxyUrl()}`);
+  sayTagged(`  [ok] ${result.detail}`);
 }
 
 async function runDoctorRepairs(targets: FixRequest[]): Promise<string[]> {
@@ -460,10 +450,10 @@ async function runDoctorRepairs(targets: FixRequest[]): Promise<string[]> {
       sayTagged(`  [fail] ${label}: ${((e as Error).message || '').slice(0, 200)}`);
     }
   };
-  if (want('extensions')) await attempt('extensions', () => fixExtensions(OMP_PLUGINS_DIR));
-  if (want('registrations')) await attempt('registrations', () => fixRegistrations(OMP_AGENT_DIR, OMP_PLUGINS_DIR));
+  if (want('extensions')) await attempt('extensions', () => fixExtensions(getOmpPluginsDir()));
+  if (want('registrations')) await attempt('registrations', () => fixRegistrations(getOmpAgentDir(), getOmpPluginsDir()));
   if (want('rtk')) await attempt('rtk', () => fixRtk());
-  if (want('ponytail')) await attempt('ponytail', () => fixPonytail(OMP_PLUGINS_DIR));
+  if (want('ponytail')) await attempt('ponytail', () => fixPonytail(getOmpPluginsDir()));
   if (want('cli')) await attempt('cli', fixCli);
   if (want('headroom')) await attempt('headroom', fixHeadroomProxies);
   if (want('service')) await attempt('opencode service', fixOpencodeService);

@@ -2,7 +2,7 @@
 // omp model route. Nothing here starts a proxy; headroom's own install does that.
 import fs from 'node:fs';
 import path from 'node:path';
-import {homeDir} from './utils.ts';
+import {homeDir, ompAgentDataDir, ompAgentDir as resolveOmpAgentDir, ompHostModelsDb} from './utils.ts';
 import {hostCap} from './host-caps.ts';
 import {sqliteRead} from './sqlite.ts';
 
@@ -144,13 +144,59 @@ export function headroomHostDurable(host: string): boolean {
 
 /** omp's agent state directory, honoring the relocation variable headroom's own helper reads. */
 export function ompAgentDir(): string {
-  const moved = (process.env.PI_CODING_AGENT_DIR ?? '').trim();
-  return moved || path.join(homeDir(), '.omp', 'agent');
+  const dir = resolveOmpAgentDir();
+  if (dir === null) throw new Error('Invalid OMP profile');
+  return dir;
 }
 
 /** omp's provider registry. */
 export function ompModelsFile(): string {
   return path.join(ompAgentDir(), 'models.yml');
+}
+
+/** Every OMP profile's model files, including a relocated active default profile. */
+export function ompProfileModelsFiles(): string[] {
+  const active = resolveOmpAgentDir();
+  if (!active) throw new Error('Invalid OMP profile');
+  const root = path.join(homeDir(), process.env.PI_CONFIG_DIR || '.omp');
+  const profilesDir = path.join(root, 'profiles');
+  const dirs = new Set([active, path.join(root, 'agent')]);
+  try {
+    for (const entry of fs.readdirSync(profilesDir, { withFileTypes: true })) {
+      if (entry.isDirectory() || entry.isSymbolicLink()) dirs.add(path.join(profilesDir, entry.name, 'agent'));
+    }
+  } catch (error) {
+    if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+  }
+  return [...dirs].flatMap((dir) =>
+    ['models.yml', 'models.yaml', 'models.json', 'models.jsonc'].map((name) => path.join(dir, name)),
+  );
+}
+
+/** Match proxy URLs even in inactive providers and fallback entries. */
+export function configReferencesHeadroomProxy(text: string, port: number = headroomProxyPort()): boolean {
+  for (const line of text.replace(/\\\//g, '/').split(/\r?\n/)) {
+    const code = line.replace(/\s+#.*$/, '');
+    if (code.trimStart().startsWith('#')) continue;
+    for (const match of code.matchAll(/https?:\/\/[^\s"'`,}#]+/g)) {
+      if (pointsToProxy(match[0], port)) return true;
+    }
+  }
+  return false;
+}
+
+/** Files that still name the shared proxy, including inactive providers and fallback models. */
+export function ompRoutedModelsFiles(port: number = headroomProxyPort()): string[] {
+  return ompProfileModelsFiles().filter((file) => {
+    let text: string;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+      throw error;
+    }
+    return configReferencesHeadroomProxy(text, port);
+  });
 }
 
 /** Create a minimal models.yml when omp has none, so headroom routing has a file to write into. */
@@ -177,7 +223,7 @@ export function ensureOmpModelsFile(): string {
 
 /** omp's model cache: the catalog it resolves a selector against, including its built-in providers. */
 export function ompModelsDb(): string {
-  return path.join(ompAgentDir(), 'models.db');
+  return ompHostModelsDb() ?? path.join(ompAgentDataDir(ompAgentDir()), 'models.db');
 }
 
 /** omp's `modelRoles` registry, which names the model each role runs. */
@@ -342,7 +388,7 @@ function proxyApiPath(api: string): '' | '/v1' {
 }
 
 export function isHeadroomCompatibleApi(api: string): boolean {
-  return /anthropic|openai|google-gemini-cli/i.test(api);
+  return /anthropic|openai/i.test(api);
 }
 
 /** The provider blocks in omp's models.yml, with line numbers for a surgical baseUrl rewrite. */
@@ -548,13 +594,15 @@ function ompModelBaseLine(lines: string[], providerLine: number, model: string |
 
 /** Point omp's local OpenAI gateway at Headroom; Headroom itself forwards to the recorded URL. */
 export function routeOmpGateway(route: OmpGatewayRoute, port: number = HEADROOM_PORT): boolean {
-  const file = ompModelsFile();
   try {
+    const file = ompModelsFile();
     const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
     const block = ompProviderBlocks(lines.join('\n')).find((entry) => entry.name === route.provider);
     if (!block || block.baseLine < 0) return false;
+    const api = ompBlockApi(block);
+    if (api === 'google-gemini-cli') return false;
     const indent = lines[block.baseLine]!.match(/^\s*/)?.[0] ?? '    ';
-    const url = `http://127.0.0.1:${port}${proxyApiPath(ompBlockApi(block))}`;
+    const url = `http://127.0.0.1:${port}${proxyApiPath(api)}`;
     const fresh = block.marker !== route.baseUrl && block.markerLine === null;
     if (fresh) lines.splice(block.baseLine, 0, `${indent}# tersio-headroom-upstream: ${route.baseUrl}`);
     const baseLine = block.baseLine + (fresh ? 1 : 0);
@@ -582,11 +630,12 @@ export function routeOmpGateway(route: OmpGatewayRoute, port: number = HEADROOM_
  * Put back the endpoints Tersio moved in omp's models file and drop the markers it wrote. Only a line
  * still pointing at this proxy is restored, so a provider the user changed afterwards is left alone.
  */
-export function restoreOmpGateway(port: number = HEADROOM_PORT): boolean {
-  const file = ompModelsFile();
+export function restoreOmpGateway(port: number = headroomProxyPort(), file?: string): boolean {
   let text: string;
+  let target: string;
   try {
-    text = fs.readFileSync(file, 'utf8');
+    target = file ?? ompModelsFile();
+    text = fs.readFileSync(target, 'utf8');
   } catch {
     return false;
   }
@@ -595,27 +644,28 @@ export function restoreOmpGateway(port: number = HEADROOM_PORT): boolean {
   let changed = false;
   for (const block of ompProviderBlocks(text)) {
     if (!block.marker || block.markerLine === null || block.baseLine < 0) continue;
-    const proxy = `http://127.0.0.1:${port}${proxyApiPath(ompBlockApi(block))}`;
-    if (block.baseUrl !== proxy) continue;
+    if (!pointsToProxy(block.baseUrl, port)) continue;
     const indent = lines[block.baseLine]!.match(/^\s*/)?.[0] ?? '    ';
     lines[block.baseLine] = `${indent}baseUrl: ${block.marker}`;
     drop.add(block.markerLine);
-    // A model entry that names its own endpoint was moved too, and shares the marker's original.
+    // A model endpoint is restored only when its own marker proves Tersio moved it.
     for (let i = block.baseLine + 1; i < lines.length; i += 1) {
       const raw = lines[i]!;
       const trimmed = raw.trim();
       if (trimmed !== '' && raw.length - raw.trimStart().length <= 2) break;
-      if (trimmed.startsWith('baseUrl:') && trimmed.includes(`127.0.0.1:${port}`)) {
-        const marker = lines[i - 1]?.trim().match(/^# tersio-headroom-upstream:\s*(.+)$/)?.[1];
-        lines[i] = `${raw.match(/^\s*/)?.[0] ?? '      '}baseUrl: ${marker ?? block.marker}`;
-        if (marker) drop.add(i - 1);
+      if (!trimmed.startsWith('baseUrl:')) continue;
+      const marker = lines[i - 1]?.trim().match(/^# tersio-headroom-upstream:\s*(.+)$/)?.[1];
+      const current = trimmed.slice('baseUrl:'.length).trim().replace(/^['"]|['"]$/g, '');
+      if (marker && pointsToProxy(current, port)) {
+        lines[i] = `${raw.match(/^\s*/)?.[0] ?? '      '}baseUrl: ${marker}`;
+        drop.add(i - 1);
       }
     }
     changed = true;
   }
   if (!changed) return false;
   try {
-    fs.writeFileSync(file, lines.filter((_, index) => !drop.has(index)).join('\n'), 'utf8');
+    fs.writeFileSync(target, lines.filter((_, index) => !drop.has(index)).join('\n'), 'utf8');
     return true;
   } catch {
     return false;
@@ -659,9 +709,10 @@ export function routeOmpDefaultModel(port: number = HEADROOM_PORT): boolean {
 export function routeOmpModel(model: string, port: number = HEADROOM_PORT): boolean {
   const bare = model.replace(/:[^:]+$/, '');
   const slash = bare.indexOf('/');
-  const file = ompModelsFile();
   let text: string;
+  let file: string;
   try {
+    file = ompModelsFile();
     text = ensureOmpModelsFile();
   } catch {
     return false;

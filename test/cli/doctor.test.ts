@@ -1,31 +1,38 @@
-import { expect, test } from 'vitest';
-import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {expect, test} from 'vitest';
+import {spawn, spawnSync, type SpawnSyncReturns} from 'node:child_process';
+import {once} from 'node:events';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { cliEnv, fakeExecutable, isWindows } from '../helpers/env.ts';
-import { registryUrl } from '../helpers/registry.ts';
-import { fileContains } from '../../extensions/shared/utils.ts';
+import {fileURLToPath} from 'node:url';
+import {cliEnv, fakeExecutable, fakeRtkBin, isWindows} from '../helpers/env.ts';
+import {registryUrl} from '../helpers/registry.ts';
+import {fileContains, withResolvers} from '../../extensions/shared/utils.ts';
 import {
-  PI_PONYTAIL_FILES,
-  PONYTAIL_VERSION,
-  TREE_FILES,
-  sourcePath,
-  treeFileText,
-  treeFilesFor,
+    PI_PONYTAIL_FILES,
+    PONYTAIL_VERSION,
+    sourcePath,
+    TREE_FILES,
+    treeFilesFor,
+    treeFileText,
 } from '../../cli/manifest.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const installer = path.join(root, 'dist', 'tersio.js');
 
 // The Ponytail feed is advisory, and a live answer would add a row these counts do not expect. The rtk feed is stubbed dead for the same reason: it only speaks when a newer release exists.
-const doctorEnv = (home: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv =>
-  cliEnv(home, {
+const doctorEnv = (home: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv => {
+  const env = cliEnv(home, {
     TERSIO_PONYTAIL_URL: registryUrl(PONYTAIL_VERSION),
     TERSIO_RTK_URL: 'http://127.0.0.1:1/rtk',
     ...extra,
   });
+  for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR']) {
+    if (!(name in extra)) delete env[name];
+  }
+  return env;
+};
 
 // Empty home keeps probes MISSING; the seeded cache is ignored by doctor but used by install/update.
 function missingHome(): string {
@@ -136,6 +143,140 @@ test('doctor reports each host that has tersio installed', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/✅ Oh My Pi: ok\b/);
     expect(result.stdout).toMatch(/✅ Pi: ok\b/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('doctor warns about a missing MCP launch path without changing the entry', () => {
+  const home = missingHome();
+  try {
+    const piDir = path.join(home, '.pi', 'agent');
+    const piPkg = path.join(piDir, 'npm', 'node_modules', '@krtclcdy', 'tersio');
+    mkdirSync(piPkg, { recursive: true });
+    writeFileSync(path.join(piPkg, 'package.json'), JSON.stringify({ version: '2.23.0' }), 'utf8');
+    const file = path.join(piDir, 'mcp.json');
+    const missing = path.join(home, 'old', 'tersio');
+    const before = JSON.stringify({ mcpServers: { tersio: { command: missing, args: ['mcp'] } } });
+    writeFileSync(file, before, 'utf8');
+    const result = runDoctor(home, path.join(home, 'empty-bin'));
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(`⚠️ Pi MCP: warn configured path does not exist: ${missing} — check ${file}`);
+    expect(readFileSync(file, 'utf8')).toBe(before);
+
+    writeFileSync(file, JSON.stringify({ mcpServers: { tersio: { command: 'tersio', args: ['mcp'] } } }), 'utf8');
+    const relative = runDoctor(home, path.join(home, 'empty-bin'));
+    expect(relative.status, relative.stderr).toBe(0);
+    expect(relative.stdout).not.toContain('⚠️ Pi MCP: warn');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('doctor does not diagnose a disabled MCP launcher', () => {
+  const home = missingHome();
+  try {
+    const piDir = path.join(home, '.pi', 'agent');
+    const piPkg = path.join(piDir, 'npm', 'node_modules', '@krtclcdy', 'tersio');
+    mkdirSync(piPkg, { recursive: true });
+    writeFileSync(path.join(piPkg, 'package.json'), JSON.stringify({ version: '2.23.0' }), 'utf8');
+    const file = path.join(piDir, 'mcp.json');
+    const missing = path.join(home, 'old', 'tersio');
+    const before = JSON.stringify({ mcpServers: { tersio: { command: missing, args: ['mcp'], enabled: false } } });
+    writeFileSync(file, before, 'utf8');
+    const result = runDoctor(home, path.join(home, 'empty-bin'));
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).not.toContain('⚠️ Pi MCP: warn');
+    expect(result.stdout).not.toContain(`configured path does not exist: ${missing}`);
+    expect(readFileSync(file, 'utf8')).toBe(before);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('doctor labels OpenCode MCP diagnostics as global configuration', () => {
+  const home = missingHome();
+  try {
+    mkdirSync(path.join(home, '.config', 'opencode', 'plugins', 'tersio'), { recursive: true });
+    const configHome = path.join(home, 'xdg-config');
+    const dir = path.join(configHome, 'opencode');
+    mkdirSync(dir, { recursive: true });
+    const run = (): SpawnSyncReturns<string> => spawnSync(process.execPath, [installer, 'doctor'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 15000,
+      env: doctorEnv(home, { PATH: path.join(home, 'empty-bin'), XDG_CONFIG_HOME: configHome }),
+    });
+    const absent = run();
+    expect(absent.status, absent.stderr).toBe(0);
+    expect(absent.stdout).toMatch(/OpenCode MCP: warn global config: not wired/);
+
+    const file = path.join(dir, 'opencode.json');
+    const missing = path.join(home, 'missing', 'tersio');
+    writeFileSync(file, JSON.stringify({ mcp: { tersio: { type: 'local', command: [missing] } } }), 'utf8');
+    const broken = run();
+    expect(broken.status, broken.stderr).toBe(0);
+    expect(broken.stdout).toContain(`OpenCode MCP: warn global config: configured path does not exist: ${missing} — check ${file}`);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('only manually repairable MCP warnings leave general fixes idle', () => {
+  const home = missingHome();
+  try {
+    const pkg = seedPluginPackage(home);
+    const ponytail = path.join(pkg, 'extensions', 'ponytail', 'pi-extension', 'index.ts');
+    mkdirSync(path.dirname(ponytail), { recursive: true });
+    writeFileSync(ponytail, '// installed\n', 'utf8');
+    const settings = path.join(home, '.tersio', 'settings.json');
+    mkdirSync(path.dirname(settings), { recursive: true });
+    writeFileSync(settings, JSON.stringify({ codegraphDefault: 'off' }), 'utf8');
+    const bin = path.join(home, 'bin');
+    fakeRtkBin(bin, ['echo "rtk 1.0.0"'], 'echo rtk 1.0.0');
+    const agent = path.join(home, '.omp', 'agent');
+    mkdirSync(agent, { recursive: true });
+    const mcp = path.join(agent, 'mcp.json');
+    const env = doctorEnv(home, {
+      PATH: bin,
+      PI_OFFLINE: '1',
+      XDG_DATA_HOME: path.join(home, 'xdg'),
+      DSH_HOME: path.join(home, 'dsh'),
+      CODEX_HOME: path.join(home, 'codex'),
+      CLAUDE_CONFIG_DIR: path.join(home, 'claude'),
+    });
+    const run = (flags: string[]): SpawnSyncReturns<string> => spawnSync(process.execPath, [installer, 'doctor', ...flags], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 15000,
+      env,
+    });
+    const absent = run(['--fix', '--dry-run', '--yes']);
+    expect(absent.status, absent.stderr).toBe(0);
+    expect(absent.stdout).toContain('Oh My Pi MCP: warn not wired');
+    expect(absent.stdout).toMatch(/⚠️ 1 warn, ❌ 0 missing/);
+    expect(absent.stdout).not.toContain('would repair');
+
+    const missing = path.join(home, 'missing', 'tersio');
+    const before = JSON.stringify({ mcpServers: { tersio: { command: missing } } });
+    writeFileSync(mcp, before, 'utf8');
+    const broken = run(['--fix', '--dry-run', '--yes']);
+    expect(broken.status, broken.stderr).toBe(0);
+    expect(broken.stdout).toContain(`configured path does not exist: ${missing}`);
+    expect(broken.stdout).toMatch(/⚠️ 1 warn, ❌ 0 missing/);
+    expect(broken.stdout).not.toContain('would repair');
+    expect(readFileSync(mcp, 'utf8')).toBe(before);
+
+    writeFileSync(path.join(pkg, 'extensions', 'caveman', 'rule.md'), '# truncated\n', 'utf8');
+    const repairable = run(['--fix', '--dry-run', '--yes']);
+    expect(repairable.status, repairable.stderr).toBe(0);
+    expect(repairable.stdout).toMatch(/Caveman rule\.md: warn unusable body/);
+    expect(repairable.stdout).toContain('would repair');
+
+    const scoped = run(['--fix', 'registrations', '--dry-run', '--yes']);
+    expect(scoped.status, scoped.stderr).toBe(0);
+    expect(scoped.stdout).toContain('Doctor --fix: repairing config.yml registrations');
+    expect(scoped.stdout).toContain('[dry-run] would create');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -1013,6 +1154,59 @@ test.skipIf(isWindows())('doctor --fix service previews the orphaned pid without
     expect(result.stdout, 'a dry run must not start the service').not.toMatch(/Starting the OpenCode service/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(isWindows()).each([true, false])('doctor preserves an existing Headroom proxy (healthy: %s)', async (healthy) => {
+  const home = missingHome();
+  const proxy = spawn(process.execPath, [
+    '-e',
+    `require('node:http').createServer((_req,res)=>res.writeHead(${healthy ? 200 : 503}).end()).listen(0,'127.0.0.1',function(){console.log(this.address().port)})`,
+    'headroom',
+    'proxy',
+  ], { argv0: 'python', stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    const [chunk] = await once(proxy.stdout, 'data') as [Buffer];
+    const port = Number(chunk.toString().trim());
+    const bin = path.join(home, 'bin');
+    const headroom = fakeExecutable(bin, 'headroom', 'echo "headroom version 1.0.0"', 'echo headroom version 1.0.0');
+    fakeExecutable(bin, 'pgrep', `echo ${proxy.pid}`, 'exit /b 0');
+    fakeExecutable(bin, 'ps', 'echo "python headroom proxy"', 'exit /b 0');
+    const result = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'headroom', '--yes'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 15000,
+      env: doctorEnv(home, {
+        PATH: bin,
+        TERSIO_HEADROOM_BIN: headroom,
+        TERSIO_HEADROOM_PROXY_URL: `http://127.0.0.1:${port}`,
+        TERSIO_HEADROOM_WAIT_MS: '1',
+        HTTP_PROXY: '',
+        HTTPS_PROXY: '',
+        ALL_PROXY: '',
+        http_proxy: '',
+        https_proxy: '',
+        all_proxy: '',
+        NO_PROXY: '127.0.0.1,localhost',
+        no_proxy: '127.0.0.1,localhost',
+      }),
+    });
+    expect(result.status, result.stderr).toBe(healthy ? 0 : 1);
+    expect(result.stdout).toContain(healthy ? 'headroom proxy already running' : '[fail] headroom:');
+    const alive = withResolvers<void>();
+    const socket = net.createConnection({ host: '127.0.0.1', port });
+    socket.once('connect', () => {
+      socket.destroy();
+      alive.resolve();
+    });
+    socket.once('error', alive.reject);
+    await expect(alive.promise).resolves.toBeUndefined();
+  } finally {
+    if (proxy.exitCode === null && proxy.signalCode === null) {
+      proxy.kill();
+      await once(proxy, 'exit');
+    }
+    rmSync(home, { recursive: true, force: true });
   }
 });
 

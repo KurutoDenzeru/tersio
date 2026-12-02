@@ -1,12 +1,11 @@
 // Vendor routes: update or remove the one third-party binary Tersio ships for — Headroom. rtk's
 // binary is its own install; Tersio only binds it into an agent.
 
-import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import path from 'node:path';
+import {spawn} from 'node:child_process';
 import type http from 'node:http';
-import { recordActivity } from './activity.ts';
-import { homeDir, resolveHeadroomBinary } from '../extensions/shared/utils.ts';
+import {recordActivity} from './activity.ts';
+import {removeHeadroomBinary} from './uninstall.ts';
+import {homeDir, resolveHeadroomBinary} from '../extensions/shared/utils.ts';
 
 export interface VendorRouteCtx {
   json: (res: Pick<http.ServerResponse, 'writeHead' | 'end'>, code: number, body: unknown) => void;
@@ -56,19 +55,11 @@ export async function handleVendorRoutes(
       ctx.json(res, 400, { ok: false, error: 'unknown tool' });
       return true;
     }
-    const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
-    dirs.push(path.join(homeDir(), '.local', 'bin'));
-    if (tool === 'headroom') {
-      const viaUv = dirs.some((dir) => existsSync(path.join(dir, 'uv')));
-      const cmd = viaUv ? 'uv' : 'pip3';
-      const args = viaUv ? ['tool', 'uninstall', 'headroom-ai'] : ['uninstall', '-y', 'headroom-ai'];
-      const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
-      child.unref();
-      recordActivity('agent', 'Headroom uninstall started');
-      ctx.json(res, 200, { ok: true, detail: `uninstalling headroom-ai with ${cmd} in the background` });
-      return true;
-    }
-    ctx.json(res, 400, { ok: false, error: 'rtk is not managed here' });
+    const removed = await removeHeadroomBinary(false);
+    if (removed) recordActivity('agent', 'Headroom uninstalled');
+    ctx.json(res, removed ? 200 : 409, removed
+      ? { ok: true, detail: 'headroom-ai uninstalled' }
+      : { ok: false, error: 'Headroom was kept because a proxy or route is still in use or could not be inspected' });
     return true;
   }
   return false;

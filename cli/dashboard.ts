@@ -31,9 +31,9 @@ import {
     CAVEMAN_DEFAULTS,
     CODEGRAPH_DEFAULTS,
     COMBO_PRESET_MODES,
+    getOmpAgentDir,
+    getOmpPluginsDir,
     HEADROOM_DEFAULTS,
-    OMP_AGENT_DIR,
-    OMP_PLUGINS_DIR,
     PACKAGE_NAME,
     PACKAGE_VERSION,
     PONYTAIL_DEFAULTS,
@@ -61,6 +61,7 @@ import {checkHostTrees} from './host-tree.ts';
 import {
     findPackageRoot,
     homeDir,
+    ompAgentDir,
     openCommand,
     resolveCodexBinary,
     resolveHeadroomBinary,
@@ -503,7 +504,7 @@ function headroomVersion(bin: string): string | null {
 
 function ompDefaultModel(): string | null {
   try {
-    const text = readFileSync(path.join(OMP_AGENT_DIR, 'config.yml'), 'utf8');
+    const text = readFileSync(path.join(getOmpAgentDir(), 'config.yml'), 'utf8');
     const m = text.match(/^\s*default\s*:\s*(.+?)\s*$/m);
     return m ? m[1].replace(/^['"]|['"]$/g, '') : null;
   } catch {
@@ -649,13 +650,17 @@ function computeDoctorRows(): DoctorRow[] {
   const rows: DoctorRow[] = [];
   const warnings: DoctorRow[] = [];
   const rtkBin = resolveRtkBinary();
-  const tersioPluginDir = path.join(OMP_PLUGINS_DIR, 'node_modules', ...PACKAGE_NAME.split('/'));
+  const ompDir = ompAgentDir();
+  const tersioPluginDir = ompDir
+    ? path.join(getOmpPluginsDir(), 'node_modules', ...PACKAGE_NAME.split('/'))
+    : findPackageRoot(path.dirname(fileURLToPath(import.meta.url)));
   const addon = (label: string, present: boolean, detail: string, group = 'Add-ons', neutral = false): void => {
     rows.push({ label, ok: present, detail, group, ...(neutral ? { neutral: true } : {}) });
   };
   const warning = (label: string, detail: string, host?: string): void => {
     warnings.push({ label, ok: false, detail, group: 'Warnings', warn: true, ...(host ? { host } : {}) });
   };
+  if (!ompDir) warning('Oh My Pi profile', 'Invalid OMP profile; OMP checks are unavailable', 'omp');
   // A missing host is not a fault: it stays visible with no install command and no fix prompt.
   for (const host of detectHosts()) {
     const agent = hostAgentInfo(host.id);
@@ -687,9 +692,9 @@ function computeDoctorRows(): DoctorRow[] {
     if (!tersioMcpConfigured(host.id)) {
       warning(
         `${host.label} MCP`,
-        tersioMcpSupported(host.id)
+        (host.id === 'opencode' ? 'global config: ' : '') + (tersioMcpSupported(host.id)
           ? `MCP server not wired — tersio install --host ${host.id}`
-          : 'MCP entry missing from the bundle patch',
+          : 'MCP entry missing from the bundle patch'),
         host.id,
       );
     }
@@ -1565,29 +1570,29 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       const body = file
         ? readSessionTrace(file)
         : {
-            sessionFile: '',
-            project: '',
-            title: '',
-            cwd: '',
-            startedAt: 0,
-            endedAt: 0,
-            tracks: [],
-            markers: [],
-            summary: {
-              wallMs: 0,
-              modelMs: 0,
-              toolMs: 0,
-              idleMs: 0,
-              turns: 0,
-              requests: 0,
-              toolCalls: 0,
-              agents: 0,
-              totalTokens: 0,
-              costUsd: 0,
-            },
-            toolStats: [],
-            truncated: false,
-          };
+          sessionFile: '',
+          project: '',
+          title: '',
+          cwd: '',
+          startedAt: 0,
+          endedAt: 0,
+          tracks: [],
+          markers: [],
+          summary: {
+            wallMs: 0,
+            modelMs: 0,
+            toolMs: 0,
+            idleMs: 0,
+            turns: 0,
+            requests: 0,
+            toolCalls: 0,
+            agents: 0,
+            totalTokens: 0,
+            costUsd: 0,
+          },
+          toolStats: [],
+          truncated: false,
+        };
       json(res, 200, body);
       return;
     }

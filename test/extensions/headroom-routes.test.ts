@@ -1,22 +1,22 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { describe, expect, test, vi } from 'vitest';
-import { fakeExecutable, withHome } from '../helpers/env.ts';
-import { liveHeadroomUpstreams } from '../../extensions/shared/headroom-runtime.ts';
-import { readHeadroomRoute } from '../../extensions/shared/headroom-routing.ts';
+import {describe, expect, test, vi} from 'vitest';
+import {fakeExecutable, withHome} from '../helpers/env.ts';
+import {liveHeadroomUpstreams} from '../../extensions/shared/headroom-runtime.ts';
+import {readHeadroomRoute} from '../../extensions/shared/headroom-routing.ts';
 import {
-  hasNativeRoute,
-  headroomRoutedHosts,
-  inferCodexRootBackup,
-  installNativeRoute,
-  nativeProxyUrl,
-  removeNativeRoute,
-  removeTomlSection,
-  repairHeadroomRoute,
-  restoreCodexRoot,
-  routeHostOff,
-  routeHostOn,
-  setTomlSectionValue,
+    hasNativeRoute,
+    headroomRoutedHosts,
+    inferCodexRootBackup,
+    installNativeRoute,
+    nativeProxyUrl,
+    removeNativeRoute,
+    removeTomlSection,
+    repairHeadroomRoute,
+    restoreCodexRoot,
+    routeHostOff,
+    routeHostOn,
+    setTomlSectionValue,
 } from '../../extensions/shared/headroom-routes.ts';
 
 vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) => ({
@@ -244,6 +244,29 @@ hooks = true
       } finally {
         vi.mocked(liveHeadroomUpstreams).mockReturnValue(null);
       }
+    }));
+
+  test('routes the effective OpenCode JSONC endpoint when keys are duplicated', () =>
+    withHome((home) => {
+      const file = path.join(home, '.config', 'opencode', 'opencode.jsonc');
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, `{
+        "model": "magpie/demo",
+        "provider": {
+          "magpie": { "options": { "baseURL": "https://ignored.example/v1" } },
+          "magpie": { "options": {
+            "baseURL": "https://also-ignored.example/v1",
+            "baseURL": "http://127.0.0.1:3425/v1"
+          } }
+        }
+      }`, 'utf8');
+      headroomManifest(home, { OPENAI_TARGET_API_URL: 'http://127.0.0.1:3425/v1' });
+      expect(installNativeRoute('opencode', PROXY).ok).toBe(true);
+      const routed = JSON.parse(readFileSync(file, 'utf8'));
+      expect(routed.provider.magpie.options.baseURL).toBe('http://127.0.0.1:8787/v1');
+      expect(removeNativeRoute('opencode').ok).toBe(true);
+      const restored = JSON.parse(readFileSync(file, 'utf8'));
+      expect(restored.provider.magpie.options.baseURL).toBe('http://127.0.0.1:3425/v1');
     }));
 
   test('validates OpenCode Anthropic package against the Anthropic upstream', () =>

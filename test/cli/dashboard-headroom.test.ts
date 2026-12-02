@@ -1,10 +1,10 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {chmodSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import type http from 'node:http';
-import { expect, test, vi } from 'vitest';
-import { withHome } from '../helpers/env.ts';
-import type { HeadroomRouteCtx } from '../../cli/dashboard-headroom.ts';
-import { handleHeadroomRoutes } from '../../cli/dashboard-headroom.ts';
+import {expect, test, vi} from 'vitest';
+import {withHome} from '../helpers/env.ts';
+import type {HeadroomRouteCtx} from '../../cli/dashboard-headroom.ts';
+import {handleHeadroomRoutes} from '../../cli/dashboard-headroom.ts';
 import type * as HeadroomRuntime from '../../extensions/shared/headroom-runtime.ts';
 
 // Runtime availability is measured separately from request-local provider routing.
@@ -447,4 +447,49 @@ test('an OpenCode config with no readable endpoint is refused, not flattened', a
       release();
     }
   });
+});
+
+test('turning off OMP leaves the shared proxy alone while profiles are restored', async () => {
+  const previous = process.env.OMP_PROFILE;
+  delete process.env.OMP_PROFILE;
+  try {
+    await withHome(async (home) => {
+      const release = pinHeadroom(home);
+      try {
+        ompHome(home);
+        const work = path.join(home, '.omp', 'profiles', 'work', 'agent');
+        mkdirSync(work, { recursive: true });
+        const workFile = path.join(work, 'models.yml');
+        const workModels = `providers:
+  magpie:
+    api: openai-completions
+    # tersio-headroom-upstream: http://127.0.0.1:3425/v1
+    baseUrl: http://127.0.0.1:8787/v1
+`;
+        writeFileSync(workFile, workModels);
+        const { sent, ctx } = collector();
+        const req = Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'POST' });
+        ctx.bodyOf = async () => ({ name: 'omp', on: true });
+        await handleHeadroomRoutes(req, fakeResponse(), ctx);
+        expect(sent.at(-1)?.body.ok).toBe(true);
+
+        ctx.bodyOf = async () => ({ name: 'omp', on: false });
+        await handleHeadroomRoutes(req, fakeResponse(), ctx);
+        expect(sent.at(-1)?.body.ok).toBe(true);
+        expect(sent.at(-1)?.body.detail).toContain('the shared proxy was not stopped');
+        expect(readFileSync(workFile, 'utf8')).toBe(workModels);
+
+        process.env.OMP_PROFILE = 'work';
+        await handleHeadroomRoutes(req, fakeResponse(), ctx);
+        expect(sent.at(-1)?.body.ok).toBe(true);
+        expect(sent.at(-1)?.body.detail).toContain('the shared proxy was not stopped');
+        expect(readFileSync(workFile, 'utf8')).toContain('baseUrl: http://127.0.0.1:3425/v1');
+      } finally {
+        release();
+      }
+    });
+  } finally {
+    if (previous === undefined) delete process.env.OMP_PROFILE;
+    else process.env.OMP_PROFILE = previous;
+  }
 });

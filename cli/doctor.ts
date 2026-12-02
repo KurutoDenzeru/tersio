@@ -1,68 +1,69 @@
 // cli/doctor.ts — installation health checks.
-import { execFileSync } from 'node:child_process';
-import { existsSync, promises as fs, readdirSync, readFileSync, statSync } from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {existsSync, promises as fs, readdirSync, readFileSync, statSync} from 'node:fs';
 import path from 'node:path';
 import {
-  args,
-  BUN_BIN_DIR,
-  dryRun,
-  execP,
-  fix,
-  HOME,
-  OMP_AGENT_DIR,
-  OMP_BIN,
-  PACKAGE_VERSION,
-  relTime,
-  shimCommand,
-  yes,
+    args,
+    BUN_BIN_DIR,
+    dryRun,
+    execP,
+    fix,
+    HOME,
+    OMP_BIN,
+    PACKAGE_VERSION,
+    relTime,
+    shimCommand,
+    yes,
 } from './common.ts';
-import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion } from './codegraph-bundle.ts';
-import { CODEGRAPH_HOSTS, readCodegraphDefault, readCodegraphSync } from '../extensions/shared/plugin-settings.ts';
-import { findRepoRoot } from '../extensions/codegraph/shared.ts';
-import type { DetectedHost } from './hosts.ts';
+import {CODEGRAPH_NPM_LATEST, installedCodegraphVersion} from './codegraph-bundle.ts';
+import {CODEGRAPH_HOSTS, readCodegraphDefault, readCodegraphSync} from '../extensions/shared/plugin-settings.ts';
+import {findRepoRoot} from '../extensions/codegraph/shared.ts';
+import type {DetectedHost} from './hosts.ts';
 import {
-  detectHosts,
-  dshPackageDir,
-  hostAgentInfo,
-  hostExtensionsDir,
-  ompPackageDir,
-  pigPonytailPackageDir,
-  piPonytailPackageDir,
+    detectHosts,
+    dshPackageDir,
+    hostAgentInfo,
+    hostExtensionsDir,
+    ompPackageDir,
+    pigPonytailPackageDir,
+    piPonytailPackageDir,
 } from './hosts.ts';
 import {
-  GENERATED_TREE_FILES,
-  isObsoleteTreeFile,
-  PI_PONYTAIL_FILES,
-  PONYTAIL_BUNDLE_FILES,
-  PONYTAIL_VERSION,
-  TREE_PSTACK_FILES,
-  treeFilesFor,
-  treeFileText,
+    EXT_DIR,
+    GENERATED_TREE_FILES,
+    isObsoleteTreeFile,
+    PI_PONYTAIL_FILES,
+    PONYTAIL_BUNDLE_FILES,
+    PONYTAIL_VERSION,
+    TREE_PSTACK_FILES,
+    treeFilesFor,
+    treeFileText,
 } from './manifest.ts';
-import { askInteractiveChoice, askInteractiveConfirm, runInteractivePhase } from './interactive.ts';
-import { usageDbPath } from '../extensions/shared/usage-store.ts';
+import {askInteractiveChoice, askInteractiveConfirm, runInteractivePhase} from './interactive.ts';
+import {usageDbPath} from '../extensions/shared/usage-store.ts';
 
 import {
-  normalizeRtkVersion,
-  piAgentDir,
-  pigAgentDir,
-  readTextIfExists,
-  resolveHeadroomBinary,
-  resolveHostBinary,
-  resolveRtkBinary,
-  RTK_RELEASE_API,
-  ruleBodyProblem,
+    normalizeRtkVersion,
+    ompAgentDir,
+    piAgentDir,
+    pigAgentDir,
+    readTextIfExists,
+    resolveHeadroomBinary,
+    resolveHostBinary,
+    resolveRtkBinary,
+    RTK_RELEASE_API,
+    ruleBodyProblem,
 } from '../extensions/shared/utils.ts';
-import { sqliteScript, statsDbPath } from '../extensions/shared/agent-stats.ts';
-import { OMP_SUBAGENT_MARKER } from '../extensions/shared/session-state.ts';
-import { hostCap, isPluginHost } from '../extensions/shared/host-caps.ts';
-import { tersioMcpConfigured } from '../extensions/shared/mcp-config.ts';
+import {sqliteScript, statsDbPath} from '../extensions/shared/agent-stats.ts';
+import {OMP_SUBAGENT_MARKER} from '../extensions/shared/session-state.ts';
+import {hostCap, isPluginHost} from '../extensions/shared/host-caps.ts';
+import {tersioMcpConfigured, tersioMcpFile, tersioMcpMissingPath} from '../extensions/shared/mcp-config.ts';
 // One definition, in the module that runs the repairs, so the menu and the parser cannot drift.
-import type { FixRequest, FixTarget } from './doctor-fix.ts';
-import { serviceRunning, serviceState } from './doctor-fix.ts';
-import { readState } from '../extensions/shared/state.ts';
-import { CAVEMAN_PIN } from './upstream.ts';
-import { newerThan } from './update.ts';
+import type {FixRequest, FixTarget} from './doctor-fix.ts';
+import {serviceRunning, serviceState} from './doctor-fix.ts';
+import {readState} from '../extensions/shared/state.ts';
+import {CAVEMAN_PIN} from './upstream.ts';
+import {newerThan} from './update.ts';
 
 /** Bytes at the scale a transcript gap reads in: `5.6M`, not `5571992`. */
 function shortBytes(bytes: number): string {
@@ -120,7 +121,9 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   // OpenCode's own binary, when installed: `~/.opencode/bin` first, then PATH.
   const opencodeBin = resolveHostBinary('opencode', path.join(HOME, '.opencode', 'bin'));
   // One source for the installed plugin path, so the doctor follows a package rename.
-  const tersioPluginDir = ompPackageDir();
+  const ompDir = ompAgentDir();
+  const tersioPluginDir = ompDir ? ompPackageDir() : path.dirname(EXT_DIR);
+  if (!ompDir) console.log('  [warn] Invalid OMP profile; OMP checks are unavailable');
 
   // Ponytail rides inside this tree: one vendored copy, and the fork ships index.ts while an older package holds index.js.
   const ponytailIndex =
@@ -208,8 +211,8 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     return out;
   };
   const probes = {
-    ompPkgText: readTextIfExists(path.join(ompPackageDir(), 'package.json')),
-    configText: readTextIfExists(path.join(OMP_AGENT_DIR, 'config.yml')),
+    ompPkgText: ompDir ? readTextIfExists(path.join(tersioPluginDir, 'package.json')) : Promise.resolve(null),
+    configText: ompDir ? readTextIfExists(path.join(ompDir, 'config.yml')) : Promise.resolve(null),
     ponytailPkgText: readTextIfExists(ponytailIndex),
     rtkBinText: rtkBin ? readTextIfExists(rtkBin) : Promise.resolve(null),
     cavemanIndexText: readTextIfExists(cavemanIndex),
@@ -231,21 +234,21 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   };
   const rtkVersionProbe: Promise<string | null> = rtkBin
     ? execP(rtkBin, ['--version'], { timeout: 5000 }).then(
-        (r) => r.stdout.trim() || r.stderr.trim() || null,
-        (e) => {
-          const err = e as { stdout?: string; stderr?: string };
-          return err.stdout?.trim() || err.stderr?.trim() || null;
-        },
-      )
+      (r) => r.stdout.trim() || r.stderr.trim() || null,
+      (e) => {
+        const err = e as { stdout?: string; stderr?: string };
+        return err.stdout?.trim() || err.stderr?.trim() || null;
+      },
+    )
     : Promise.resolve(null);
   const headroomVersionProbe: Promise<string | null> = headroomBin
     ? execP(headroomBin, ['--version'], { timeout: 5000 }).then(
-        (r) => r.stdout.trim() || r.stderr.trim() || null,
-        (e) => {
-          const err = e as { stdout?: string; stderr?: string };
-          return err.stdout?.trim() || err.stderr?.trim() || null;
-        },
-      )
+      (r) => r.stdout.trim() || r.stderr.trim() || null,
+      (e) => {
+        const err = e as { stdout?: string; stderr?: string };
+        return err.stdout?.trim() || err.stderr?.trim() || null;
+      },
+    )
     : Promise.resolve(null);
   // A manager that lost its daemonized process reads stopped, while the orphan still holds the port.
   const opencodeServiceProbe: Promise<{ status: string; live: boolean } | null> = opencodeBin
@@ -297,6 +300,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
 
   // Success rows stay quiet (no path echoes); failures print the expected path or fix so they stay actionable.
   const tally = { ok: 0, missing: 0, warn: 0 };
+  let manualWarnings = 0;
   const warnings: Array<{ label: string; detail: string }> = [];
   function check(label: string, ok: boolean, detail = ''): void {
     if (ok) {
@@ -307,8 +311,9 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       console.log(`  ❌ ${label}: MISSING${detail ? ` ${detail}` : ''}`);
     }
   }
-  function warnLine(label: string, detail: string): void {
+  function warnLine(label: string, detail: string, manual = false): void {
     tally.warn++;
+    if (manual) manualWarnings++;
     warnings.push({ label, detail });
   }
   function flushWarnings(): void {
@@ -333,13 +338,19 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     }
     check(host.label, true, [agentDetail, '(installed)'].filter(Boolean).join(' '));
     // The MCP entry is a second file an install writes; a tool that never appears starts here.
+    const mcpScope = host.id === 'opencode' ? 'global config: ' : '';
     if (!tersioMcpConfigured(host.id)) {
       warnLine(
         `${host.label} MCP`,
-        hostCap(host.id)?.mcp != null
+        mcpScope + (hostCap(host.id)?.mcp != null
           ? `not wired — run: tersio install --host ${host.id}`
-          : 'the bundle patch did not mount',
+          : 'the bundle patch did not mount'),
+        true,
       );
+    } else {
+      const missingPath = tersioMcpMissingPath(host.id);
+      if (missingPath)
+        warnLine(`${host.label} MCP`, `${mcpScope}configured path does not exist: ${missingPath} — check ${tersioMcpFile(host.id, missingPath)}`, true);
     }
   }
 
@@ -465,7 +476,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     warnLine(
       'Ponytail per-host bodies',
       `stale in ${ponytailStale.length} file${ponytailStale.length === 1 ? '' : 's'}: ${ponytailStale.slice(0, 6).join(', ')}` +
-        `${ponytailStale.length > 6 ? ` +${ponytailStale.length - 6} more` : ''} — run: tersio install --host <host>`,
+      `${ponytailStale.length > 6 ? ` +${ponytailStale.length - 6} more` : ''} — run: tersio install --host <host>`,
     );
   }
   // Offline-safe: the registry call is best-effort, and silence means no row rather than a stale one.
@@ -490,21 +501,21 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     warnLine(
       'Per-host add-on files',
       `stale in ${treeStale.length} file${treeStale.length === 1 ? '' : 's'}: ${treeStale.slice(0, 6).join(', ')}` +
-        `${treeStale.length > 6 ? ` +${treeStale.length - 6} more` : ''} — ${cavemanBodyHint()}`,
+      `${treeStale.length > 6 ? ` +${treeStale.length - 6} more` : ''} — ${cavemanBodyHint()}`,
     );
   }
   if (treeMissing.length > 0) {
     warnLine(
       'Per-host add-on files',
       `never installed in ${treeMissing.length} file${treeMissing.length === 1 ? '' : 's'}: ${treeMissing.join(', ')}` +
-        ` — run: tersio install --host <host>`,
+      ` — run: tersio install --host <host>`,
     );
   }
   if (treeOrphan.length > 0) {
     warnLine(
       'Per-host add-on files',
       `orphaned in ${treeOrphan.length} file${treeOrphan.length === 1 ? '' : 's'}: ${treeOrphan.join(', ')}` +
-        ` — run: tersio doctor --fix extensions`,
+      ` — run: tersio doctor --fix extensions`,
     );
   }
 
@@ -513,10 +524,12 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const total = tally.ok + tally.missing + tally.warn;
   console.log(`\n  Summary: ${total} checks — ✅ ${tally.ok} ok, ⚠️ ${tally.warn} warn, ❌ ${tally.missing} missing`);
 
-  if (!recheck && tally.missing + tally.warn > 0 && (fix || dryRun)) {
-    await runDoctorFix(tally);
-  } else if (!recheck && tally.missing + tally.warn > 0) {
-    console.log('\n  Run `tersio doctor --fix` to repair the rows above.');
+  const scoped = !recheck && fix ? fixScope() : null;
+  const repairable = tally.missing + tally.warn - manualWarnings;
+  if (!recheck && (scoped !== null || (repairable > 0 && (fix || dryRun)))) {
+    await runDoctorFix(tally, scoped);
+  } else if (!recheck && repairable > 0) {
+    console.log('\n  Run `tersio doctor --fix` to repair the issues above.');
   }
   return tally;
 }
@@ -606,11 +619,10 @@ function subagentMarkerStatus(ompBin: string | null): string | null {
   return `not found in ${path.basename(ompBin)} — Caveman will not reach subagents until OMP_SUBAGENT_MARKER in extensions/shared/session-state.ts is updated`;
 }
 
-async function runDoctorFix(tally: DoctorSummary): Promise<void> {
+async function runDoctorFix(tally: DoctorSummary, scoped: FixTarget | null): Promise<void> {
   const problems: string[] = [];
   if (tally.missing > 0) problems.push(`${tally.missing} missing`);
   if (tally.warn > 0) problems.push(`${tally.warn} warn`);
-  const scoped = fixScope();
   let targets: FixRequest[];
   if (scoped) {
     targets = [scoped];
@@ -649,7 +661,7 @@ async function runDoctorFix(tally: DoctorSummary): Promise<void> {
         {
           value: 'headroom',
           label: 'Headroom proxy',
-          hint: 'stop duplicate proxies, then start one on the routed port',
+          hint: 'reuse a healthy proxy or start one without stopping existing proxies',
         },
         { value: 'service', label: 'OpenCode service', hint: 'stop an orphaned serve process, then start it' },
       ],

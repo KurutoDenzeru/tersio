@@ -2,20 +2,19 @@
 // action per agent — no per-session wrap, no ledger of which tool was wrapped when.
 
 import type http from 'node:http';
-import { hostCap } from '../extensions/shared/host-caps.ts';
-import { headroomHostDurable, headroomProxyUrl, type HeadroomUpstreams } from '../extensions/shared/headroom-proxy.ts';
-import { describeHeadroomRoute, readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
+import {hostCap} from '../extensions/shared/host-caps.ts';
+import {headroomHostDurable, headroomProxyUrl, type HeadroomUpstreams} from '../extensions/shared/headroom-proxy.ts';
+import {describeHeadroomRoute, readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
 import {
-  headroomRestartConflict,
-  headroomRoutedHosts,
-  headroomRouteUpstreams,
-  routeHostOff,
-  routeHostOn,
+    headroomRestartConflict,
+    headroomRouteUpstreams,
+    routeHostOff,
+    routeHostOn,
 } from '../extensions/shared/headroom-routes.ts';
-import { liveHeadroomUpstreams, stopHeadroomRuntime } from '../extensions/shared/headroom-runtime.ts';
-import { readHeadroomReport } from '../extensions/shared/agent-stats.ts';
-import { detectHosts } from './hosts.ts';
-import { codexPresent, resolveHeadroomBinary, resolveHostBinary } from '../extensions/shared/utils.ts';
+import {liveHeadroomUpstreams} from '../extensions/shared/headroom-runtime.ts';
+import {readHeadroomReport} from '../extensions/shared/agent-stats.ts';
+import {detectHosts} from './hosts.ts';
+import {codexPresent, resolveHeadroomBinary, resolveHostBinary} from '../extensions/shared/utils.ts';
 
 export interface HeadroomRouteCtx {
   json: (res: Pick<http.ServerResponse, 'writeHead' | 'end'>, code: number, body: unknown) => void;
@@ -112,9 +111,10 @@ export async function handleHeadroomRoutes(
     }
     if (body.on === false) {
       const removed = await routeHostOff(name);
-      // The last route is what makes the proxy worth its memory, so the daemon stops with it.
-      if (removed.ok && headroomRoutedHosts(name).length === 0) await stopHeadroomRuntime();
-      ctx.json(res, 200, removed.ok ? { ok: true, detail: removed.detail } : { ok: false, error: removed.detail });
+      // Other OMP profiles share this proxy even when the current profile was just restored.
+      ctx.json(res, 200, removed.ok
+        ? { ok: true, detail: `${removed.detail}; the shared proxy was not stopped` }
+        : { ok: false, error: removed.detail });
       return true;
     }
     const routed = await routeHostOn(name, headroomProxyUrl());

@@ -1,71 +1,86 @@
 // cli/uninstall.ts — remove managed extensions, plugins, and binaries.
-import { existsSync, promises as fs } from 'node:fs';
+import {existsSync, promises as fs} from 'node:fs';
 import path from 'node:path';
 import {
-  args,
-  debug,
-  dryRun,
-  execP,
-  HOME,
-  keepPonytail,
-  OMP_AGENT_DIR,
-  OMP_PLUGINS_DIR,
-  PACKAGE_NAME,
-  removePonytail,
-  removeRtk,
-  writeConfigLines,
-  yes,
+    args,
+    debug,
+    dryRun,
+    execP,
+    getOmpAgentDir,
+    getOmpPluginsDir,
+    HOME,
+    keepPonytail,
+    PACKAGE_NAME,
+    removePonytail,
+    removeRtk,
+    writeConfigLines,
+    yes,
 } from './common.ts';
-import { PONYTAIL_PKG } from './manifest.ts';
-import { askInteractiveChoice, closeRL, confirmDestructive, sayTagged, tty } from './interactive.ts';
-import type { HostEntry } from './hosts.ts';
+import {PONYTAIL_PKG} from './manifest.ts';
+import {askInteractiveChoice, closeRL, confirmDestructive, sayTagged, tty} from './interactive.ts';
+import type {HostEntry} from './hosts.ts';
 import {
-  detectHosts,
-  dshCliProfiles,
-  dshDesktopProfilePresent,
-  dshPackageDir,
-  dshRunner,
-  parseHostArg,
-  removeDshMcpCommand,
+    detectHosts,
+    dshCliProfiles,
+    dshDesktopProfilePresent,
+    dshPackageDir,
+    dshRunner,
+    parseHostArg,
+    removeDshMcpCommand,
 } from './hosts.ts';
-import type { HostId } from '../extensions/shared/host-caps.ts';
-import { hostCap } from '../extensions/shared/host-caps.ts';
+import type {HostId} from '../extensions/shared/host-caps.ts';
+import {hostCap} from '../extensions/shared/host-caps.ts';
+import {codexConfigFile} from '../extensions/shared/codex-state.ts';
 import {
-  CODEX_MARKETPLACE_NAME,
-  CODEX_PLUGIN_ID,
-  CODEX_PROMPT_MARKER,
-  CODEX_PROMPT_NAMES,
-  codexLocalMarketplaceRoot,
-  codexPromptsDir,
-  codexUserHooksFile,
-  installedCodexPlugin,
-  removeCodexUserHook,
+    CODEX_MARKETPLACE_NAME,
+    CODEX_PLUGIN_ID,
+    CODEX_PROMPT_MARKER,
+    CODEX_PROMPT_NAMES,
+    codexLocalMarketplaceRoot,
+    codexPromptsDir,
+    codexUserHooksFile,
+    installedCodexPlugin,
+    removeCodexUserHook,
 } from '../extensions/shared/codex-plugin.ts';
 import {
-  CLAUDE_MARKETPLACE_NAME,
-  CLAUDE_PLUGIN_ID,
-  claudeLocalMarketplaceRoot,
-  installedClaudePlugin,
-  setClaudeRtkHook,
+    CLAUDE_MARKETPLACE_NAME,
+    CLAUDE_PLUGIN_ID,
+    claudeHome,
+    claudeLocalMarketplaceRoot,
+    installedClaudePlugin,
+    setClaudeRtkHook,
 } from '../extensions/shared/claude-state.ts';
 import {
-  piAgentDir,
-  pigAgentDir,
-  readTextIfExists,
-  resolveCodexBinary,
-  resolveHostBinary,
+    homeDir,
+    piAgentDir,
+    pigAgentDir,
+    readTextIfExists,
+    resolveCodexBinary,
+    resolveHostBinary,
 } from '../extensions/shared/utils.ts';
-import { tersioSettingsFile } from '../extensions/shared/plugin-settings.ts';
-import { removeTersioMcp } from '../extensions/shared/mcp-config.ts';
+import {tersioSettingsFile} from '../extensions/shared/plugin-settings.ts';
+import {removeTersioMcp} from '../extensions/shared/mcp-config.ts';
 import {
-  isNativeRouteHost,
-  NATIVE_ROUTE_HOSTS,
-  removeNativeRoute,
-  unwrapClaudeHeadroom,
-  unwrapCodexHeadroom,
+    headroomRoutedHosts,
+    isNativeRouteHost,
+    NATIVE_ROUTE_HOSTS,
+    removeNativeRoute,
+    unwrapClaudeHeadroom,
+    unwrapCodexHeadroom,
 } from '../extensions/shared/headroom-routes.ts';
-import { restoreOmpGateway } from '../extensions/shared/headroom-proxy.ts';
-import { stopHeadroomRuntime } from '../extensions/shared/headroom-runtime.ts';
+import {
+    configReferencesHeadroomProxy,
+    headroomProxyPort,
+    ompProfileModelsFiles,
+    opencodeConfigFiles,
+    restoreOmpGateway,
+} from '../extensions/shared/headroom-proxy.ts';
+import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
+import {
+    headroomRuntimeUp,
+    inspectHeadroomProxyPids,
+    withHeadroomRuntimeLock
+} from '../extensions/shared/headroom-runtime.ts';
 
 interface UninstallOptions {
   yes?: boolean;
@@ -258,7 +273,7 @@ async function restoreHeadroomRoute(host: HostId, shouldDryRun: boolean): Promis
   if (!hostCap(host)?.headroom) return;
   if (host === 'codex') {
     if (shouldDryRun) {
-      sayTagged('  [dry-run] would run: headroom unwrap codex');
+      sayTagged('  [dry-run] would run: headroom unwrap codex --no-stop-proxy');
       return;
     }
     const restored = await unwrapCodexHeadroom();
@@ -288,23 +303,48 @@ async function restoreHeadroomRoute(host: HostId, shouldDryRun: boolean): Promis
   if (restoreOmpGateway()) sayTagged(`  [rm] Headroom endpoint: ${host}`);
 }
 
-/** Removes the user's own Headroom install with whichever package manager installed it. */
-async function removeHeadroomBinary(shouldDryRun: boolean): Promise<void> {
-  // Put every endpoint back before the proxy leaves: a removed binary behind a routed agent strands it.
-  if (!shouldDryRun) {
-    if (restoreOmpGateway()) sayTagged('  [rm] Headroom endpoint: omp');
-    const codex = await unwrapCodexHeadroom();
-    if (codex.ok) sayTagged('  [rm] Headroom: codex');
-    for (const target of NATIVE_ROUTE_HOSTS) {
-      const restored = removeNativeRoute(target);
-      if (restored.ok) sayTagged(`  [rm] Headroom endpoint: ${restored.detail}`);
+/** Uninstall also checks inactive provider entries and every dsh profile. */
+async function referencedHeadroomHosts(): Promise<string[]> {
+  const xdg = process.env.XDG_CONFIG_HOME;
+  const configHome = xdg && path.isAbsolute(xdg) ? xdg : path.join(homeDir(), '.config');
+  const openDirs = new Set([path.join(configHome, 'opencode'), path.join(homeDir(), '.config', 'opencode')]);
+  const openFiles = [...openDirs].flatMap((dir) =>
+    ['config.json', 'opencode.json', 'opencode.jsonc'].map((name) => path.join(dir, name)));
+  const files: Array<[HostId, string[]]> = [
+    ['pi', ['models.json', 'settings.json'].map((name) => path.join(piAgentDir(), name))],
+    ['pig', ['models.json', 'settings.json'].map((name) => path.join(pigAgentDir(), name))],
+    ['opencode', [...opencodeConfigFiles(), ...openFiles]],
+    ['codex', [codexConfigFile()]],
+    ['claude', ['settings.json', 'settings.local.json'].map((name) => path.join(claudeHome(), name))],
+  ];
+  const roots = new Set([path.join(homeDir(), '.dsh'), process.env.DSH_HOME].filter((root): root is string => !!root));
+  for (const root of roots) {
+    const dshFiles = [path.join(root, 'settings.yaml')];
+    try {
+      for (const entry of await fs.readdir(path.join(root, 'profiles'), { withFileTypes: true })) {
+        if (entry.isDirectory() || entry.isSymbolicLink())
+          dshFiles.push(path.join(root, 'profiles', entry.name, 'cordis.patch.yml'));
+      }
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'))) throw error;
+    }
+    files.push(['dsh', dshFiles]);
+  }
+  const hosts = new Set(headroomRoutedHosts());
+  for (const [host, paths] of files) {
+    for (const file of paths) {
+      try {
+        if (configReferencesHeadroomProxy(await fs.readFile(file, 'utf8'))) hosts.add(host);
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'))) throw error;
+      }
     }
   }
-  // A route is put back above, so the proxy has nothing left to serve: stop it before the binary leaves.
-  if (!shouldDryRun) {
-    const stopped = await stopHeadroomRuntime();
-    if (stopped.ok) sayTagged(`  [rm] ${stopped.detail}`);
-  }
+  return [...hosts];
+}
+
+/** Removes the user's own Headroom install with whichever package manager installed it. */
+export async function removeHeadroomBinary(shouldDryRun: boolean): Promise<boolean> {
   const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
   dirs.push(path.join(HOME, '.local', 'bin'));
   const viaUv = dirs.some((dir) => existsSync(path.join(dir, 'uv')));
@@ -312,14 +352,67 @@ async function removeHeadroomBinary(shouldDryRun: boolean): Promise<void> {
   const cmdArgs = viaUv ? ['tool', 'uninstall', 'headroom-ai'] : ['uninstall', '-y', 'headroom-ai'];
   if (shouldDryRun) {
     sayTagged(`  [dry-run] would run: ${cmd} ${cmdArgs.join(' ')}`);
-    return;
+    return true;
   }
-  try {
-    await execP(cmd, cmdArgs, { timeout: 300_000 });
-    sayTagged('  [rm] Headroom binary uninstalled');
-  } catch {
-    sayTagged('  [warn] Headroom binary uninstall failed — remove it by hand if it stays');
-  }
+  const result = await withHeadroomRuntimeLock(async () => {
+    const proxies = inspectHeadroomProxyPids();
+    if (proxies === null || proxies.length > 0 || await headroomRuntimeUp()) {
+      sayTagged('  [warn] Headroom kept: a proxy is running or cannot be inspected safely');
+      return false;
+    }
+    // Put every endpoint back before the proxy leaves: a removed binary behind a routed agent strands it.
+    let files: string[];
+    try {
+      files = ompProfileModelsFiles();
+    } catch (error) {
+      sayTagged(`  [warn] Cannot inspect OMP profiles: ${(error as Error).message}`);
+      return false;
+    }
+    for (const file of files) {
+      if (restoreOmpGateway(headroomProxyPort(), file)) sayTagged(`  [rm] Headroom endpoint: ${file}`);
+    }
+    for (const [host, restore] of [
+      ['codex', unwrapCodexHeadroom],
+      ['claude', unwrapClaudeHeadroom],
+    ] as const) {
+      if (!readHeadroomRoute(host).routed) continue;
+      const restored = await restore();
+      if (!restored.ok) {
+        sayTagged(`  [warn] Headroom ${host} route could not be restored: ${restored.detail}`);
+        return false;
+      }
+      sayTagged(`  [rm] Headroom: ${host}`);
+    }
+    for (const target of NATIVE_ROUTE_HOSTS) {
+      const restored = removeNativeRoute(target);
+      if (!restored.ok) {
+        sayTagged(`  [warn] Headroom endpoint: ${restored.detail}`);
+        return false;
+      }
+      sayTagged(`  [rm] Headroom endpoint: ${restored.detail}`);
+    }
+    let remaining: string[];
+    try {
+      remaining = await referencedHeadroomHosts();
+    } catch (error) {
+      sayTagged(`  [warn] Headroom kept: routes could not be inspected: ${(error as Error).message}`);
+      return false;
+    }
+    if (remaining.length > 0) {
+      sayTagged(`  [warn] Headroom kept: routes remain or could not be inspected for ${remaining.join(', ')}`);
+      return false;
+    }
+    try {
+      await execP(cmd, cmdArgs, { timeout: 300_000 });
+      sayTagged('  [rm] Headroom binary uninstalled');
+      return true;
+    } catch {
+      sayTagged('  [warn] Headroom binary uninstall failed — remove it by hand if it stays');
+      return false;
+    }
+  });
+  if (result === undefined) sayTagged('  [warn] Headroom kept: another operation is starting or removing it');
+  return result ?? false;
 }
 
 async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
@@ -343,12 +436,12 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
     const targets = [
       ...(installed.length > 0
         ? [
-            {
-              value: 'agents',
-              label: 'AI agents',
-              hint: `${installed.map((entry) => entry.label).join(', ')} — pick one next`,
-            },
-          ]
+          {
+            value: 'agents',
+            label: 'AI agents',
+            hint: `${installed.map((entry) => entry.label).join(', ')} — pick one next`,
+          },
+        ]
         : []),
       ...(shouldRemoveRtk ? [] : [{ value: 'rtk', label: 'RTK binary', hint: 'the rtk CLI the hooks call' }]),
       { value: 'headroom', label: 'Headroom binary', hint: 'uninstalls headroom-ai through uv or pip' },
@@ -392,7 +485,10 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
       closeRL();
       return false;
     }
-    await removeHeadroomBinary(shouldDryRun);
+    if (!(await removeHeadroomBinary(shouldDryRun))) {
+      closeRL();
+      return false;
+    }
   }
   if (hosts.length === 0) {
     closeRL();
@@ -604,9 +700,9 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
     if (!selected.installed)
       sayTagged(`  [note] ${selected.label} has no tersio install; removing what is left behind.`);
 
-    const extDir = path.join(OMP_AGENT_DIR, 'extensions');
-    const configPath = path.join(OMP_AGENT_DIR, 'config.yml');
-    const pluginsDir = OMP_PLUGINS_DIR;
+    const extDir = path.join(getOmpAgentDir(), 'extensions');
+    const configPath = path.join(getOmpAgentDir(), 'config.yml');
+    const pluginsDir = getOmpPluginsDir();
     const ponytailPkgDir = path.join(pluginsDir, 'node_modules', '@dietrichgebert', 'ponytail');
 
     const targets = [
@@ -665,7 +761,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
 
     // OMP finds plugin skills only through user skill roots; the install added this one.
     await updateJsonFile(
-      path.join(OMP_AGENT_DIR, 'settings.json'),
+      path.join(getOmpAgentDir(), 'settings.json'),
       (data) => {
         const skills = (data.skills ?? {}) as Record<string, unknown>;
         const dirs = skills.customDirectories;

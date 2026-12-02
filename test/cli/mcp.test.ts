@@ -1,11 +1,15 @@
-import { describe, expect, test } from 'vitest';
+import {describe, expect, test, vi} from 'vitest';
+import {spawnSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
 import http from 'node:http';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import {mkdtemp, readFile} from 'node:fs/promises';
 
-import { tmpdir } from 'node:os';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
-import { handleMessage } from '../../cli/mcp.ts';
-import { withHome } from '../helpers/env.ts';
+import {fileURLToPath} from 'node:url';
+import {handleMessage} from '../../cli/mcp.ts';
+import {ensureTersioMcp} from '../../extensions/shared/mcp-config.ts';
+import {cliEnv, withHome} from '../helpers/env.ts';
 
 // One collector stands in for the wire, so the tests assert what a client receives.
 function collector(): { sent: unknown[]; send: (msg: unknown) => void } {
@@ -183,6 +187,44 @@ describe('the MCP server protocol', () => {
   });
 });
 
+test.each(['default', 'work'])('the OMP MCP entry follows the %s profile despite conflicting environment', (profile) => {
+  withHome((home) => {
+    vi.stubEnv('OMP_PROFILE', profile);
+    try {
+      expect(ensureTersioMcp('omp')).toBe(true);
+      const agent = profile === 'default'
+        ? path.join(home, '.omp', 'agent')
+        : path.join(home, '.omp', 'profiles', profile, 'agent');
+      const config = JSON.parse(readFileSync(path.join(agent, 'mcp.json'), 'utf8')) as {
+        mcpServers: { tersio: { args: string[] } };
+      };
+      const args = config.mcpServers.tersio.args;
+      expect(args.at(-1)).toBe(`--tersio-omp-profile=${profile}`);
+      const result = spawnSync(process.execPath, [
+        fileURLToPath(new URL('../../dist/tersio.js', import.meta.url)),
+        'mcp',
+        ...args.slice(-1),
+      ], {
+        encoding: 'utf8',
+        timeout: 15000,
+        env: cliEnv(home, {
+          PATH: path.join(home, 'empty-bin'),
+          TERSIO_RUNTIME: 'node',
+          OMP_PROFILE: profile === 'default' ? 'work' : 'default',
+          PI_CODING_AGENT_DIR: path.join(home, 'inherited-agent'),
+        }),
+        input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'resources/read', params: { uri: 'tersio://hosts' } }) + '\n',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const answer = JSON.parse(result.stdout) as { result: { contents: Array<{ text: string }> } };
+      const hosts = JSON.parse(answer.result.contents[0]!.text) as Array<{ id: string; mcp: boolean }>;
+      expect(hosts.find((host) => host.id === 'omp')?.mcp).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe('the MCP modes tool', () => {
   const modes = async (args: Record<string, unknown>): Promise<{ text: string; error?: { message: string } }> => {
     const { sent, send } = collector();
@@ -215,8 +257,10 @@ describe('the MCP modes tool', () => {
       const stored = JSON.parse(await readFile(path.join(home, 'settings.json'), 'utf8')) as { cavemanDefault: string };
       expect(stored.cavemanDefault).toBe('ultra');
     } finally {
-      process.env.TERSIO_HOME = previousTersio;
-      process.env.XDG_CONFIG_HOME = previousXdg;
+      if (previousTersio === undefined) delete process.env.TERSIO_HOME;
+      else process.env.TERSIO_HOME = previousTersio;
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previousXdg;
     }
   });
 
@@ -241,8 +285,10 @@ describe('the MCP modes tool', () => {
       const bad = await modes({ host: 'nope' });
       expect(bad.error?.message).toContain('host must be one of');
     } finally {
-      process.env.TERSIO_HOME = previousTersio;
-      process.env.XDG_CONFIG_HOME = previousXdg;
+      if (previousTersio === undefined) delete process.env.TERSIO_HOME;
+      else process.env.TERSIO_HOME = previousTersio;
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previousXdg;
     }
   });
 });

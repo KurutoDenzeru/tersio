@@ -1,43 +1,44 @@
 // The endpoints Tersio writes itself, for every agent it can route. Only the active provider's
 // endpoint changes, so a later model edit stays intact and the off switch puts the old URL back.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {execFile} from 'node:child_process';
 import path from 'node:path';
-import { promisify } from 'node:util';
-import type { HeadroomUpstreams, UpstreamDialect } from './headroom-proxy.ts';
+import {promisify} from 'node:util';
+import type {HeadroomUpstreams, UpstreamDialect} from './headroom-proxy.ts';
 import {
-  headroomProxyPort,
-  headroomProxyUpstream,
-  headroomProxyUrl,
-  liveUpstream,
-  opencodeConfigFiles,
-  readOmpGateway,
-  restoreOmpGateway,
-  routeOmpDefaultModel,
-  routeOmpGateway,
-  upstreamMismatches,
+    headroomProxyPort,
+    headroomProxyUpstream,
+    headroomProxyUrl,
+    liveUpstream,
+    ompRoutedModelsFiles,
+    opencodeConfigFiles,
+    readOmpGateway,
+    restoreOmpGateway,
+    routeOmpDefaultModel,
+    routeOmpGateway,
+    upstreamMismatches,
 } from './headroom-proxy.ts';
-import { headroomRuntimeUp, liveHeadroomUpstreams } from './headroom-runtime.ts';
-import { ensureAgentProviderRoute } from './headroom-agent.ts';
-import { codexConfigFile } from './codex-state.ts';
-import type { HeadroomRoute } from './headroom-routing.ts';
+import {headroomRuntimeUp, liveHeadroomUpstreams} from './headroom-runtime.ts';
+import {ensureAgentProviderRoute} from './headroom-agent.ts';
+import {codexConfigFile} from './codex-state.ts';
+import type {HeadroomRoute} from './headroom-routing.ts';
 import {
-  describeHeadroomRoute,
-  dshDefaultRoute,
-  dshProfileFiles,
-  dshProviders,
-  jsonBaseUrl,
-  jsonModelEntry,
-  readHeadroomRoute,
-  sameProxyEndpoint,
-  stripJsonComments,
+    describeHeadroomRoute,
+    dshDefaultRoute,
+    dshProfileFiles,
+    dshProviders,
+    jsonBaseUrl,
+    jsonModelEntry,
+    readHeadroomRoute,
+    sameProxyEndpoint,
+    stripJsonComments,
 } from './headroom-routing.ts';
-import { splicePath } from './jsonc-edit.ts';
-import { HOST_CAPS, hostCap } from './host-caps.ts';
-import type { HeadroomRouteRecord } from './state.ts';
-import { patchState, readState } from './state.ts';
-import { homeDir, piAgentDir, pigAgentDir, resolveHeadroomBinary, tersioHome } from './utils.ts';
+import {splicePath} from './jsonc-edit.ts';
+import {HOST_CAPS, hostCap} from './host-caps.ts';
+import type {HeadroomRouteRecord} from './state.ts';
+import {patchState, readState} from './state.ts';
+import {homeDir, piAgentDir, pigAgentDir, resolveHeadroomBinary, tersioHome} from './utils.ts';
 
 export type NativeRouteHost = 'pi' | 'pig' | 'dsh' | 'opencode';
 export const NATIVE_ROUTE_HOSTS: ReadonlyArray<NativeRouteHost> = ['pi', 'pig', 'dsh', 'opencode'];
@@ -261,14 +262,14 @@ export async function routeCodexHeadroom(proxyUrl: string = headroomProxyUrl()):
     writeCodexBackup(
       held
         ? {
-            ...inferred,
-            ...held,
-            provider: routableCodexProvider(held.provider) ?? inferred.provider,
-            providerBaseUrl: held.providerBaseUrl ?? inferred.providerBaseUrl,
-            providerBaseUrlPresent: held.providerBaseUrlPresent === true || inferred.providerBaseUrlPresent === true,
-            modelProviderPresent: held.modelProviderPresent || inferred.modelProviderPresent,
-            openaiBaseUrlPresent: held.openaiBaseUrlPresent || inferred.openaiBaseUrlPresent,
-          }
+          ...inferred,
+          ...held,
+          provider: routableCodexProvider(held.provider) ?? inferred.provider,
+          providerBaseUrl: held.providerBaseUrl ?? inferred.providerBaseUrl,
+          providerBaseUrlPresent: held.providerBaseUrlPresent === true || inferred.providerBaseUrlPresent === true,
+          modelProviderPresent: held.modelProviderPresent || inferred.modelProviderPresent,
+          openaiBaseUrlPresent: held.openaiBaseUrlPresent || inferred.openaiBaseUrlPresent,
+        }
         : inferred,
     );
   }
@@ -296,7 +297,7 @@ export async function routeCodexHeadroom(proxyUrl: string = headroomProxyUrl()):
 export async function unwrapCodexHeadroom(): Promise<NativeRouteResult> {
   const before = codexConfigText();
   const backup = readCodexBackup() ?? (before ? inferCodexRootBackup(before) : null);
-  const result = await headroomCommand(['unwrap', 'codex']);
+  const result = await headroomCommand(['unwrap', 'codex', '--no-stop-proxy']);
   if (result.ok && backup) {
     const text = codexConfigText();
     if (text !== null) {
@@ -554,14 +555,14 @@ function opencodeEndpoint(data: Record<string, unknown>, provider: string): { ke
     map === 'providers'
       ? [['settings.baseURL', settings.baseURL]]
       : [
-          ['options.baseURL', options.baseURL],
-          ['options.baseUrl', options.baseUrl],
-          ['options.base_url', options.base_url],
-          ['baseURL', record.baseURL],
-          ['baseUrl', record.baseUrl],
-          ['base_url', record.base_url],
-          ['api', record.api],
-        ];
+        ['options.baseURL', options.baseURL],
+        ['options.baseUrl', options.baseUrl],
+        ['options.base_url', options.base_url],
+        ['baseURL', record.baseURL],
+        ['baseUrl', record.baseUrl],
+        ['base_url', record.base_url],
+        ['api', record.api],
+      ];
   for (const [key, value] of candidates) {
     if (typeof value === 'string' && value.trim() !== '') return { key: `${map}.${provider}.${key}`, original: value };
   }
@@ -762,7 +763,14 @@ export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = hea
 
 /** The agents routed at the proxy right now; without one, nothing needs a proxy at all. */
 export function headroomRoutedHosts(except?: string): string[] {
-  return Object.keys(HOST_CAPS).filter((id) => id !== except && readHeadroomRoute(id).routed);
+  const routed = Object.keys(HOST_CAPS).filter((id) => id !== except && readHeadroomRoute(id).routed);
+  // Excluding OMP means the active route was removed, not that every other profile is unrouted.
+  try {
+    if (ompRoutedModelsFiles().length > 0 && !routed.includes('omp')) routed.push('omp');
+  } catch {
+    if (!routed.includes('omp')) routed.push('omp');
+  }
+  return routed;
 }
 
 /**
@@ -921,7 +929,7 @@ export function removeNativeRoute(host: NativeRouteHost): NativeRouteResult {
   return failed.length === 0
     ? { ok: true, detail: `${host}: endpoint restored` }
     : {
-        ok: false,
-        detail: `${host}: ${failed.length} endpoint${failed.length === 1 ? '' : 's'} could not be restored`,
-      };
+      ok: false,
+      detail: `${host}: ${failed.length} endpoint${failed.length === 1 ? '' : 's'} could not be restored`,
+    };
 }

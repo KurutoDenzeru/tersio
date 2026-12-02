@@ -1,11 +1,11 @@
 // One table of what each agent host supports. Install, MCP, RTK, and Headroom read this
 // instead of repeating the same host conditionals.
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import path from 'node:path';
-import { homeDir, piAgentDir, pigAgentDir } from './utils.ts';
-import { codexPluginInstalled } from './codex-state.ts';
-import { claudeMcpConfigured } from './claude-state.ts';
+import {homeDir, ompAgentDir, piAgentDir, pigAgentDir} from './utils.ts';
+import {codexPluginInstalled} from './codex-state.ts';
+import {claudeMcpConfigured} from './claude-state.ts';
 
 export type HostId = 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh' | 'codex' | 'claude';
 
@@ -37,15 +37,11 @@ export interface HostCap {
   headroomGateway?: boolean;
 }
 
-function ompAgentDir(): string {
-  const moved = (process.env.PI_CODING_AGENT_DIR ?? '').trim();
-  return moved || path.join(homeDir(), '.omp', 'agent');
-}
-
 function opencodeConfig(): string {
+  const dir = path.join(process.env.XDG_CONFIG_HOME || path.join(homeDir(), '.config'), 'opencode');
   const candidates = [
-    path.join(homeDir(), '.config', 'opencode', 'opencode.json'),
-    path.join(homeDir(), '.config', 'opencode', 'opencode.jsonc'),
+    path.join(dir, 'opencode.json'),
+    path.join(dir, 'opencode.jsonc'),
   ];
   return candidates.find((file) => existsSync(file)) ?? candidates[0]!;
 }
@@ -79,7 +75,10 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     installCmd: 'omp plugin install @krtclcdy/tersio',
     removeCmd: 'omp plugin remove @krtclcdy/tersio',
     mcp: 'mcpServers',
-    mcpFile: () => path.join(ompAgentDir(), 'mcp.json'),
+    mcpFile: () => {
+      const dir = ompAgentDir();
+      return dir ? path.join(dir, 'mcp.json') : null;
+    },
     rtkAgent: 'omp',
     headroom: true,
     headroomDurable: true,

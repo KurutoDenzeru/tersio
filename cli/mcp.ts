@@ -1,40 +1,44 @@
 // The MCP server: one stdio endpoint so any MCP client can read Tersio's data and steer its modes.
-import { createInterface } from 'node:readline';
-import { readActivity } from './activity.ts';
+import {createInterface} from 'node:readline';
+import {readActivity} from './activity.ts';
 import {
-  CAVEMAN_DEFAULTS,
-  CODEGRAPH_DEFAULTS,
-  COMBO_DEFAULTS,
-  execFileP,
-  HEADROOM_DEFAULTS,
-  PACKAGE_VERSION,
-  PONYTAIL_DEFAULTS,
-  PSTACK_DEFAULTS,
-  RTK_DEFAULTS,
+    CAVEMAN_DEFAULTS,
+    CODEGRAPH_DEFAULTS,
+    COMBO_DEFAULTS,
+    execFileP,
+    HEADROOM_DEFAULTS,
+    PACKAGE_VERSION,
+    PONYTAIL_DEFAULTS,
+    PSTACK_DEFAULTS,
+    RTK_DEFAULTS,
 } from './common.ts';
 import {
-  CODEGRAPH_SYNC_MODES,
-  type CodegraphSyncMode,
-  supportsCodegraph,
+    CODEGRAPH_SYNC_MODES,
+    type CodegraphSyncMode,
+    supportsCodegraph,
 } from '../extensions/shared/plugin-settings.ts';
-import { resolveHeadroomBinary } from '../extensions/shared/utils.ts';
-import { formatCurrency, readStoredCurrency } from './currency.ts';
-import { agentStats } from '../extensions/shared/agent-snapshot.ts';
-import { detectHosts } from './hosts.ts';
-import type { HostDefaultField } from './profile.ts';
-import { applyComboPreset, formatProfile, saveHostDefaults, storedProfile, writePluginSettings } from './profile.ts';
-import { isRangeKey, RANGES } from '../extensions/shared/agent-stats.ts';
-import type { RangeKey } from '../extensions/shared/agent-types.ts';
-import { readHeadroomSavings, readHeadroomStats } from '../extensions/shared/headroom-gain.ts';
-import { headroomProxyUrl } from '../extensions/shared/headroom-proxy.ts';
-import { describeHeadroomRoute, readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
-import type { HostId } from '../extensions/shared/host-caps.ts';
-import { hostCap } from '../extensions/shared/host-caps.ts';
-import { tersioMcpConfigured, tersioMcpHosts } from '../extensions/shared/mcp-config.ts';
-import { hostOfSessionFile } from '../extensions/shared/usage-ledger.ts';
-import { exploreSymbol, ensureCodeGraphBundle, getCodeGraphStatus, syncCodeGraph } from '../extensions/codegraph/client.ts';
-import { formatExplore } from '../extensions/codegraph/shared.ts';
-import { resolveCodeGraphLibrary } from '../extensions/codegraph/shared.ts';
+import {resolveHeadroomBinary} from '../extensions/shared/utils.ts';
+import {formatCurrency, readStoredCurrency} from './currency.ts';
+import {agentStats} from '../extensions/shared/agent-snapshot.ts';
+import {detectHosts} from './hosts.ts';
+import type {HostDefaultField} from './profile.ts';
+import {applyComboPreset, formatProfile, saveHostDefaults, storedProfile, writePluginSettings} from './profile.ts';
+import {isRangeKey, RANGES} from '../extensions/shared/agent-stats.ts';
+import type {RangeKey} from '../extensions/shared/agent-types.ts';
+import {readHeadroomSavings, readHeadroomStats} from '../extensions/shared/headroom-gain.ts';
+import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
+import {describeHeadroomRoute, readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
+import type {HostId} from '../extensions/shared/host-caps.ts';
+import {hostCap} from '../extensions/shared/host-caps.ts';
+import {tersioMcpConfigured, tersioMcpHosts} from '../extensions/shared/mcp-config.ts';
+import {hostOfSessionFile} from '../extensions/shared/usage-ledger.ts';
+import {
+    ensureCodeGraphBundle,
+    exploreSymbol,
+    getCodeGraphStatus,
+    syncCodeGraph
+} from '../extensions/codegraph/client.ts';
+import {formatExplore, resolveCodeGraphLibrary} from '../extensions/codegraph/shared.ts';
 
 /** The spec version this server speaks; a client asking for an older one it knows gets that back. */
 const PROTOCOL_VERSION = '2025-06-18';
@@ -248,6 +252,7 @@ function headroomStatusText(): string {
     gain.measured
       ? `Savings ledger: ${shortCount(gain.lifetime.tokensSaved)} of ${shortCount(gain.lifetime.tokensBefore)} tokens (${gain.lifetime.savingsPercent.toFixed(1)}%) across ${shortCount(gain.lifetime.calls)} calls`
       : `Savings ledger: not measured — ${gain.failure}`,
+    'Headroom memory, CCR storage and telemetry settings: not measured; inspect the running proxy configuration.',
     `Tersio MCP — ${mcp.join(' · ')}`,
   ].join('\n');
 }
@@ -325,7 +330,7 @@ const TOOLS = [
   {
     name: 'tersio_modes',
     description:
-      'Read the session-start mode defaults, or set them: combo applies a preset; each single mode (caveman, rtk, ponytail, pstack, headroom, codegraph) sets one mode; codegraphSync sets the CodeGraph sync interval for every agent. Pass host to scope a mode to one agent.',
+      'Read or set session-start mode defaults; existing sessions keep their saved modes. Combo applies a preset; each single mode (caveman, rtk, ponytail, pstack, headroom, codegraph) sets one mode; codegraphSync sets the CodeGraph sync interval for every agent. Pass host to scope a mode to one agent.',
     inputSchema: {
       type: 'object',
       properties: {

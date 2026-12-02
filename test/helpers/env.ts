@@ -1,10 +1,10 @@
-// Pins the pi agent vars with a temp HOME, so a spawned CLI cannot delete the real ~/.pi/agent.
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+// A temp HOME keeps spawned CLI writes away from the real agent trees.
+import {spawnSync} from 'node:child_process';
+import {chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { sqliteAvailable } from '../../extensions/shared/sqlite.ts';
+import {sqliteAvailable} from '../../extensions/shared/sqlite.ts';
 
 /** The store reads SQLite in process, or falls back to the binary; tests skip when neither exists. */
 export function hasSqlite(): boolean {
@@ -46,12 +46,22 @@ export function cliEnv(home: string, extra: Record<string, string> = {}): NodeJS
     HOME: home,
     USERPROFILE: home,
     TERSIO_HOME: path.join(home, '.tersio'),
-    PI_CODING_AGENT: 'true',
-    PI_CODING_AGENT_DIR: path.join(home, '.pi', 'agent'),
   };
   // A runner that sets PiG's own root variables would move the host trees out of the fixture home, so the home above is the whole story unless a test sets one of them itself.
   for (const name of [
     'XDG_CONFIG_HOME',
+    'XDG_DATA_HOME',
+    'OMP_PROFILE',
+    'PI_PROFILE',
+    'PI_CONFIG_DIR',
+    'PI_CODING_AGENT',
+    'PI_CODING_AGENT_DIR',
+    'CODEX_HOME',
+    'CLAUDE_CONFIG_DIR',
+    'DSH_HOME',
+    'ANTHROPIC_BASE_URL',
+    'TERSIO_HEADROOM_BIN',
+    'TERSIO_HEADROOM_PROXY_URL',
     'PIG_HOME',
     'PIG_CODING_AGENT_DIR',
     'PIG_USE_PI_DIRS',

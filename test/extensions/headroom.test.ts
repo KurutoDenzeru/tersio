@@ -1,21 +1,22 @@
-import { expect, test, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {expect, test, vi} from 'vitest';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {fileURLToPath} from 'node:url';
 import headroomSessionExtension, {
-  HEADROOM_INSTALL_HINT,
-  headroomInstruction,
-  needsHeadroomProxy,
+    HEADROOM_INSTALL_HINT,
+    headroomInstruction,
+    needsHeadroomProxy,
 } from '../../extensions/headroom/index.ts';
-import { readHeadroomRoute } from '../../extensions/shared/headroom-routing.ts';
+import {readHeadroomRoute} from '../../extensions/shared/headroom-routing.ts';
 import comboToggleExtension from '../../extensions/combo/index.ts';
-import { getSharedComboState, resetSharedComboState } from '../../extensions/shared/session-state.ts';
-import { patchState } from '../../extensions/shared/state.ts';
-import { resolveHeadroomBinary } from '../../extensions/shared/utils.ts';
-import type { ExtensionApi, SessionEntry } from '../../extensions/shared/types.ts';
-import { fakeExecutable, withHome } from '../helpers/env.ts';
-import { createServer } from 'node:http';
+import {getSharedComboState, resetSharedComboState} from '../../extensions/shared/session-state.ts';
+import {patchState} from '../../extensions/shared/state.ts';
+import {resolveHeadroomBinary, setOmpHostPaths} from '../../extensions/shared/utils.ts';
+import {ompModelsDb} from '../../extensions/shared/headroom-proxy.ts';
+import type {ExtensionApi, SessionEntry} from '../../extensions/shared/types.ts';
+import {fakeExecutable, withHome} from '../helpers/env.ts';
+import {createServer} from 'node:http';
 
 // fileURLToPath, not `.pathname`: a URL pathname on Windows is `/D:/...`, which path.join doubles into `D:\D:\...`.
 process.env.HOME = fileURLToPath(new URL('../definitely-missing-home/headroom', import.meta.url));
@@ -42,6 +43,7 @@ interface TestCtx {
 function harness(
   entries: SessionEntry[] = [],
   hostId: 'omp' | 'pi' | 'pig' | 'opencode' = 'omp',
+  hostApi?: { getAgentDir: () => string },
 ): { handlers: Map<string, EventHandler>; commands: Map<string, CommandHandler>; ctx: TestCtx } {
   const commands = new Map<string, CommandHandler>();
   const handlers = new Map<string, EventHandler>();
@@ -49,11 +51,12 @@ function harness(
   const statuses = new Map<string, string>();
   headroomSessionExtension({
     hostId,
-    setLabel() {},
+    pi: hostApi,
+    setLabel() { },
     registerCommand(name: string, config: { handler: CommandHandler }) {
       commands.set(name, config.handler);
     },
-    registerTool() {},
+    registerTool() { },
     appendEntry(customType: string, data: Record<string, unknown>) {
       entries.push({ type: 'custom', customType, data });
     },
@@ -184,11 +187,11 @@ test('the configured default starts a fresh session with headroom on', async () 
     const comboHandlers = new Map<string, EventHandler>();
     const comboEntries: SessionEntry[] = [];
     comboToggleExtension({
-      setLabel() {},
+      setLabel() { },
       registerCommand(name: string, config: { handler: CommandHandler }) {
         comboCommands.set(name, config.handler);
       },
-      registerTool() {},
+      registerTool() { },
       appendEntry(customType: string, data: Record<string, unknown>) {
         comboEntries.push({ type: 'custom', customType, data });
       },
@@ -208,7 +211,7 @@ test('the configured default starts a fresh session with headroom on', async () 
             if (name === 'tersio') comboCtx.notifications.push(v);
           }
         },
-        notify() {},
+        notify() { },
       },
     };
     const { handlers, ctx } = harness([]);
@@ -507,6 +510,29 @@ test('the proxy is wanted when another agent is routed, even with every mode off
       else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
       if (previousPiProc === undefined) delete process.env.PI_CODING_AGENT;
       else process.env.PI_CODING_AGENT = previousPiProc;
+    }
+  });
+});
+
+test('OMP extension uses the host-selected profile and model database', async () => {
+  await withHome(async (home) => {
+    const agentDir = path.join(home, '.omp', 'agent');
+    const modelDb = path.join(home, 'resolved-models.db');
+    vi.stubEnv('OMP_PROFILE', 'work');
+    vi.stubEnv('TERSIO_HEADROOM_BIN', '');
+    try {
+      await withPath(null, async () => {
+        const { commands, handlers, ctx } = harness([], 'omp', { getAgentDir: () => agentDir });
+        const hostCtx = Object.assign(ctx, { modelRegistry: { modelsDbPath: modelDb } });
+        await handlers.get('session_start')!({}, hostCtx);
+        await commands.get('headroom')!('on', hostCtx);
+        expect(existsSync(path.join(agentDir, 'mcp.json'))).toBe(true);
+        expect(existsSync(path.join(home, '.omp', 'profiles', 'work', 'agent', 'mcp.json'))).toBe(false);
+        expect(ompModelsDb()).toBe(modelDb);
+      });
+    } finally {
+      setOmpHostPaths(null);
+      vi.unstubAllEnvs();
     }
   });
 });
