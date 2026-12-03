@@ -56,7 +56,6 @@ No new `any` or suppression comments. Follow existing quote style, import order,
 
 - **Never** force push
 - **Never** delete branches without confirmation
-- **Never** modify files outside the project directory
 - **Never** touch CI/workflow files or lockfiles without explicit instruction
 
 ---

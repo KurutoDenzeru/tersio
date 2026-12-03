@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseSync } from 'vite';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -18,21 +19,42 @@ function trackedFiles(): Set<string> {
   );
 }
 
-function stripComments(body: string): string {
-  return body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-}
-
 function relativeSpecs(body: string): string[] {
   const specs: string[] = [];
-  const clean = stripComments(body);
-  for (const re of [
-    /(?:import|export)[^'"]*?from\s*['"]([^'"]+)['"]/g,
-    /import\s*['"]([^'"]+)['"]/g,
-    /import\(\s*['"]([^'"]+)['"]\s*\)/g,
-  ]) {
-    for (const match of clean.matchAll(re)) specs.push(match[1]);
+  const parsed = parseSync('source.ts', body);
+  expect(parsed.errors, 'failed to parse source while checking imports').toEqual([]);
+  function visit(value: unknown): void {
+    if (!value || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      for (const child of value) visit(child);
+      return;
+    }
+    const node = value as Record<string, unknown>;
+    if (
+      node.type === 'ImportDeclaration' ||
+      node.type === 'ExportNamedDeclaration' ||
+      node.type === 'ExportAllDeclaration' ||
+      node.type === 'ImportExpression' ||
+      node.type === 'TSImportType'
+    ) {
+      const source = node.source as {
+        type?: string;
+        value?: unknown;
+        expressions?: unknown[];
+        quasis?: Array<{ value: { cooked: string | null } }>;
+      } | null;
+      const spec =
+        source?.type === 'Literal'
+          ? source.value
+          : source?.type === 'TemplateLiteral' && source.expressions?.length === 0
+            ? source.quasis?.[0]?.value.cooked
+            : undefined;
+      if (typeof spec === 'string' && spec.startsWith('.')) specs.push(spec);
+    }
+    for (const child of Object.values(node)) visit(child);
   }
-  return specs.filter((spec) => spec.startsWith('.'));
+  visit(parsed.program);
+  return specs;
 }
 
 // Compiled .js is gitignored, so tracked sources are always .ts; a Vite `?raw` query still names its file.
@@ -43,6 +65,27 @@ function candidates(source: string, spec: string): string[] {
   const noExt = stem.replace(/\.(ts|tsx|js|jsx)$/, '');
   return [`${noExt}.ts`, `${noExt}.tsx`, `${noExt}/index.ts`];
 }
+
+test('import integrity ignores text but detects real relative references', () => {
+  const body = `
+    // import './commented';
+    /* export * from './commented-too'; */
+    const example = "import './inside-string'";
+    const template = \`import('./inside-template')\`;
+    import './side-effect';
+    import value from './static';
+    export { value } from './exported';
+    const dynamic = import('./dynamic', { with: { type: 'json' } });
+    const templated = import(\`./templated\`);
+    type Imported = import('./types').Imported;
+    import external from 'external';
+  `;
+  const tracked = new Set(['test/side-effect.ts', 'test/static.ts', 'test/exported.ts', 'test/types.ts']);
+  const specs = relativeSpecs(body);
+  expect(specs).toEqual(['./side-effect', './static', './exported', './dynamic', './templated', './types']);
+  const missing = specs.filter((spec) => !candidates('test/example.ts', spec).some((file) => tracked.has(file)));
+  expect(missing).toEqual(['./dynamic', './templated']);
+});
 
 test('tracked sources only import git-tracked files', () => {
   const tracked = trackedFiles();
@@ -60,7 +103,7 @@ test('tracked sources only import git-tracked files', () => {
   expect(
     violations,
     `tracked sources reference files that are not committed — a fresh clone fails at tsc. ` +
-      `Commit the targets or fix the imports:\n${violations.join('\n')}`,
+    `Commit the targets or fix the imports:\n${violations.join('\n')}`,
   ).toEqual([]);
 });
 
@@ -156,6 +199,6 @@ test('no dashboard chart re-enables a recharts entrance animation', () => {
   expect(
     offenders,
     `set isAnimationActive={false}; a JS entrance animation moves the chart ` +
-      `between two captures of the same page:\n${offenders.join('\n')}`,
+    `between two captures of the same page:\n${offenders.join('\n')}`,
   ).toEqual([]);
 });
