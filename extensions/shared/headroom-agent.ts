@@ -7,19 +7,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { hostCap, type HostId } from './host-caps.ts';
-import {
-  HEADROOM_PORT,
-  defaultOmpModel,
-  ensureOmpModelsFile,
-  ompCachedEndpoint,
-  ompConfigFile,
-  ompProviderNames,
-  isHeadroomCompatibleApi,
-  routeOmpDefaultModel,
-} from './headroom-proxy.ts';
+import { hostCap, OMP_HEADROOM_DISABLED, type HostId } from './host-caps.ts';
+import { isHeadroomCompatibleApi } from './headroom-proxy.ts';
 import { piAgentDir, pigAgentDir } from './utils.ts';
-import { readHeadroomRoute } from './headroom-routing.ts';
 
 /** The endpoint an agent's own catalog records for a provider the agent keeps built in. */
 export interface AgentEndpoint {
@@ -142,39 +132,11 @@ function piAgentProviderRoute(host: 'pi' | 'pig'): AgentProviderRoute | null {
   };
 }
 
-function ompAgentProviderRoute(port: number): AgentProviderRoute | null {
-  let config: string;
-  let models: string;
-  try {
-    config = fs.readFileSync(ompConfigFile(), 'utf8');
-    models = ensureOmpModelsFile();
-  } catch {
-    return null;
-  }
-  const model = defaultOmpModel(config);
-  if (!model) return null;
-  // The block that lists the model owns it: a gateway (magpie, a local llm) serves models whose own
-  // prefix names another provider, so the prefix alone would look for a block that is not there.
-  const provider = readHeadroomRoute('omp').provider || providerOf(model, '');
-  if (!provider) return null;
-  const configured = ompProviderNames(models).has(provider);
-  const cached = configured ? null : ompCachedEndpoint(model);
-  return {
-    model,
-    provider,
-    configured,
-    catalog: cached ? { api: cached.api, baseUrl: cached.baseUrl, models: [] } : null,
-    // omp's own writer adds the block for the provider omp keeps built-in.
-    add: () => routeOmpDefaultModel(port),
-  };
-}
 
 /** The active provider's route for one host, or null when the host names no model to route. */
-export function agentProviderRoute(host: string, port: number = HEADROOM_PORT): AgentProviderRoute | null {
+export function agentProviderRoute(host: string): AgentProviderRoute | null {
   if (!hostCap(host)?.headroom) return null;
   switch (host as HostId) {
-    case 'omp':
-      return ompAgentProviderRoute(port);
     case 'pi':
       return piAgentProviderRoute('pi');
     case 'pig':
@@ -189,8 +151,9 @@ export function agentProviderRoute(host: string, port: number = HEADROOM_PORT): 
  * a provider the host keeps built-in is written from its catalog. Hosts with no catalog answer
  * `ok` with nothing to do, so the switch never invents an endpoint.
  */
-export function ensureAgentProviderRoute(host: string, port: number = HEADROOM_PORT): AgentRouteResult {
-  const route = agentProviderRoute(host, port);
+export function ensureAgentProviderRoute(host: string): AgentRouteResult {
+  if (host === 'omp') return { ok: false, detail: OMP_HEADROOM_DISABLED };
+  const route = agentProviderRoute(host);
   if (!route) return { ok: true, detail: '' };
   if (route.configured) return { ok: true, detail: '' };
   if (!route.add) return { ok: false, detail: `${host}: ${route.provider} has no block and this host has no writer` };

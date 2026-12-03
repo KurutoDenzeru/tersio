@@ -1,14 +1,14 @@
-import {type ChildProcess, spawn} from 'node:child_process';
-import {once} from 'node:events';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {setTimeout as delay} from 'node:timers/promises';
-import {fileURLToPath} from 'node:url';
-import {expect, test} from 'vitest';
-import {withResolvers} from '../../extensions/shared/utils.ts';
+import { fileURLToPath } from 'node:url';
+import { expect, test } from 'vitest';
+import { withResolvers } from '../../extensions/shared/utils.ts';
 
+const bwrap = process.env.TERSIO_TEST_BWRAP_BIN;
 const headroom = process.env.TERSIO_TEST_HEADROOM_BIN;
 const omp = process.env.TERSIO_TEST_OMP_BIN;
 const extension = fileURLToPath(new URL('../../extensions/headroom/headroom.ts', import.meta.url));
@@ -89,77 +89,9 @@ async function readOutput(fixture: FixtureChild, name: string, timeoutMs: number
   }
 }
 
-function directRequest(options: http.RequestOptions, timeoutMs: number, body?: string): Promise<number> {
-  const { promise, resolve, reject } = withResolvers<number>();
-  const request = http.request(
-    { ...options, agent: false, signal: AbortSignal.timeout(timeoutMs) },
-    (response) => {
-      response.on('error', reject);
-      response.on('aborted', () => reject(new Error('Fixture response aborted')));
-      response.on('end', () => resolve(response.statusCode ?? 0));
-      response.resume();
-    },
-  );
-  request.on('error', reject);
-  request.end(body);
-  return promise;
-}
 
-function startProxy(
-  bin: string, home: string, socket: string, upstream: string, allowed?: string,
-): FixtureChild {
-  return capture(spawn(bin, [
-    'proxy', '--uds', socket, '--workers', '1',
-    '--openai-api-url', upstream, '--anthropic-api-url', upstream,
-    '--gemini-api-url', upstream, '--cloudcode-api-url', upstream, '--vertex-api-url', upstream,
-    '--stateless', '--no-telemetry', '--no-tray', '--no-subscription-tracking', '--disable-kompress',
-  ], {
-    cwd: home,
-    detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      PATH: '/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'),
-      XDG_CACHE_HOME: path.join(home, '.cache'), HEADROOM_BEACON: 'off', DO_NOT_TRACK: '1',
-      HEADROOM_EAGER_PRELOAD_TIMEOUT_SECONDS: '0',
-      ...(allowed ? { HEADROOM_ALLOWED_BASE_URLS: allowed } : {}),
-    },
-  }), 10_000);
-}
 
-async function waitForProxy(fixture: FixtureChild, socket: string): Promise<void> {
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline && !fixture.error && fixture.child.exitCode === null && fixture.child.signalCode === null) {
-    try {
-      const status = await directRequest({ socketPath: socket, path: '/readyz' }, 500);
-      if (status >= 200 && status < 300) return;
-    } catch {
-      // The proxy's socket may not exist until startup finishes.
-    }
-    await delay(100);
-  }
-  throw new Error(`Headroom did not start: ${fixture.error?.message ?? fixture.output}`);
-}
 
-function runOmp(bin: string, home: string, proxy: string): Promise<string> {
-  const args = [
-    '--offline', '--no-lsp', '--no-skills', '--no-rules', '--no-context-files', '--no-extensions',
-    '--no-session', '--no-title', '--tools', 'read', '--extension', extension,
-    '--model', 'fixture/model-one', '--api-key', 'fixture-token', '--print', 'Say hello.',
-  ];
-  const binDir = path.join(home, 'bin');
-  const child = spawn(bin, args, {
-    cwd: home,
-    detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      PATH: `${binDir}:/usr/bin:/bin`, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'),
-      XDG_CACHE_HOME: path.join(home, '.cache'), PI_CODING_AGENT_DIR: path.join(home, 'agent'),
-      TERSIO_HOME: path.join(home, '.tersio'), TERSIO_HEADROOM_BIN: path.join(binDir, 'headroom'),
-      TERSIO_HEADROOM_PROXY_URL: proxy,
-    },
-  });
-  return readOutput(capture(child), 'OMP', 20_000);
-}
 
 function forwardToSocket(
   socket: string, req: http.IncomingMessage, res: http.ServerResponse, record: (error: Error) => void,
@@ -291,110 +223,218 @@ test.skipIf(process.platform === 'win32')('drains canceled clients but reports b
   }
 }, 10_000);
 
-// Opt in only with known binaries; subprocesses receive no user credentials or configuration.
-test.skipIf(!headroom || !omp || process.platform === 'win32')(
-  'OMP routes an OpenAI request through real Headroom to an isolated upstream',
-  async () => {
-    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-headroom-http-'));
-    const requests: Array<{ url: string | undefined; body: string }> = [];
-    const errors: Error[] = [];
-    let cleaning = false;
-    const record = (error: Error): void => { if (!cleaning) errors.push(error); };
-    const upstream = http.createServer((req, res) => {
-      let body = '';
-      req.setEncoding('utf8');
-      req.on('error', (error) => { record(error); res.destroy(); });
-      res.on('error', (error) => { record(error); req.destroy(); });
-      req.on('data', (chunk: string) => { body += chunk; });
-      req.on('end', () => {
-        if (req.method === 'POST') requests.push({ url: req.url, body });
-        res.writeHead(200, { 'content-type': 'text/event-stream' });
-        res.end('data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"model-one","choices":[{"index":0,"delta":{"role":"assistant","content":"hello from fixture"},"finish_reason":null}]}\n\ndata: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"model-one","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
-      });
-    });
-    upstream.on('error', record);
-    const socket = path.join(home, 'proxy.sock');
-    const forwarded: Array<{ url: string | undefined; upstream: string | undefined }> = [];
-    // Keep the listener bound for the whole test, so it can never reach another process's port.
-    const forwarder = http.createServer((req, res) => {
-      if (req.method === 'POST') {
-        const value = req.headers['x-headroom-base-url'];
-        forwarded.push({ url: req.url, upstream: typeof value === 'string' ? value : undefined });
-      }
-      forwardToSocket(socket, req, res, record);
-    });
-    forwarder.on('error', record);
+// Both servers and OMP run inside a network namespace with fixture-only credentials.
+test.skipIf(!bwrap || !omp || process.platform !== 'linux').each([
+  [401, 'openai-completions'],
+  [404, 'openai-responses'],
+] as const)(
+  'OMP leaves a %i %s fallback direct instead of creating an unsafe Headroom route',
+  async (primaryStatus, primaryApi) => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-fallback-'));
+    const script = path.join(home, 'fixture.cjs');
+    writeFileSync(script, String.raw`
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const [omp, extension, home, primaryStatus, primaryApi] = process.argv.slice(2);
+const requests = [];
+let proxyRequests = 0;
+const upstream = http.createServer((req, res) => {
+  req.resume();
+  if (req.method !== 'POST') { res.writeHead(200).end(); return; }
+  requests.push({ path: req.url, auth: req.headers.authorization });
+  if (req.url.startsWith('/primary/')) {
+    res.writeHead(Number(primaryStatus), { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: Number(primaryStatus) === 404
+      ? { message: 'Not found', type: 'not_found_error', code: 'not_found' }
+      : { message: 'Unauthorized', type: 'authentication_error', code: 'invalid_api_key' } }));
+    return;
+  }
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  res.end('data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"fake-deepseek","choices":[{"index":0,"delta":{"role":"assistant","content":"fixture fallback success"},"finish_reason":null}]}\n\ndata: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"fake-deepseek","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+});
+const proxy = http.createServer((req, res) => {
+  proxyRequests++;
+  req.resume();
+  res.writeHead(502).end();
+});
+(async () => {
+  upstream.listen(0, '127.0.0.1');
+  proxy.listen(0, '127.0.0.1');
+  await Promise.all([once(upstream, 'listening'), once(proxy, 'listening')]);
+  const target = 'http://127.0.0.1:' + upstream.address().port;
+  const proxyUrl = 'http://127.0.0.1:' + proxy.address().port;
+  const agent = path.join(home, 'agent');
+  const binDir = path.join(home, 'bin');
+  fs.mkdirSync(agent, { recursive: true });
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(path.join(home, '.tersio'), { recursive: true });
+  fs.writeFileSync(path.join(binDir, 'headroom'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(binDir, 'pgrep'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const settings = JSON.stringify({ headroomDefault: 'on' });
+  const config = 'modelRoles:\n  default: fixtureprimary/model-primary\nretry:\n  enabled: true\n  modelFallback: true\n  fallbackOn: any\n  fallbackRevertPolicy: never\n  maxRetries: 1\n  baseDelayMs: 1\n  fallbackChains:\n    fixtureprimary/model-primary:\n      - commandcode/fake-deepseek\n';
+  fs.writeFileSync(path.join(home, '.tersio', 'settings.json'), settings);
+  fs.writeFileSync(path.join(agent, 'config.yml'), config);
+  const models = 'providers:\n  fixtureprimary:\n    api: ' + primaryApi + '\n    apiKey: PRIMARY_FIXTURE_KEY\n    baseUrl: ' + target + '/primary/v1\n    models:\n      - id: model-primary\n        contextWindow: 32768\n        maxTokens: 1024\n  commandcode:\n    api: openai-completions\n    apiKey: COMMAND_FIXTURE_KEY\n    baseUrl: ' + target + '/command/v1\n    models:\n      - id: fake-deepseek\n        contextWindow: 32768\n        maxTokens: 1024\n';
+  fs.writeFileSync(path.join(agent, 'models.yml'), models);
+  const args = ['--no-lsp', '--no-skills', '--no-rules', '--no-context-files', '--no-extensions', '--no-session', '--no-title', '--tools', 'read', '--extension', extension, '--model', 'fixtureprimary/model-primary', '--print', 'Reply with one word.'];
+  const child = spawn(omp, args, {
+    cwd: home, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { PATH: binDir + ':/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache'), XDG_DATA_HOME: path.join(home, '.local/share'), PI_CODING_AGENT_DIR: agent, TERSIO_HOME: path.join(home, '.tersio'), TERSIO_HEADROOM_BIN: path.join(binDir, 'headroom'), TERSIO_HEADROOM_PROXY_URL: proxyUrl, PRIMARY_FIXTURE_KEY: 'fixture-primary-token', COMMAND_FIXTURE_KEY: 'fixture-command-token', DO_NOT_TRACK: '1' },
+  });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { output += chunk; });
+  const [code] = await once(child, 'close');
+  if (code !== 0) throw new Error('OMP exited ' + code + ': ' + output);
+  const closed = [once(upstream, 'close'), once(proxy, 'close')];
+  upstream.close();
+  proxy.close();
+  await Promise.all(closed);
+  const unchanged = fs.readFileSync(path.join(agent, 'models.yml'), 'utf8') === models &&
+    fs.readFileSync(path.join(agent, 'config.yml'), 'utf8') === config &&
+    fs.readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8') === settings;
+  process.stdout.write(JSON.stringify({ output, requests, proxyRequests, unchanged }));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+`);
     let child: FixtureChild | undefined;
     try {
-      const binDir = path.join(home, 'bin');
-      mkdirSync(binDir);
-      // OMP may probe recovery, but cannot start another proxy or discover external processes.
-      writeFileSync(path.join(binDir, 'headroom'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-      writeFileSync(path.join(binDir, 'pgrep'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-
-      upstream.listen(0, '127.0.0.1');
-      await once(upstream, 'listening');
-      const upstreamAddress = upstream.address();
-      if (!upstreamAddress || typeof upstreamAddress === 'string') throw new Error('No upstream port');
-      const target = `http://127.0.0.1:${upstreamAddress.port}`;
-      forwarder.listen(0, '127.0.0.1');
-      await once(forwarder, 'listening');
-      const proxyAddress = forwarder.address();
-      if (!proxyAddress || typeof proxyAddress === 'string') throw new Error('No proxy port');
-      const proxy = `http://127.0.0.1:${proxyAddress.port}`;
-
-      child = startProxy(headroom!, home, socket, target);
-      await waitForProxy(child, socket);
-      const httpAgent = http.globalAgent;
-      const connect = httpAgent.createConnection;
-      let denied: Promise<number>;
-      try {
-        httpAgent.createConnection = () => { throw new Error('Ambient HTTP agent was used'); };
-        denied = directRequest({
-          host: '127.0.0.1',
-          port: proxyAddress.port,
-          path: '/v1/chat/completions',
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-headroom-base-url': target },
-        }, 5_000, JSON.stringify({ model: 'model-one', messages: [{ role: 'user', content: 'fixture' }] }));
-      } finally {
-        httpAgent.createConnection = connect;
-      }
-      expect(await denied).toBe(400);
-      expect(requests).toEqual([]);
-      await stop(child);
-      if (child.error) throw child.error;
-      child = undefined;
-      rmSync(socket, { force: true });
-      child = startProxy(headroom!, home, socket, target, target);
-      await waitForProxy(child, socket);
-      forwarded.length = 0;
-
-      const agent = path.join(home, 'agent');
-      mkdirSync(agent, { recursive: true });
-      mkdirSync(path.join(home, '.tersio'), { recursive: true });
-      writeFileSync(path.join(home, '.tersio', 'settings.json'), JSON.stringify({ headroomDefault: 'on' }));
-      writeFileSync(path.join(agent, 'config.yml'), 'modelRoles:\n  default: fixture/model-one\n');
-      writeFileSync(path.join(agent, 'models.yml'), `providers:\n  fixture:\n    api: openai-completions\n    auth: none\n    baseUrl: ${target}/provider/v1\n    models:\n    - id: model-one\n      contextWindow: 32768\n      maxTokens: 1024\n`);
-
-      const output = await runOmp(omp!, home, proxy);
-      expect(output).toContain('hello from fixture');
-      expect(forwarded).toContainEqual({ url: '/v1/chat/completions', upstream: `${target}/provider` });
-      const request = requests.find((entry) => entry.url === '/provider/v1/chat/completions');
-      expect(request).toBeDefined();
-      expect(JSON.parse(request!.body)).toMatchObject({ model: 'model-one', stream: true });
-      expect(errors).toEqual([]);
+      child = capture(spawn(bwrap!, [
+        '--unshare-net', '--ro-bind', '/', '/', '--bind', home, home, '--proc', '/proc', '--dev', '/dev',
+        '--chdir', home, '--', process.execPath, script, omp!, extension, home, String(primaryStatus), primaryApi,
+      ], {
+        cwd: home, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+        env: { PATH: '/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache') },
+      }));
+      const result = JSON.parse(await readOutput(child, 'isolated OMP fallback', 30_000)) as {
+        output: string;
+        requests: Array<{ path: string; auth: string }>;
+        proxyRequests: number;
+        unchanged: boolean;
+      };
+      expect(result.output).toContain('fixture fallback success');
+      expect(result.requests).toContainEqual({
+        path: primaryApi === 'openai-responses' ? '/primary/v1/responses' : '/primary/v1/chat/completions',
+        auth: 'Bearer fixture-primary-token',
+      });
+      expect(result.requests).toContainEqual({ path: '/command/v1/chat/completions', auth: 'Bearer fixture-command-token' });
+      expect(result.proxyRequests).toBe(0);
+      expect(result.unchanged).toBe(true);
     } finally {
-      cleaning = true;
-      const results = await Promise.allSettled([
-        child ? stop(child) : Promise.resolve(),
-        Promise.resolve().then(() => closeServer(forwarder)),
-        Promise.resolve().then(() => closeServer(upstream)),
-      ]);
+      if (child) await stop(child);
       rmSync(home, { recursive: true, force: true });
-      for (const result of results) if (result.status === 'rejected') throw result.reason;
-      if (child?.error) throw child.error;
     }
   },
-  90_000,
+  45_000,
+);
+
+test.skipIf(!bwrap || !headroom || process.platform !== 'linux')(
+  'Headroom rejects an unallowlisted private upstream instead of forwarding its credentials',
+  async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-headroom-guard-'));
+    const script = path.join(home, 'fixture.cjs');
+    writeFileSync(script, String.raw`
+const http = require('node:http');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
+const [headroom, home] = process.argv.slice(2);
+const socket = path.join(home, 'proxy.sock');
+let posts = 0;
+let tokenSeen = false;
+let promptSeen = false;
+const upstream = http.createServer((req, res) => {
+  if (req.method === 'POST') posts++;
+  const metadata = (req.url || '') + JSON.stringify(req.headers);
+  tokenSeen ||= metadata.includes('fixture-token');
+  promptSeen ||= metadata.includes('fixture-private-prompt');
+  let body = '';
+  req.setEncoding('utf8');
+  req.on('data', chunk => {
+    body += chunk;
+    tokenSeen ||= body.includes('fixture-token');
+    promptSeen ||= body.includes('fixture-private-prompt');
+  });
+  req.on('end', () => res.writeHead(200).end());
+  req.on('error', () => res.destroy());
+});
+async function request(route, headers, body) {
+  const req = http.request({ socketPath: socket, path: route, method: body ? 'POST' : 'GET', headers, agent: false });
+  req.setTimeout(500, () => req.destroy(new Error('fixture request timed out')));
+  const response = once(req, 'response');
+  req.end(body);
+  const [res] = await response;
+  const ended = once(res, 'end');
+  res.resume();
+  await ended;
+  return res.statusCode;
+}
+(async () => {
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const target = 'http://127.0.0.1:' + upstream.address().port;
+  const proxy = spawn(headroom, ['proxy', '--uds', socket, '--workers', '1', '--openai-api-url', target,
+    '--anthropic-api-url', target, '--gemini-api-url', target, '--cloudcode-api-url', target,
+    '--vertex-api-url', target, '--stateless', '--no-telemetry', '--no-tray',
+    '--no-subscription-tracking', '--disable-kompress'], {
+    cwd: home, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { PATH: '/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'),
+      XDG_CACHE_HOME: path.join(home, '.cache'), HEADROOM_BEACON: 'off', DO_NOT_TRACK: '1',
+      HEADROOM_EAGER_PRELOAD_TIMEOUT_SECONDS: '0' },
+  });
+  let errors = '';
+  proxy.stderr.on('data', chunk => { errors = (errors + chunk).slice(-4000); });
+  let status;
+  try {
+    let ready = false;
+    // The real proxy opens its socket asynchronously; fake timers cannot drive that subprocess.
+    for (let i = 0; i < 200 && proxy.exitCode === null; i++) {
+      try { if (await request('/readyz') === 200) { ready = true; break; } } catch {}
+      await delay(100);
+    }
+    if (!ready) throw new Error('fixture proxy failed to start: ' + errors);
+    status = await request('/v1/chat/completions',
+      { 'content-type': 'application/json', authorization: 'Bearer fixture-token', 'x-headroom-base-url': target + '/private' },
+      JSON.stringify({ model: 'fixture', messages: [{ role: 'user', content: 'fixture-private-prompt' }] }));
+  } finally {
+    if (proxy.exitCode === null && proxy.signalCode === null) {
+      const exited = once(proxy, 'close');
+      proxy.kill('SIGTERM');
+      await exited;
+    }
+    const closed = once(upstream, 'close');
+    upstream.close();
+    await closed;
+  }
+  process.stdout.write(JSON.stringify({ status, posts, tokenSeen, promptSeen }));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+`);
+    let child: FixtureChild | undefined;
+    try {
+      child = capture(spawn(bwrap!, [
+        '--unshare-net', '--ro-bind', '/', '/', '--bind', home, home, '--proc', '/proc', '--dev', '/dev',
+        '--chdir', home, '--', process.execPath, script, headroom!, home,
+      ], {
+        cwd: home, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+        env: { PATH: '/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache') },
+      }));
+      const result = JSON.parse(await readOutput(child, 'isolated Headroom guard', 30_000)) as {
+        status: number;
+        posts: number;
+        tokenSeen: boolean;
+        promptSeen: boolean;
+      };
+      expect(result.status).toBe(400);
+      expect(result.posts).toBe(0);
+      expect(result.tokenSeen).toBe(false);
+      expect(result.promptSeen).toBe(false);
+    } finally {
+      if (child) await stop(child);
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+  45_000,
 );

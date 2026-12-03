@@ -1,28 +1,33 @@
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import {describe, expect, test, vi} from 'vitest';
-import {fakeExecutable, withHome} from '../helpers/env.ts';
-import {liveHeadroomUpstreams} from '../../extensions/shared/headroom-runtime.ts';
-import {readHeadroomRoute} from '../../extensions/shared/headroom-routing.ts';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { fakeExecutable, withHome } from '../helpers/env.ts';
+import { liveHeadroomUpstreams } from '../../extensions/shared/headroom-runtime.ts';
+import { readHeadroomRoute } from '../../extensions/shared/headroom-routing.ts';
 import {
-    hasNativeRoute,
-    headroomRoutedHosts,
-    inferCodexRootBackup,
-    installNativeRoute,
-    nativeProxyUrl,
-    removeNativeRoute,
-    removeTomlSection,
-    repairHeadroomRoute,
-    restoreCodexRoot,
-    routeHostOff,
-    routeHostOn,
-    setTomlSectionValue,
+  hasNativeRoute,
+  headroomRoutedHosts,
+  inferCodexRootBackup,
+  installNativeRoute,
+  nativeProxyUrl,
+  removeNativeRoute,
+  removeTomlSection,
+  repairHeadroomRoute,
+  restoreCodexRoot,
+  routeHostOff,
+  routeHostOn,
+  setTomlSectionValue,
 } from '../../extensions/shared/headroom-routes.ts';
 
 vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../extensions/shared/headroom-runtime.ts')>()),
   liveHeadroomUpstreams: vi.fn<() => ReturnType<typeof liveHeadroomUpstreams>>(() => null),
 }));
+
+beforeEach(() => {
+  for (const name of ['PIG_HOME', 'PIG_CODING_AGENT_DIR', 'PIG_USE_PI_DIRS']) vi.stubEnv(name, undefined);
+});
+afterEach(() => vi.unstubAllEnvs());
 
 const PROXY = 'http://127.0.0.1:8787/';
 
@@ -246,6 +251,35 @@ hooks = true
       }
     }));
 
+  test('reads and routes OpenCode in XDG_CONFIG_HOME without touching the old config', () =>
+    withHome((home) => {
+      const previous = process.env.XDG_CONFIG_HOME;
+      process.env.XDG_CONFIG_HOME = path.join(home, 'xdg');
+      try {
+        const file = path.join(home, 'xdg', 'opencode', 'opencode.json');
+        const old = path.join(home, '.config', 'opencode', 'opencode.json');
+        mkdirSync(path.dirname(file), { recursive: true });
+        mkdirSync(path.dirname(old), { recursive: true });
+        const legacy = JSON.stringify({ model: 'legacy/model', provider: { legacy: { api: 'https://legacy.example' } } });
+        writeFileSync(old, legacy);
+        writeFileSync(file, JSON.stringify({
+          model: 'anthropic/claude',
+          providers: { anthropic: { package: '@ai-sdk/anthropic', settings: { baseURL: 'https://api.anthropic.com' } } },
+        }));
+        vi.mocked(liveHeadroomUpstreams).mockReturnValue({});
+        expect(installNativeRoute('opencode', PROXY).ok).toBe(true);
+        expect(readHeadroomRoute('opencode', PROXY).routed).toBe(true);
+        expect(readFileSync(old, 'utf8')).toBe(legacy);
+        expect(removeNativeRoute('opencode').ok).toBe(true);
+        expect(readFileSync(file, 'utf8')).toContain('https://api.anthropic.com');
+        expect(readFileSync(old, 'utf8')).toBe(legacy);
+      } finally {
+        vi.mocked(liveHeadroomUpstreams).mockReturnValue(null);
+        if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+        else process.env.XDG_CONFIG_HOME = previous;
+      }
+    }));
+
   test('routes the effective OpenCode JSONC endpoint when keys are duplicated', () =>
     withHome((home) => {
       const file = path.join(home, '.config', 'opencode', 'opencode.jsonc');
@@ -452,6 +486,10 @@ test('a durable host with no headroom block is never invented by the repair', as
       const before = readFileSync(path.join(omp, 'models.yml'), 'utf8');
       const result = await repairHeadroomRoute('omp');
       expect(result.ok).toBe(false);
+      expect(result.detail).toContain('Headroom is disabled for OMP');
+      const attempt = await routeHostOn('omp', PROXY);
+      expect(attempt.ok).toBe(false);
+      expect(attempt.detail).toContain('Headroom is disabled for OMP');
       expect(readFileSync(path.join(omp, 'models.yml'), 'utf8')).toBe(before);
     } finally {
       if (previousUrl === undefined) delete process.env.TERSIO_HEADROOM_PROXY_URL;
@@ -460,19 +498,25 @@ test('a durable host with no headroom block is never invented by the repair', as
   });
 });
 
-test('omp routing does not depend on the shared proxy global upstream', () =>
-  withHome(async (home) => {
+test.each(['', '    # tersio-headroom-upstream: https://api.commandcode.ai/provider\n'])(
+  'an existing OMP route stays unchanged (marker: %s)',
+  async (marker) => withHome(async (home) => {
     // The running proxy may serve another provider; OMP selects this provider through request headers.
     const omp = path.join(home, '.omp', 'agent');
     mkdirSync(omp, { recursive: true });
     const models =
-      'providers:\n  commandcode:\n    api: anthropic-messages\n    # tersio-headroom-upstream: https://api.commandcode.ai/provider\n    baseUrl: http://127.0.0.1:8787\n    models:\n    - id: claude-demo\n';
+      `providers:\n  commandcode:\n    api: anthropic-messages\n${marker}    baseUrl: http://127.0.0.1:8787\n    models:\n    - id: claude-demo\n`;
     writeFileSync(path.join(omp, 'models.yml'), models, 'utf8');
     writeFileSync(path.join(omp, 'config.yml'), 'modelRoles:\n  default: commandcode/claude-demo\n', 'utf8');
-    const result = await routeHostOn('omp', PROXY, {});
-    expect(result.ok, result.detail).toBe(true);
+    const result = await routeHostOn('omp', PROXY);
+    expect(result.ok, result.detail).toBe(false);
+    expect(result.detail).toContain('Headroom is disabled for OMP');
+    const repaired = await repairHeadroomRoute('omp', PROXY);
+    expect(repaired.ok, repaired.detail).toBe(false);
+    expect(repaired.detail).toContain('Headroom is disabled for OMP');
     expect(readFileSync(path.join(omp, 'models.yml'), 'utf8')).toBe(models);
-  }));
+  }),
+);
 
 test('the machine knows which agents a shared proxy is already serving', () =>
   withHome((home) => {
@@ -484,6 +528,23 @@ test('the machine knows which agents a shared proxy is already serving', () =>
     expect(headroomRoutedHosts('pi')).toEqual([]);
     expect(removeNativeRoute('pi').ok).toBe(true);
     expect(headroomRoutedHosts()).toEqual([]);
+  }));
+
+test('route inspection checks other OMP profiles and propagates invalid profile errors', () =>
+  withHome((home) => {
+    const previous = process.env.OMP_PROFILE;
+    delete process.env.OMP_PROFILE;
+    try {
+      const dir = path.join(home, '.omp', 'profiles', 'work', 'agent');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'models.yml'), 'providers:\n  example:\n    baseUrl: http://127.0.0.1:8787/v1\n');
+      expect(headroomRoutedHosts('omp')).toContain('omp');
+      process.env.OMP_PROFILE = '../invalid';
+      expect(() => headroomRoutedHosts()).toThrow('Invalid OMP profile');
+    } finally {
+      if (previous === undefined) delete process.env.OMP_PROFILE;
+      else process.env.OMP_PROFILE = previous;
+    }
   }));
 
 test.skipIf(process.platform === 'win32')('Claude Code uses Headroom own durable writer, not an endpoint swap', () =>

@@ -1,44 +1,41 @@
 // The endpoints Tersio writes itself, for every agent it can route. Only the active provider's
 // endpoint changes, so a later model edit stays intact and the off switch puts the old URL back.
 
-import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {execFile} from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import path from 'node:path';
-import {promisify} from 'node:util';
-import type {HeadroomUpstreams, UpstreamDialect} from './headroom-proxy.ts';
+import { promisify } from 'node:util';
+import type { HeadroomUpstreams, UpstreamDialect } from './headroom-proxy.ts';
 import {
-    headroomProxyPort,
-    headroomProxyUpstream,
-    headroomProxyUrl,
-    liveUpstream,
-    ompRoutedModelsFiles,
-    opencodeConfigFiles,
-    readOmpGateway,
-    restoreOmpGateway,
-    routeOmpDefaultModel,
-    routeOmpGateway,
-    upstreamMismatches,
+  headroomProxyPort,
+  headroomProxyUpstream,
+  headroomProxyUrl,
+  liveUpstream,
+  ompRoutedModelsFiles,
+  opencodeConfigFiles,
+  restoreOmpGateway,
+  upstreamMismatches,
 } from './headroom-proxy.ts';
-import {headroomRuntimeUp, liveHeadroomUpstreams} from './headroom-runtime.ts';
-import {ensureAgentProviderRoute} from './headroom-agent.ts';
-import {codexConfigFile} from './codex-state.ts';
-import type {HeadroomRoute} from './headroom-routing.ts';
+import { liveHeadroomUpstreams } from './headroom-runtime.ts';
+import { ensureAgentProviderRoute } from './headroom-agent.ts';
+import { codexConfigFile } from './codex-state.ts';
+import type { HeadroomRoute } from './headroom-routing.ts';
 import {
-    describeHeadroomRoute,
-    dshDefaultRoute,
-    dshProfileFiles,
-    dshProviders,
-    jsonBaseUrl,
-    jsonModelEntry,
-    readHeadroomRoute,
-    sameProxyEndpoint,
-    stripJsonComments,
+  describeHeadroomRoute,
+  dshDefaultRoute,
+  dshProfileFiles,
+  dshProviders,
+  jsonBaseUrl,
+  jsonModelEntry,
+  readHeadroomRoute,
+  sameProxyEndpoint,
+  stripJsonComments,
 } from './headroom-routing.ts';
-import {splicePath} from './jsonc-edit.ts';
-import {HOST_CAPS, hostCap} from './host-caps.ts';
-import type {HeadroomRouteRecord} from './state.ts';
-import {patchState, readState} from './state.ts';
-import {homeDir, piAgentDir, pigAgentDir, resolveHeadroomBinary, tersioHome} from './utils.ts';
+import { splicePath } from './jsonc-edit.ts';
+import { HOST_CAPS, hostCap, OMP_HEADROOM_DISABLED } from './host-caps.ts';
+import type { HeadroomRouteRecord } from './state.ts';
+import { patchState, readState } from './state.ts';
+import { homeDir, piAgentDir, pigAgentDir, resolveHeadroomBinary, tersioHome } from './utils.ts';
 
 export type NativeRouteHost = 'pi' | 'pig' | 'dsh' | 'opencode';
 export const NATIVE_ROUTE_HOSTS: ReadonlyArray<NativeRouteHost> = ['pi', 'pig', 'dsh', 'opencode'];
@@ -765,11 +762,7 @@ export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = hea
 export function headroomRoutedHosts(except?: string): string[] {
   const routed = Object.keys(HOST_CAPS).filter((id) => id !== except && readHeadroomRoute(id).routed);
   // Excluding OMP means the active route was removed, not that every other profile is unrouted.
-  try {
-    if (ompRoutedModelsFiles().length > 0 && !routed.includes('omp')) routed.push('omp');
-  } catch {
-    if (!routed.includes('omp')) routed.push('omp');
-  }
+  if (ompRoutedModelsFiles().length > 0 && !routed.includes('omp')) routed.push('omp');
   return routed;
 }
 
@@ -807,31 +800,25 @@ export function headroomRestartConflict(
   return `${host}: the running Headroom forwards ${forwardsOf(live, mismatched)}; repointing it would break ${others.join(', ')}.`;
 }
 
+/** Check a gateway route before starting a shared proxy. */
+export function headroomRoutePreflight(host: string): NativeRouteResult | null {
+  return hostCap(host)?.headroomGateway ? { ok: false, detail: OMP_HEADROOM_DISABLED } : null;
+}
+
 /** Point one agent at the proxy, through whichever writer that agent's config needs. */
 export async function routeHostOn(
   host: string,
   proxyUrl: string = headroomProxyUrl(),
-  live?: HeadroomUpstreams | null,
 ): Promise<NativeRouteResult> {
-  const port = headroomProxyPort(proxyUrl);
   if (host === 'codex') return routeCodexHeadroom(proxyUrl);
   if (host === 'claude') return routeClaudeHeadroom(proxyUrl);
-  if (hostCap(host)?.headroomGateway && (live === null || (live === undefined && !(await headroomRuntimeUp())))) {
-    return { ok: false, detail: `${host}: Headroom is not ready on ${proxyUrl}; no model endpoint was changed` };
-  }
+  const gateway = headroomRoutePreflight(host);
+  if (gateway) return gateway;
   // A provider the host keeps in its own catalog needs a block before the endpoint can move.
-  const ensured = ensureAgentProviderRoute(host, port);
+  const ensured = ensureAgentProviderRoute(host);
   if (!ensured.ok) return { ok: false, detail: ensured.detail };
   if (isNativeRouteHost(host)) return installNativeRoute(host, proxyUrl);
-  routeOmpDefaultModel(port);
-  // omp's provider line may already point at another local gateway, so that line moves too.
-  const gateway = hostCap(host)?.headroomGateway ? readOmpGateway(port) : null;
-  if (gateway && !routeOmpGateway(gateway, port))
-    return { ok: false, detail: `${host}: the gateway line could not be moved` };
-  const route = readHeadroomRoute(host, proxyUrl);
-  return route.routed
-    ? { ok: true, detail: `${host}: ${describeHeadroomRoute(route)}` }
-    : { ok: false, detail: describeHeadroomRoute(route) };
+  return { ok: false, detail: `${host} has no Tersio route to put back` };
 }
 
 /** Put back every endpoint `routeHostOn` replaced, including the gateway line omp needs. */
@@ -856,6 +843,8 @@ export async function repairHeadroomRoute(
   host: string,
   proxyUrl: string = headroomProxyUrl(),
 ): Promise<NativeRouteResult> {
+  const gateway = headroomRoutePreflight(host);
+  if (gateway) return gateway;
   const route = readHeadroomRoute(host, proxyUrl);
   if (!route.measured) return { ok: false, detail: describeHeadroomRoute(route) };
   if (route.routed) return { ok: true, detail: `${host} already reaches Headroom` };
@@ -864,20 +853,6 @@ export async function repairHeadroomRoute(
   if (isNativeRouteHost(host)) {
     if (!routeDrifted(host, route)) return { ok: false, detail: describeHeadroomRoute(route) };
     return installNativeRoute(host, proxyUrl);
-  }
-  // omp: the marker beside the gateway line still holds the endpoint Tersio replaced.
-  if (hostCap(host)?.headroomGateway) {
-    const port = headroomProxyPort(proxyUrl);
-    if (!(await headroomRuntimeUp())) {
-      return { ok: false, detail: `${host}: Headroom is not ready on ${proxyUrl}; no model endpoint was changed` };
-    }
-    const gateway = readOmpGateway(port);
-    if (!gateway) return { ok: false, detail: describeHeadroomRoute(route) };
-    if (!routeOmpGateway(gateway, port)) return { ok: false, detail: `${host}: the gateway line could not be moved` };
-    const repaired = readHeadroomRoute(host, proxyUrl);
-    return repaired.routed
-      ? { ok: true, detail: `${host}: ${describeHeadroomRoute(repaired)}` }
-      : { ok: false, detail: describeHeadroomRoute(repaired) };
   }
   return { ok: false, detail: describeHeadroomRoute(route) };
 }

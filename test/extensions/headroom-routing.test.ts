@@ -1,23 +1,21 @@
-import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {afterEach, describe, expect, test} from 'vitest';
-import {withHome} from '../helpers/env.ts';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { withHome } from '../helpers/env.ts';
 import {
-    codexRouteFrom,
-    defaultOmpModel,
-    describeHeadroomRoute,
-    dshProviderBaseUrls,
-    dshRouteFrom,
-    ompModelRoute,
-    piRouteFrom,
-    readHeadroomRoute,
-    sameProxyEndpoint,
+  codexRouteFrom,
+  defaultOmpModel,
+  describeHeadroomRoute,
+  dshProviderBaseUrls,
+  dshRouteFrom,
+  ompModelRoute,
+  piRouteFrom,
+  readHeadroomRoute,
+  sameProxyEndpoint,
 } from '../../extensions/shared/headroom-routing.ts';
-import {routeOmpDefaultModel, routeOmpModel} from '../../extensions/shared/headroom-proxy.ts';
-import {headroomRouteUpstreams} from '../../extensions/shared/headroom-routes.ts';
-import {ensureAgentProviderRoute} from '../../extensions/shared/headroom-agent.ts';
-import {sqliteAvailable, sqliteExec} from '../../extensions/shared/sqlite.ts';
+import { ensureAgentProviderRoute } from '../../extensions/shared/headroom-agent.ts';
+import { sqliteAvailable, sqliteExec } from '../../extensions/shared/sqlite.ts';
 
 const PROXY = 'http://127.0.0.1:8787/';
 const MODELS = `providers:
@@ -43,12 +41,16 @@ modelRoles:
   task: claude-sonnet-4-5:low
 `;
 
-const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-
-afterEach(() => {
-  if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-  else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+beforeEach(() => {
+  for (const name of [
+    'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT', 'PI_CONFIG_DIR', 'PI_PROFILE', 'OMP_PROFILE',
+    'PIG_HOME', 'PIG_CODING_AGENT_DIR', 'PIG_USE_PI_DIRS', 'DSH_PROFILE', 'CODEX_HOME',
+    'CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+  ]) {
+    vi.stubEnv(name, undefined);
+  }
 });
+afterEach(() => vi.unstubAllEnvs());
 
 function tempAgentDir(models: string, config: string): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-headroom-routing-'));
@@ -307,14 +309,14 @@ describe('pi providers from the agent catalog', () => {
 
   test('writes the provider block from the catalog so the switch can route it', () => {
     const home = tempPiHome({});
-    expect(ensureAgentProviderRoute('pi', 8787)).toEqual({ ok: true, detail: 'pi: opencode written from its catalog' });
+    expect(ensureAgentProviderRoute('pi')).toEqual({ ok: true, detail: 'pi: opencode written from its catalog' });
     const models = JSON.parse(readFileSync(path.join(home, '.pi', 'agent', 'models.json'), 'utf8')) as {
       providers: Record<string, { api: string; baseUrl: string; models: Array<{ id: string }> }>;
     };
     expect(models.providers.opencode?.api).toBe('openai-completions');
     expect(models.providers.opencode?.baseUrl).toBe('https://opencode.ai/inference/v1');
     expect(models.providers.opencode?.models.map((entry) => entry.id)).toEqual(['beam-free']);
-    expect(ensureAgentProviderRoute('pi', 8787)).toEqual({ ok: true, detail: '' });
+    expect(ensureAgentProviderRoute('pi')).toEqual({ ok: true, detail: '' });
   });
 });
 
@@ -339,72 +341,13 @@ insert into model_cache (provider_id, version, updated_at, models) values ('comm
     expect(route.routed).toBe(false);
   });
 
-  test('writes the override block omp needs for a provider it keeps built-in', () => {
-    if (!sqliteAvailable()) return;
-    const dir = tempAgentDir(MODELS, CONFIG);
-    sqliteExec(path.join(dir, 'models.db'), CACHE_SCHEMA);
-    expect(routeOmpDefaultModel(8787)).toBe(true);
-    const written = readFileSync(path.join(dir, 'models.yml'), 'utf8');
-    expect(written).toContain('  commandcode:\n    api: openai-completions\n');
-    expect(written).toContain('# tersio-headroom-upstream: https://api.commandcode.ai/provider/v1');
-    expect(readHeadroomRoute('omp', PROXY).routed).toBe(true);
-  });
-
-  test('does not route a Gemini CLI catalog model without a verified Cloud Code upstream', () => {
-    if (!sqliteAvailable()) return;
-    const model = 'google-antigravity/gemini-demo';
-    const dir = tempAgentDir(MODELS, `modelRoles:\n  default: ${model}\n`);
-    const cache = CACHE_SCHEMA.replaceAll('commandcode', 'google-antigravity')
-      .replace('deepseek/deepseek-v4.1-flash', 'gemini-demo')
-      .replace('openai-completions', 'google-gemini-cli')
-      .replace('https://api.google-antigravity.ai/provider/v1', 'https://daily-cloudcode-pa.googleapis.com');
-    sqliteExec(path.join(dir, 'models.db'), cache);
-
-    expect(routeOmpModel(model, 8787)).toBe(false);
-    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(MODELS);
-  });
-
-  test('preserves an existing Gemini CLI provider without routing it', () => {
-    const models = MODELS.replace(
-      'providers:\n',
-      'providers:\n  google-antigravity:\n    api: google-gemini-cli\n    auth: oauth\n    headers:\n      X-Team: unchanged\n    baseUrl: https://daily-cloudcode-pa.googleapis.com\n',
-    );
+  test.each(['openai-completions', 'google-gemini-cli'])('does not create an OMP route for %s', (api) => {
+    const models = `providers:\n  commandcode:\n    api: ${api}\n    baseUrl: https://provider.example/v1\n`;
     const dir = tempAgentDir(models, CONFIG);
-
-    expect(routeOmpModel('google-antigravity/gemini-demo', 8787)).toBe(false);
+    const result = ensureAgentProviderRoute('omp');
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain('disabled');
     expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(models);
-  });
-
-  test('accepts an Anthropic-compatible catalog provider', () => {
-    if (!sqliteAvailable()) return;
-    const dir = tempAgentDir(MODELS, CONFIG);
-    sqliteExec(path.join(dir, 'models.db'), CACHE_SCHEMA.replace('openai-completions', 'anthropic-messages'));
-    const result = ensureAgentProviderRoute('omp', 8787);
-    expect(result.ok, result.detail).toBe(true);
-    const written = readFileSync(path.join(dir, 'models.yml'), 'utf8');
-    expect(written).toContain('api: anthropic-messages');
-    expect(written).toContain('baseUrl: http://127.0.0.1:8787\n');
-    expect(written).not.toContain('baseUrl: http://127.0.0.1:8787/v1');
-  });
-  test('keeps catalog dialect selection while routing a mixed-dialect provider', () => {
-    if (!sqliteAvailable()) return;
-    const models = `providers:
-  commandcode:
-    baseUrl: https://api.commandcode.ai/provider/v1
-    models:
-    - id: deepseek/deepseek-v4.1-flash
-`;
-    const dir = tempAgentDir(models, CONFIG);
-    const mixedCatalog = CACHE_SCHEMA.replace(
-      '"baseUrl":"https://api.commandcode.ai/provider/v1"}]',
-      '"baseUrl":"https://api.commandcode.ai/provider/v1"},{"id":"claude/claude-sonnet-5","provider":"commandcode","api":"anthropic-messages","baseUrl":"https://api.commandcode.ai/provider"}]',
-    );
-    sqliteExec(path.join(dir, 'models.db'), mixedCatalog);
-    expect(headroomRouteUpstreams('omp')).toEqual({});
-    expect(routeOmpModel('commandcode/deepseek/deepseek-v4.1-flash', 8787)).toBe(true);
-    const written = readFileSync(path.join(dir, 'models.yml'), 'utf8');
-    expect(written).toContain('# tersio-headroom-upstream: https://api.commandcode.ai/provider/v1');
-    expect(written).toContain('baseUrl: http://127.0.0.1:8787/v1');
-    expect(written).not.toContain('api: openai-completions');
+    expect(readFileSync(path.join(dir, 'config.yml'), 'utf8')).toBe(CONFIG);
   });
 });

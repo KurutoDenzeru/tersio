@@ -1,21 +1,22 @@
 // Headroom's runtime, not its configuration. A durable switch points an agent at the local proxy,
 // so the proxy has to answer before the switch is written; otherwise the agent talks to a dead port.
-import {type ChildProcess, execFileSync, spawn} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-    HEADROOM_UPSTREAM_ENV,
-    HEADROOM_UPSTREAM_FLAG,
-    headroomProxyPort,
-    headroomProxyUrl,
-    type HeadroomUpstreams,
-    UPSTREAM_DIALECTS,
-    upstreamEntries,
-    upstreamMismatches,
+  HEADROOM_UPSTREAM_ENV,
+  HEADROOM_UPSTREAM_FLAG,
+  headroomProxyPort,
+  headroomProxyUrl,
+  UPSTREAM_DIALECTS,
+  upstreamEntries,
+  upstreamMismatches,
 } from './headroom-proxy.ts';
-import {cacheGet, cachePut} from './cache-store.ts';
-import {homeDir, tersioHome} from './utils.ts';
+import type { HeadroomUpstreams } from './headroom-proxy.ts';
+import { cacheGet, cachePut } from './cache-store.ts';
+import { homeDir, tersioHome } from './utils.ts';
 
 export { headroomProxyPort, headroomProxyUrl };
 
@@ -58,20 +59,22 @@ function parsePids(text: string): number[] {
   return text
     .split(/\r?\n/)
     .map((line) => Number(line.trim()))
-    .filter((pid) => Number.isInteger(pid) && pid > 0);
+    .filter((pid) => Number.isSafeInteger(pid) && pid > 0);
 }
 
 export function headroomProxyPids(port?: number): number[] {
   const pids = inspectHeadroomProxyPids() ?? [];
   // Port filtering describes a process; it does not establish ownership.
-  return port === undefined ? pids : pids.filter((pid) => proxyPortOf(pid) === port);
+  return port === undefined ? pids : pids.filter((pid) => proxyPortOf(currentProxyArgv(pid)) === port);
 }
 
 /** The value of one flag in an argv, in `--flag value` or `--flag=value` form, or undefined when absent. */
 function flagValue(args: string[], flag: string): string | undefined {
-  const at = args.findIndex((arg) => arg === flag || arg.startsWith(`${flag}=`));
-  if (at < 0) return undefined;
-  return args[at] === flag ? args[at + 1] : args[at]!.slice(flag.length + 1);
+  for (let at = args.length - 1; at >= 0; at -= 1) {
+    if (args[at] === flag) return args[at + 1];
+    if (args[at]!.startsWith(`${flag}=`)) return args[at]!.slice(flag.length + 1);
+  }
+  return undefined;
 }
 
 /**
@@ -80,18 +83,27 @@ function flagValue(args: string[], flag: string): string | undefined {
  * default. Null when no proxy on this port can be read, so nothing about it is proven.
  */
 export function liveHeadroomUpstreams(port: number = headroomProxyPort()): HeadroomUpstreams | null {
-  const pid = headroomProxyPids(port)[0];
-  if (pid === undefined) return null;
-  const argv = proxyArgvOf(pid);
-  if (argv === null) return null;
-  const args = argv.split(/\s+/);
-  const live: HeadroomUpstreams = {};
-  for (const dialect of UPSTREAM_DIALECTS) {
-    const url = flagValue(args, HEADROOM_UPSTREAM_FLAG[dialect]);
-    if (url) live[dialect] = url;
+  const pids = inspectHeadroomProxyPids();
+  if (pids === null) return null;
+  let live: HeadroomUpstreams | null = null;
+  for (const pid of pids) {
+    const args = currentProxyArgv(pid);
+    const processPort = proxyPortOf(args);
+    if (args === null || processPort === null) return null;
+    if (processPort !== port) continue;
+    const current: HeadroomUpstreams = {};
+    for (const dialect of UPSTREAM_DIALECTS) {
+      const url = flagValue(args, HEADROOM_UPSTREAM_FLAG[dialect]);
+      if (url) current[dialect] = url;
+    }
+    if (live && UPSTREAM_DIALECTS.some((dialect) => live![dialect] !== current[dialect])) return null;
+    live = current;
   }
   return live;
 }
+
+const WINDOWS_PROXY_FILTER =
+  "($_.Name -like 'python*' -or $_.Name -ieq 'headroom.exe') -and ($null -eq $_.CommandLine -or ($_.CommandLine -like '*headroom*' -and $_.CommandLine -like '*proxy*'))";
 
 /**
  * Every live `headroom proxy` process, whatever port it serves. `pgrep -f` matches both the
@@ -101,7 +113,7 @@ export function inspectHeadroomProxyPids(): number[] | null {
   try {
     if (process.platform === 'win32') {
       const script =
-        "$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process | Where-Object { ($_.Name -like 'python*' -or $_.Name -ieq 'headroom.exe') -and $_.CommandLine -like '*headroom* proxy*' } | ForEach-Object { $_.ProcessId }";
+        `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter "Name LIKE 'python%' OR Name = 'headroom.exe'" | Where-Object { ${WINDOWS_PROXY_FILTER} } | ForEach-Object { $_.ProcessId }`;
       return parsePids(
         execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
           encoding: 'utf8',
@@ -126,27 +138,92 @@ export function inspectHeadroomProxyPids(): number[] | null {
 }
 
 /** Match the Python launcher in argv: `ps comm` reports `headroom` for console-script processes. */
+function isPythonArgv(argv: string[]): boolean {
+  const command = argv.join(' ');
+  return /(?:^|\/)python(?:\d+(?:\.\d+)*)?(?=\s)/i.test(command) && /headroom(?:\.cli)? proxy/.test(command);
+}
+
 function isPythonProcess(pid: number): boolean | null {
   const argv = proxyArgvOf(pid);
-  return argv === null ? null : /(?:^|\/)python(?:\d+(?:\.\d+)*)?(?=\s)/i.test(argv) && /headroom(?:\.cli)? proxy/.test(argv);
+  return argv === null ? null : isPythonArgv(argv);
+}
+
+/** Split a Windows process command line using the argument quoting rules of the C runtime. */
+function windowsArgv(command: string): string[] | null {
+  const args: string[] = [];
+  let i = 0;
+  while (i < command.length) {
+    while (command[i] === ' ' || command[i] === '\t') i += 1;
+    if (i === command.length) break;
+    let arg = '';
+    let quoted = false;
+    while (i < command.length) {
+      let slashes = 0;
+      while (command[i] === '\\') {
+        slashes += 1;
+        i += 1;
+      }
+      if (command[i] === '"') {
+        arg += '\\'.repeat(Math.floor(slashes / 2));
+        if (slashes % 2) arg += '"';
+        else if (quoted && command[i + 1] === '"') {
+          arg += '"';
+          i += 1;
+        } else quoted = !quoted;
+        i += 1;
+      } else {
+        arg += '\\'.repeat(slashes);
+        if (i === command.length || (!quoted && (command[i] === ' ' || command[i] === '\t'))) break;
+        arg += command[i++];
+      }
+    }
+    if (quoted) return null;
+    args.push(arg);
+  }
+  return args.length > 0 ? args : null;
 }
 
 /** The argv of one proxy process, or null when this platform will not say. */
-function proxyArgvOf(pid: number): string | null {
+function proxyArgvOf(pid: number): string[] | null {
   try {
-    return process.platform === 'linux'
-      ? readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\u0000').join(' ')
-      : execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 3_000 });
+    if (process.platform === 'linux') {
+      const command = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+      if (!command) return null;
+      const args = command.split('\u0000');
+      if (args.at(-1) === '') args.pop();
+      return args;
+    }
+    if (process.platform === 'win32') {
+      const script =
+        `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Where-Object { ${WINDOWS_PROXY_FILTER} } | ForEach-Object { $_.CommandLine }`;
+      const command = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        encoding: 'utf8',
+        timeout: 8_000,
+        windowsHide: true,
+      }).trimEnd();
+      return windowsArgv(command);
+    }
+    const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], {
+      encoding: 'utf8',
+      timeout: 3_000,
+    }).trim();
+    return command ? command.split(/\s+/) : null;
   } catch {
     return null;
   }
 }
 
+/** Recheck identity after discovery in case the PID exited and was reused. */
+function currentProxyArgv(pid: number): string[] | null {
+  const argv = proxyArgvOf(pid);
+  return argv && (process.platform === 'win32' || isPythonArgv(argv)) ? argv : null;
+}
+
 /** The `--port` a proxy process was started with, or null when its argv does not say. */
-function proxyPortOf(pid: number): number | null {
-  const match = proxyArgvOf(pid)?.match(/--port[\s=]+(\d+)/);
-  const port = match ? Number(match[1]) : NaN;
-  return Number.isFinite(port) && port > 0 ? port : null;
+function proxyPortOf(argv: string[] | null): number | null {
+  const value = argv && flagValue(argv, '--port');
+  const port = value && /^\d+$/.test(value) ? Number(value) : NaN;
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
 }
 
 
@@ -417,7 +494,12 @@ async function startRuntime(bin: string, upstreams: HeadroomUpstreams = {}): Pro
       return { ok: true, detail: 'headroom proxy started' };
     }
     if (spawnFailure) return { ok: false, detail: spawnFailure };
-    if ((child.exitCode === null && child.signalCode === null) || headroomProxyPids().length > 0) {
+    if (child.exitCode === null && child.signalCode === null) {
+      return { ok: false, detail: `a headroom proxy on ${headroomProxyUrl()} has not answered and was left running` };
+    }
+    const running = inspectHeadroomProxyPids();
+    if (running === null) return { ok: false, detail: 'cannot inspect running headroom proxies safely' };
+    if (running.length > 0) {
       return { ok: false, detail: `a headroom proxy on ${headroomProxyUrl()} has not answered and was left running` };
     }
   }
@@ -586,7 +668,6 @@ export async function releaseHeadroomLease(sessionId: string): Promise<HeadroomR
   return { ok: true, detail: 'session released; proxy kept for configured model routes' };
 }
 
-let pending: Promise<HeadroomRuntimeResult> | null = null;
 
 function readyRuntime(upstreams: HeadroomUpstreams, detail: string): HeadroomRuntimeResult {
   // The saved deployment says nothing about what the running process forwards, so only its live argv counts.
@@ -602,7 +683,7 @@ function readyRuntime(upstreams: HeadroomUpstreams, detail: string): HeadroomRun
   };
 }
 
-/** Start headroom's runtime once, or report why it could not answer. Concurrent callers share one start. */
+/** Start headroom's runtime once, or report why it could not answer. Concurrent starts use the same lock. */
 export async function ensureHeadroomRuntime(
   bin: string,
   upstreams: HeadroomUpstreams = {},
@@ -631,9 +712,9 @@ export async function ensureHeadroomRuntime(
     if (running === null) return { ok: false, detail: 'cannot inspect running headroom proxies safely' };
     // Only a proxy whose argv names a different port belongs to someone else. One on this port is
     // mid-boot: it takes about nine seconds to bind, and starting a second beside it doubles the memory.
-    // A pid whose port cannot be read is not attributable, so it never blocks a start.
+    // A pid whose port cannot be read is not attributable, so it blocks a start as well.
     const elsewhere = running.filter((pid) => {
-      const own = proxyPortOf(pid);
+      const own = proxyPortOf(currentProxyArgv(pid));
       return own !== null && own !== port;
     });
     if (elsewhere.length > 0) {
@@ -647,10 +728,7 @@ export async function ensureHeadroomRuntime(
         ? readyRuntime(upstreams, 'headroom proxy was already starting on this port')
         : { ok: false, detail: `a headroom proxy on ${headroomProxyUrl()} never answered` };
     }
-    pending = startRuntime(bin, upstreams).finally(() => {
-      pending = null;
-    });
-    const result = await pending;
+    const result = await startRuntime(bin, upstreams);
     return result.ok ? readyRuntime(upstreams, result.detail) : result;
   } finally {
     releaseStartLock(startLockOwner);
