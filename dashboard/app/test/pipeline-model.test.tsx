@@ -1,6 +1,6 @@
-import {describe, expect, test} from "vitest"
-import {agentModeRows, defaultPositions, edgeLit, pipelineGraph, storedPositionsVersion} from "../src/components/agents/pipeline-model"
-import type {ModeState} from "../src/components/agents/shell"
+import { describe, expect, test } from "vitest"
+import { agentModeRows, defaultPositions, edgeLit, pipelineGraph, storedPositionsVersion } from "../src/components/agents/pipeline-model"
+import type { ModeState } from "../src/components/agents/shell"
 
 const modes: ModeState = {
   comboDefault: "off",
@@ -58,6 +58,27 @@ describe("Quick start graph", () => {
     ).toEqual({ prompt: { x: 8, y: 8, w: 224, h: 72 } })
   })
 })
+test("keeps the saved OMP Headroom default distinct from its disabled session mode", () => {
+  const configured: ModeState = { ...modes, headroomDefault: "on" }
+  for (const route of [true, false, undefined]) {
+    const omp = agentModeRows("omp", configured, route).find((row) => row.key === "headroom")
+    expect(omp).toMatchObject({
+      label: "on saved; mode off",
+      on: false,
+      title: expect.stringContaining("Saved default: on. Headroom session mode is disabled for OMP"),
+    })
+    expect(omp?.title).toContain("existing OMP proxy routes may still send traffic")
+  }
+  expect(agentModeRows("pi", configured, true).find((row) => row.key === "headroom")).toMatchObject({
+    label: "on",
+    on: true,
+  })
+  expect(agentModeRows("omp", { ...configured, hosts: { omp: { headroomDefault: "off" } } }).find((row) => row.key === "headroom"))
+    .toMatchObject({ label: "off", on: false, title: expect.stringContaining("Saved default: off") })
+  expect(agentModeRows("omp", { ...modes, hosts: { omp: { headroomDefault: "on" } } }).find((row) => row.key === "headroom"))
+    .toMatchObject({ label: "on saved; mode off", on: false })
+})
+
 
 test("shows CodeGraph as unavailable only for hosts without its extension", () => {
   const modes: ModeState = {
