@@ -1,26 +1,21 @@
-import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import {afterEach, beforeEach, expect, test, vi} from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import {
-    ensureTersioMcp,
-    removeTersioMcp,
-    tersioMcpConfigured,
-    tersioMcpFile
+  ensureTersioMcp,
+  removeTersioMcp,
+  tersioMcpConfigured,
+  tersioMcpFile
 } from '../../extensions/shared/mcp-config.ts';
 import {
-    ensureOmpModelsFile,
-    ompCachedEndpoint,
-    ompModelsDb,
-    readOmpGateway,
-    restoreOmpGateway,
-    routeOmpDefaultModel,
-    routeOmpGateway,
-    routeOmpModel,
+  ompCachedEndpoint,
+  ompModelsDb,
+  restoreOmpGateway,
 } from '../../extensions/shared/headroom-proxy.ts';
-import {readHeadroomRoute} from '../../extensions/shared/headroom-routing.ts';
-import {ompHostProfile, ompMcpProfile, ompPluginsDir, setOmpHostPaths} from '../../extensions/shared/utils.ts';
-import {sqliteAvailable, sqliteExec} from '../../extensions/shared/sqlite.ts';
-import {withHome} from '../helpers/env.ts';
+import { readHeadroomRoute } from '../../extensions/shared/headroom-routing.ts';
+import { ompHostProfile, ompMcpProfile, ompPluginsDir, setOmpHostPaths } from '../../extensions/shared/utils.ts';
+import { sqliteAvailable, sqliteExec } from '../../extensions/shared/sqlite.ts';
+import { withHome } from '../helpers/env.ts';
 
 beforeEach(() => {
   for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_DATA_HOME']) {
@@ -161,7 +156,7 @@ test('OMP does not trim spaces from the default agent directory', () => {
   });
 });
 
-test('Headroom reads, routes and restores only the selected OMP profile', () => {
+test('Headroom reads and restores only the selected OMP profile', () => {
   withHome((home) => {
     process.env.OMP_PROFILE = 'work';
     process.env.PI_CONFIG_DIR = '.custom-omp';
@@ -178,12 +173,15 @@ test('Headroom reads, routes and restores only the selected OMP profile', () => 
       writeFileSync(path.join(dir, 'config.yml'), config, 'utf8');
     }
 
+    const proxied = models.replace(
+      '    baseUrl: https://example.test/v1',
+      '    # tersio-headroom-upstream: https://example.test/v1\n    baseUrl: http://127.0.0.1:8787/v1',
+    );
+    writeFileSync(path.join(profileDir, 'models.yml'), proxied, 'utf8');
     const route = readHeadroomRoute('omp', 'http://127.0.0.1:8787/');
     expect(route.measured).toBe(true);
     expect(route.provider).toBe('example');
-    expect(route.baseUrl).toBe('https://example.test/v1');
-    expect(routeOmpDefaultModel(8787)).toBe(true);
-    expect(readFileSync(path.join(profileDir, 'models.yml'), 'utf8')).toContain('baseUrl: http://127.0.0.1:8787/v1');
+    expect(route.routed).toBe(true);
     expect(readFileSync(path.join(defaultDir, 'models.yml'), 'utf8')).toBe(models);
     expect(readFileSync(path.join(overrideDir, 'models.yml'), 'utf8')).toBe(models);
     expect(restoreOmpGateway(8787)).toBe(true);
@@ -198,20 +196,14 @@ test('Headroom refuses an invalid OMP profile without creating or changing files
     const defaultFile = path.join(defaultDir, 'models.yml');
     mkdirSync(defaultDir, { recursive: true });
     writeFileSync(defaultFile, 'providers:\n', 'utf8');
-    expect(() => ensureOmpModelsFile()).toThrow('Invalid OMP profile');
-    expect(readOmpGateway()).toBeNull();
     expect(readHeadroomRoute('omp').measured).toBe(false);
-    expect(routeOmpDefaultModel()).toBe(false);
-    expect(routeOmpModel('example/demo')).toBe(false);
-    expect(routeOmpGateway({ provider: 'example', baseUrl: 'https://example.test', model: null })).toBe(false);
     expect(restoreOmpGateway()).toBe(false);
     expect(readFileSync(defaultFile, 'utf8')).toBe('providers:\n');
     expect(existsSync(path.join(home, 'escape'))).toBe(false);
   });
 });
 
-test('Headroom reads the OMP model catalog from the active profile data directory', () => {
-  if (!sqliteAvailable()) return;
+test.skipIf(!sqliteAvailable())('Headroom reads the OMP model catalog from the active profile data directory', () => {
   withHome((home) => {
     process.env.OMP_PROFILE = 'work';
     process.env.PI_CONFIG_DIR = '.custom-omp';

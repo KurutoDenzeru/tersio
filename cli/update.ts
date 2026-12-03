@@ -217,8 +217,8 @@ interface UpdatePlan {
   ruleLocal: string | null;
   // The rule bodies at the newest release; the tag names them, the hashes only decide staleness.
   rule: { tag: string; hashes: string } | null;
-  // Bundled with tersio: only the local copy is probed. Missing marks stale; present is never stale on its own.
   ompProfileValid: boolean;
+  // Bundled with tersio: only the local copy is probed. Missing marks stale; present is never stale on its own.
   ponytail: string | null;
 }
 

@@ -1,143 +1,143 @@
 // cli/install.ts — install flow and all setup steps.
-import {existsSync, promises as fs} from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
-import type {InstallOptions, WriteOptions} from './common.ts';
+import type { InstallOptions, WriteOptions } from './common.ts';
 import {
-    applyUpdate,
-    args,
-    assumeYes,
-    BUN_BIN,
-    cavemanDefaultFlag,
-    codegraphDefaultFlag,
-    codegraphSyncFlag,
-    COMBO_PRESET_MODES,
-    comboDefaultFlag,
-    command,
-    currency,
-    dashboardExport,
-    dashboardPort,
-    debug,
-    dryRun,
-    ensurePonytailConfigValue,
-    execP,
-    getOmpAgentDir,
-    getOmpPluginsDir,
-    headroomDefaultFlag,
-    HOME,
-    IS_WINDOWS,
-    NPM_BIN,
-    OMP_BIN,
-    PACKAGE_NAME,
-    PACKAGE_VERSION,
-    parseJsonObject,
-    ponytailDefaultFlag,
-    profileFlagsGiven,
-    pstackDefaultFlag,
-    readPluginsPackage,
-    rtkDefaultFlag,
-    verbose,
-    writeIfChanged,
-    yes,
+  applyUpdate,
+  args,
+  assumeYes,
+  BUN_BIN,
+  cavemanDefaultFlag,
+  codegraphDefaultFlag,
+  codegraphSyncFlag,
+  COMBO_PRESET_MODES,
+  comboDefaultFlag,
+  command,
+  currency,
+  dashboardExport,
+  dashboardPort,
+  debug,
+  dryRun,
+  ensurePonytailConfigValue,
+  execP,
+  getOmpAgentDir,
+  getOmpPluginsDir,
+  headroomDefaultFlag,
+  HOME,
+  IS_WINDOWS,
+  NPM_BIN,
+  OMP_BIN,
+  PACKAGE_NAME,
+  PACKAGE_VERSION,
+  parseJsonObject,
+  ponytailDefaultFlag,
+  profileFlagsGiven,
+  pstackDefaultFlag,
+  readPluginsPackage,
+  rtkDefaultFlag,
+  verbose,
+  writeIfChanged,
+  yes,
 } from './common.ts';
 import {
-    askInteractiveChoice,
-    askInteractiveConfirm,
-    closeRL,
-    execNetwork,
-    sayTagged,
-    tty,
-    withInteractiveSpinner,
+  askInteractiveChoice,
+  askInteractiveConfirm,
+  closeRL,
+  execNetwork,
+  sayTagged,
+  tty,
+  withInteractiveSpinner,
 } from './interactive.ts';
-import {printWelcome} from './banner.ts';
-import {checkForUpdate, newerThan, runLatestUpdate} from './update.ts';
-import {runUninstall} from './uninstall.ts';
-import {claudeLocalMarketplaceRoot, claudeLocalPluginFiles} from '../extensions/shared/claude-plugin.ts';
+import { printWelcome } from './banner.ts';
+import { checkForUpdate, newerThan, runLatestUpdate } from './update.ts';
+import { runUninstall } from './uninstall.ts';
+import { claudeLocalMarketplaceRoot, claudeLocalPluginFiles } from '../extensions/shared/claude-plugin.ts';
 import {
-    CLAUDE_MARKETPLACE_NAME,
-    CLAUDE_PLUGIN_ID,
-    installedClaudePlugin,
-    setClaudeRtkHook,
+  CLAUDE_MARKETPLACE_NAME,
+  CLAUDE_PLUGIN_ID,
+  installedClaudePlugin,
+  setClaudeRtkHook,
 } from '../extensions/shared/claude-state.ts';
-import {runDoctor} from './doctor.ts';
-import {runDashboard} from './dashboard.ts';
-import {wireRtk} from './rtk-wiring.ts';
+import { runDoctor } from './doctor.ts';
+import { runDashboard } from './dashboard.ts';
+import { wireRtk } from './rtk-wiring.ts';
 import {
-    findPackageRoot,
-    homeDir,
-    piAgentDir,
-    pigAgentDir,
-    readTextIfExists,
-    resolveCodexBinary,
-    resolveHeadroomBinary,
-    resolveHostBinary,
-    resolveRtkBinary,
-    RTK_INSTALL_DOCS,
-    shimCommand,
+  findPackageRoot,
+  homeDir,
+  piAgentDir,
+  pigAgentDir,
+  readTextIfExists,
+  resolveCodexBinary,
+  resolveHeadroomBinary,
+  resolveHostBinary,
+  resolveRtkBinary,
+  RTK_INSTALL_DOCS,
+  shimCommand,
 } from '../extensions/shared/utils.ts';
-import {patchState} from '../extensions/shared/state.ts';
-import {CAVEMAN_PIN} from './upstream.ts';
-import {headroomHostSupported, headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
-import {ensureTersioMcp, tersioMcpConfigured, tersioMcpSupported} from '../extensions/shared/mcp-config.ts';
-import {ensureHeadroomRuntime, headroomFitsMachine} from '../extensions/shared/headroom-runtime.ts';
-import {resolveCodeGraphLibrary} from '../extensions/codegraph/shared.ts';
-import {disableCodeGraphTelemetry, installCodeGraphBundle} from '../extensions/codegraph/install.ts';
-import {headroomRouteUpstreams, routeHostOn} from '../extensions/shared/headroom-routes.ts';
-import type {HostDefaultField, Profile} from './profile.ts';
-import {formatCliStatus, saveHostDefaults, storedProfile, storedProfileSync, writePluginSettings} from './profile.ts';
-import type {CodegraphSyncMode} from '../extensions/shared/plugin-settings.ts';
+import { patchState } from '../extensions/shared/state.ts';
+import { CAVEMAN_PIN } from './upstream.ts';
+import { headroomHostSupported, headroomProxyUrl } from '../extensions/shared/headroom-proxy.ts';
+import { ensureTersioMcp, tersioMcpConfigured, tersioMcpSupported } from '../extensions/shared/mcp-config.ts';
+import { ensureHeadroomRuntime, headroomFitsMachine } from '../extensions/shared/headroom-runtime.ts';
+import { resolveCodeGraphLibrary } from '../extensions/codegraph/shared.ts';
+import { disableCodeGraphTelemetry, installCodeGraphBundle } from '../extensions/codegraph/install.ts';
+import { headroomRoutePreflight, headroomRouteUpstreams, routeHostOn } from '../extensions/shared/headroom-routes.ts';
+import type { HostDefaultField, Profile } from './profile.ts';
+import { formatCliStatus, saveHostDefaults, storedProfile, storedProfileSync, writePluginSettings } from './profile.ts';
+import type { CodegraphSyncMode } from '../extensions/shared/plugin-settings.ts';
 import {
-    codegraphReachable,
-    readRtkDefault,
-    supportsCodegraph,
-    tersioSettingsFile
+  codegraphReachable,
+  readRtkDefault,
+  supportsCodegraph,
+  tersioSettingsFile
 } from '../extensions/shared/plugin-settings.ts';
-import {linkCodeGraphCli} from './codegraph-bundle.ts';
+import { linkCodeGraphCli } from './codegraph-bundle.ts';
 import {
-    EXT_DIR,
-    filesUnder,
-    PI_PONYTAIL_FILES,
-    PI_RTK_MANIFEST,
-    PONYTAIL_BUNDLE_FILES,
-    PONYTAIL_DIR,
-    PONYTAIL_PKG,
-    reapObsoleteTreeDirs,
-    rootFiles,
-    sourcePath,
-    syncPluginManifest,
-    syncTreeFiles,
+  EXT_DIR,
+  filesUnder,
+  PI_PONYTAIL_FILES,
+  PI_RTK_MANIFEST,
+  PONYTAIL_BUNDLE_FILES,
+  PONYTAIL_DIR,
+  PONYTAIL_PKG,
+  reapObsoleteTreeDirs,
+  rootFiles,
+  sourcePath,
+  syncPluginManifest,
+  syncTreeFiles,
 } from './manifest.ts';
-import type {HostEntry} from './hosts.ts';
+import type { HostEntry } from './hosts.ts';
 import {
-    detectHosts,
-    dshCliProfiles,
-    dshDesktopProfilePresent,
-    dshHome,
-    dshPresent,
-    dshProfileBundles,
-    dshRunner,
-    hostOptions,
-    parseHostArg,
-    pigTersioSource,
-    piTersioSource,
-    writeDshMcpCommand,
+  detectHosts,
+  dshCliProfiles,
+  dshDesktopProfilePresent,
+  dshHome,
+  dshPresent,
+  dshProfileBundles,
+  dshRunner,
+  hostOptions,
+  parseHostArg,
+  pigTersioSource,
+  piTersioSource,
+  writeDshMcpCommand,
 } from './hosts.ts';
-import type {HostId} from '../extensions/shared/host-caps.ts';
-import {hostCap} from '../extensions/shared/host-caps.ts';
+import type { HostId } from '../extensions/shared/host-caps.ts';
+import { hostCap, opencodeConfigDir } from '../extensions/shared/host-caps.ts';
 import {
-    CODEX_MARKETPLACE_NAME,
-    CODEX_PLUGIN_ID,
-    codexHome,
-    codexHookCommand,
-    codexLocalMarketplaceRoot,
-    codexLocalPluginFiles,
-    codexPluginInstalled,
-    codexPromptFiles,
-    codexPromptsDir,
-    codexUserHooksFile,
-    ensureCodexUserHook,
-    installedCodexPlugin,
+  CODEX_MARKETPLACE_NAME,
+  CODEX_PLUGIN_ID,
+  codexHome,
+  codexHookCommand,
+  codexLocalMarketplaceRoot,
+  codexLocalPluginFiles,
+  codexPluginInstalled,
+  codexPromptFiles,
+  codexPromptsDir,
+  codexUserHooksFile,
+  ensureCodexUserHook,
+  installedCodexPlugin,
 } from '../extensions/shared/codex-plugin.ts';
-import {codexPackagedPluginDir} from '../extensions/shared/codex-state.ts';
+import { codexPackagedPluginDir } from '../extensions/shared/codex-state.ts';
 
 /** The install report's bands, named the way the Quick Start canvas names them. */
 type ReportBand = 'modes' | 'config' | 'optional';
@@ -550,7 +550,8 @@ async function stepPonytailBundle(treeDir: string, options: InstallOptions): Pro
 
 // OpenCode loads imported .ts plugins from the config plugins dir, so a plain tree copy + one config entry is enough.
 async function stepOpencode(options: InstallOptions): Promise<void> {
-  const dir = path.join(HOME, '.config', 'opencode', 'plugins', 'tersio');
+  const configDir = opencodeConfigDir();
+  const dir = path.join(configDir, 'plugins', 'tersio');
   if (!options.quiet) console.log(`  🤖 OpenCode — write the plugin tree${verbose ? ` (${dir})` : ''}`);
   // Retire the `-session`/`-toggle` leftovers first: a rule body found in one still resolves.
   await stepRetireAgentCopies(dir, options);
@@ -567,7 +568,7 @@ async function stepOpencode(options: InstallOptions): Promise<void> {
   await stepPonytailBundle(dir, options);
   await copySources(dir, rootFiles(), 'server.ts', options);
 
-  const configPath = path.join(HOME, '.config', 'opencode', 'opencode.json');
+  const configPath = path.join(configDir, 'opencode.json');
   let config: Record<string, unknown> = {};
   try {
     config = JSON.parse((await readTextIfExists(configPath)) ?? '{}') as Record<string, unknown>;
@@ -576,12 +577,12 @@ async function stepOpencode(options: InstallOptions): Promise<void> {
   }
   const plugins = Array.isArray(config.plugins) ? [...config.plugins] : [];
   // The tree ships the rtk rewrite, so its own plugin entry is redundant.
-  const kept = plugins.filter((p) => typeof p !== 'string' || !p.endsWith('/opencode/plugins/rtk.ts'));
+  const kept = plugins.filter((p) => typeof p !== 'string' || !/[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(p));
   if (!kept.includes(dir)) kept.push(dir);
   config.plugins = kept;
   if (!options.dryRun) {
     await fs.mkdir(path.dirname(configPath), { recursive: true });
-    await fs.rm(path.join(HOME, '.config', 'opencode', 'plugins', 'rtk.ts'), { force: true }).catch(() => { });
+    await fs.rm(path.join(configDir, 'plugins', 'rtk.ts'), { force: true }).catch(() => { });
   }
   // The user's own config, so keep the previous copy beside it.
   await writeIfChanged(configPath, `${JSON.stringify(config, null, 2)}\n`, { ...options, backup: true });
@@ -822,11 +823,14 @@ async function lifecycleHeadroom(host: HostId, enabled: boolean, profile: Profil
   }
   if (dryRun || !headroomHostSupported(host) || (!enabled && profile.headroomDefault !== 'on')) return;
   try {
+    const proxyUrl = headroomProxyUrl();
+    const preflight = headroomRoutePreflight(host);
+    if (preflight && !preflight.ok) throw new Error(preflight.detail);
     // The config points the agent at the proxy, so the runtime starts first, forwarding what the route needs.
     const runtime = await ensureHeadroomRuntime(bin, headroomRouteUpstreams(host));
     if (!runtime.ok) throw new Error(runtime.detail);
     // One writer per agent, all of them Tersio's: the route is written and put back here.
-    const routed = await routeHostOn(host, headroomProxyUrl());
+    const routed = await routeHostOn(host, proxyUrl);
     if (!routed.ok) throw new Error(routed.detail);
     if (!quiet && verbose) sayTagged(`  🍃 Headroom — routed for ${hostEntry(host).label}`);
   } catch (e) {
@@ -863,7 +867,7 @@ async function runCommandMenu(): Promise<void> {
     ? `CLI ${PACKAGE_VERSION} → ${newer}; choose all agents or one`
     : 'choose all agents or one; the CLI refreshes with the update';
   const choice = await askInteractiveChoice(
-    `Tersio — what next?\n${formatCliStatus(storedProfileSync())}`,
+    `Tersio — what next? (shared defaults; OMP Headroom mode disabled; routes may remain)\n${formatCliStatus(storedProfileSync())}`,
     [
       {
         value: 'install',
@@ -1293,10 +1297,6 @@ async function linkCodeGraphCliSummary(quiet: boolean): Promise<void> {
 
 async function runInstall(forcedHost?: HostId): Promise<void> {
   let hostChosen = false;
-  if (command === null && tty() && !yes && !updatePromptDone) {
-    await runCommandMenu();
-    return;
-  }
 
   // Ask the host first: it decides the tree, the cleanup, and the defaults file.
   let pinned: HostId | undefined;
@@ -1306,18 +1306,36 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     console.error(`[fail] ${(e as Error).message}`);
     process.exit(1);
   }
+  const ompHeadroomRequest =
+    (forcedHost ?? pinned) === 'omp' && (headroomDefaultFlag === 'on' || headroomDefaultFlag === 'inherit');
+  if (command === null && tty() && !yes && !updatePromptDone && !ompHeadroomRequest) {
+    await runCommandMenu();
+    return;
+  }
+
   if (forcedHost) targetHost = forcedHost;
   else if (pinned) targetHost = pinned;
   else if (tty() && !yes && !dryRun && !applyUpdate && command !== 'uninstall') {
     targetHost = await chooseHost('Install Tersio into which agent?');
     hostChosen = true;
   }
+  // A default the run actually chose (flag, pinned host, or an interactive pick) belongs to that agent; a bare reinstall keeps the shared store.
+  const hostExplicit = forcedHost !== undefined || pinned !== undefined || hostChosen;
+  const headroomRefusal = headroomRoutePreflight(targetHost);
+  if (
+    headroomRefusal && !headroomRefusal.ok &&
+    (headroomDefaultFlag === 'on' ||
+      (hostExplicit && headroomDefaultFlag === 'inherit' && storedProfileSync().headroomDefault === 'on'))
+  ) {
+    console.error(`[fail] Cannot enable Headroom: ${headroomRefusal.detail}`);
+    process.exitCode = 1;
+    closeRL();
+    return;
+  }
   if (targetHost === 'omp') {
     getOmpAgentDir();
     getOmpPluginsDir();
   }
-  // A default the run actually chose (flag, pinned host, or an interactive pick) belongs to that agent; a bare reinstall keeps the shared store.
-  const hostExplicit = forcedHost !== undefined || pinned !== undefined || hostChosen;
 
   // apply-update stays silent: the parent printed the plan.
   const quiet = applyUpdate;
@@ -1362,7 +1380,10 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     host: hostExplicit ? targetHost : null,
   });
   // The optional Headroom prompt comes right after the combo preset. With a chosen host the enable rides that agent's own section; a bare install has no section to ride, so the shared default carries it.
-  const headroomEnabled = await maybeInstallHeadroom(profile, quiet, targetHost);
+  if (headroomRefusal && !headroomRefusal.ok && tty() && !quiet)
+    sayTagged(`  [note] Headroom — ${headroomRefusal.detail}`);
+  const headroomEnabled =
+    headroomRefusal && !headroomRefusal.ok ? false : await maybeInstallHeadroom(profile, quiet, targetHost);
   if (headroomEnabled) {
     if (hostExplicit && !chosenFields.includes('headroomDefault')) chosenFields.push('headroomDefault');
     if (!hostExplicit) profile.headroomDefault = 'on';

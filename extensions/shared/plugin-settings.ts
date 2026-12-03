@@ -210,10 +210,10 @@ export interface SavedModeState {
 }
 
 /**
- * A session change becomes the next session's default. The host section keeps this agent's choice,
- * and the flat keys move too so the dashboard banner and a host without its own section agree.
+ * A session change becomes the next session's default. OMP's Headroom override changes only
+ * when explicitly requested, without changing the shared default for other hosts.
  */
-export function saveModeState(host: HostScope, state: SavedModeState): boolean {
+export function saveModeState(host: HostScope, state: SavedModeState, writeHeadroom = false): boolean {
   const file = tersioSettingsFile();
   try {
     mkdirSync(path.dirname(file), { recursive: true });
@@ -223,17 +223,18 @@ export function saveModeState(host: HostScope, state: SavedModeState): boolean {
       rtkDefault: state.rtk === 'on',
       ponytailDefault: state.ponytail,
       pstackDefault: state.pstack,
-      headroomDefault: state.headroom,
     };
+    if (host !== 'omp') patch.headroomDefault = state.headroom;
     // `custom` is derived from the three modes; storing it would make the preset reader fall back to off.
     if (state.level !== 'custom') patch.comboDefault = state.level;
+    const hostPatch = host === 'omp' && writeHeadroom ? { ...patch, headroomDefault: state.headroom } : patch;
     const next = {
       ...stored,
       ...patch,
       comboSetupComplete: true,
       hosts: {
         ...(stored.hosts as Record<string, unknown> | undefined),
-        [host]: { ...hostDefaults(host), ...patch },
+        [host]: { ...hostDefaults(host), ...hostPatch },
       },
     };
     writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
@@ -252,12 +253,12 @@ export function saveComboSetup(level: string, host?: HostScope | null): boolean 
   // A host scope writes its own section, so this agent's preset never becomes every agent's.
   const next = host
     ? {
-        ...stored,
-        hosts: {
-          ...(stored.hosts as Record<string, unknown> | undefined),
-          [host]: { ...hostDefaults(host), ...patch },
-        },
-      }
+      ...stored,
+      hosts: {
+        ...(stored.hosts as Record<string, unknown> | undefined),
+        [host]: { ...hostDefaults(host), ...patch },
+      },
+    }
     : { ...stored, ...patch };
   writeFileSync(file, `${JSON.stringify({ ...next, comboSetupComplete: true }, null, 2)}\n`, 'utf8');
   return true;

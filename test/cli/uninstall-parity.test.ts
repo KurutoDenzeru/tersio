@@ -1,22 +1,29 @@
 // An install writes every extension dir the package ships; a removal that misses one leaves that extension importing a shared file the same removal deleted, and the agent refuses to start.
-import {afterEach, beforeEach, expect, test, vi} from 'vitest';
-import {mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync} from 'node:fs';
-import {fileURLToPath} from 'node:url';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-import {PI_TREE_DIRS, runUninstall, SHIPPED_TREE_DIRS} from '../../cli/uninstall.ts';
+import { PI_TREE_DIRS, runUninstall, SHIPPED_TREE_DIRS } from '../../cli/uninstall.ts';
 import type http from 'node:http';
-import {handleVendorRoutes} from '../../cli/dashboard-vendor.ts';
+import { handleVendorRoutes } from '../../cli/dashboard-vendor.ts';
 import type * as CommonModule from '../../cli/common.ts';
 import type * as HostsModule from '../../cli/hosts.ts';
 import type * as InteractiveModule from '../../cli/interactive.ts';
 import type * as RuntimeModule from '../../extensions/shared/headroom-runtime.ts';
-import {withHome} from '../helpers/env.ts';
+import type * as RoutesModule from '../../extensions/shared/headroom-routes.ts';
+import type * as McpModule from '../../extensions/shared/mcp-config.ts';
+import { withHome } from '../helpers/env.ts';
 
 const controls = vi.hoisted(() => ({
   pids: vi.fn<() => number[] | null>(() => []),
   up: vi.fn(async () => false),
   exec: vi.fn(async () => ({ stdout: '', stderr: '' })),
+  hosts: vi.fn<() => HostsModule.HostEntry[]>(() => []),
+  log: vi.fn(),
+  codexRestore: vi.fn(async () => ({ ok: true, detail: 'restored' })),
+  claudeRestore: vi.fn(async () => ({ ok: true, detail: 'restored' })),
+  failMcp: false,
 }));
 
 vi.mock('../../cli/common.ts', async (importOriginal) => ({
@@ -27,14 +34,14 @@ vi.mock('../../cli/common.ts', async (importOriginal) => ({
 }));
 vi.mock('../../cli/hosts.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof HostsModule>()),
-  detectHosts: () => [],
+  detectHosts: controls.hosts,
 }));
 vi.mock('../../cli/interactive.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof InteractiveModule>()),
   tty: () => true,
   askInteractiveChoice: async () => ({ status: 'selected', value: 'headroom' }),
   confirmDestructive: async () => true,
-  sayTagged: () => undefined,
+  sayTagged: controls.log,
   closeRL: () => undefined,
 }));
 vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) => ({
@@ -42,11 +49,25 @@ vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) =>
   inspectHeadroomProxyPids: controls.pids,
   headroomRuntimeUp: controls.up,
 }));
+vi.mock('../../extensions/shared/headroom-routes.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof RoutesModule>()),
+  unwrapCodexHeadroom: controls.codexRestore,
+  unwrapClaudeHeadroom: controls.claudeRestore,
+}));
+vi.mock('../../extensions/shared/mcp-config.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof McpModule>();
+  return {
+    ...actual,
+    removeTersioMcp: (host: string) => controls.failMcp ? false : actual.removeTersioMcp(host),
+  };
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
   controls.pids.mockReturnValue([]);
   controls.up.mockResolvedValue(false);
+  controls.hosts.mockReturnValue([]);
+  controls.failMcp = false;
   for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT',
     'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'PIG_HOME', 'PIG_CODING_AGENT_DIR', 'PIG_USE_PI_DIRS', 'DSH_HOME',
     'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL']) vi.stubEnv(name, undefined);
@@ -185,8 +206,71 @@ test('removing Headroom refuses an OpenCode global route under XDG_CONFIG_HOME',
   });
 });
 
-test('dashboard removal uses the same proxy safety check', async () => {
-  controls.pids.mockReturnValue([12345]);
+test.each(['codex', 'claude'] as const)('Headroom removal reports a thrown %s restore error', async (host) => {
+  await withHome(async (home) => {
+    const dir = path.join(home, host === 'codex' ? '.codex' : '.claude');
+    const file = path.join(dir, host === 'codex' ? 'config.toml' : 'settings.json');
+    const route = host === 'codex'
+      ? 'openai_base_url = "http://127.0.0.1:8787/v1"\n'
+      : JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8787' } });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, route);
+    const restore = host === 'codex' ? controls.codexRestore : controls.claudeRestore;
+    restore.mockRejectedValueOnce(new Error('read-only config'));
+    expect(await runUninstall()).toBe(false);
+    expect(controls.log).toHaveBeenCalledWith(expect.stringContaining(`Headroom ${host} route could not be restored: read-only config`));
+    expect(readFileSync(file, 'utf8')).toBe(route);
+    expect(controls.exec).not.toHaveBeenCalled();
+  });
+});
+
+test('OpenCode uninstall honors XDG and refuses a failed MCP removal without deleting the plugin', async () => {
+  await withHome(async (home) => {
+    const configHome = path.join(home, 'xdg');
+    vi.stubEnv('XDG_CONFIG_HOME', configHome);
+    const dir = path.join(configHome, 'opencode');
+    const plugin = path.join(dir, 'plugins', 'tersio');
+    const file = path.join(dir, 'opencode.json');
+    const other = { type: 'local', command: ['other'] };
+    const config = JSON.stringify({ mcp: { tersio: { type: 'local', command: ['tersio', 'mcp'] }, other } });
+    mkdirSync(plugin, { recursive: true });
+    writeFileSync(file, config);
+    controls.hosts.mockReturnValue([{
+      id: 'opencode', label: 'OpenCode', bin: 'opencode', installCmd: 'install', removeCmd: 'remove',
+      installed: true, declared: null, via: 'tree', version: null, dir: plugin,
+    }]);
+    controls.failMcp = true;
+    expect(await runUninstall({ host: 'opencode', yes: true })).toBe(false);
+    expect(controls.log).toHaveBeenCalledWith(expect.stringContaining('OpenCode MCP entry could not be removed'));
+    expect(existsSync(plugin)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe(config);
+    controls.failMcp = false;
+    expect(await runUninstall({ host: 'opencode', yes: true })).toBe(true);
+    expect(existsSync(plugin)).toBe(false);
+    expect(JSON.parse(readFileSync(file, 'utf8')).mcp).toEqual({ other });
+  });
+});
+
+test('OpenCode uninstall does not report an absent MCP entry as a failure', async () => {
+  await withHome(async (home) => {
+    const configHome = path.join(home, 'xdg');
+    vi.stubEnv('XDG_CONFIG_HOME', configHome);
+    const plugin = path.join(configHome, 'opencode', 'plugins', 'tersio');
+    mkdirSync(plugin, { recursive: true });
+    controls.hosts.mockReturnValue([{
+      id: 'opencode', label: 'OpenCode', bin: 'opencode', installCmd: 'install', removeCmd: 'remove',
+      installed: true, declared: null, via: 'tree', version: null, dir: plugin,
+    }]);
+    controls.failMcp = true;
+    expect(await runUninstall({ host: 'opencode', yes: true })).toBe(true);
+    expect(existsSync(plugin)).toBe(false);
+    expect(controls.log).not.toHaveBeenCalledWith(expect.stringContaining('OpenCode MCP entry could not be removed'));
+  });
+});
+
+test.each(['proxy', 'command'] as const)('dashboard removal reports a generic reason on %s failure', async (failure) => {
+  if (failure === 'proxy') controls.pids.mockReturnValue([12345]);
+  else controls.exec.mockRejectedValueOnce(new Error('uninstall command failed'));
   await withHome(async () => {
     const responses: Array<{ code: number; body: unknown }> = [];
     const handled = await handleVendorRoutes(
@@ -201,7 +285,11 @@ test('dashboard removal uses the same proxy safety check', async () => {
     );
     expect(handled).toBe(true);
     expect(responses.at(-1)?.code).toBe(409);
-    expect(responses.at(-1)?.body).toMatchObject({ ok: false });
-    expect(controls.exec).not.toHaveBeenCalled();
+    expect(responses.at(-1)?.body).toMatchObject({
+      ok: false,
+      error: 'Headroom was not removed; check the server log for the reason',
+    });
+    if (failure === 'proxy') expect(controls.exec).not.toHaveBeenCalled();
+    else expect(controls.exec).toHaveBeenCalledOnce();
   });
 });

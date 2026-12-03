@@ -1,21 +1,21 @@
-import {expect, test} from 'vitest';
-import {spawn, spawnSync, type SpawnSyncReturns} from 'node:child_process';
-import {once} from 'node:events';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import { expect, test } from 'vitest';
+import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {cliEnv, fakeExecutable, fakeRtkBin, isWindows} from '../helpers/env.ts';
-import {registryUrl} from '../helpers/registry.ts';
-import {fileContains, withResolvers} from '../../extensions/shared/utils.ts';
+import { fileURLToPath } from 'node:url';
+import { cliEnv, fakeExecutable, fakeRtkBin, isWindows } from '../helpers/env.ts';
+import { registryUrl } from '../helpers/registry.ts';
+import { fileContains, withResolvers } from '../../extensions/shared/utils.ts';
 import {
-    PI_PONYTAIL_FILES,
-    PONYTAIL_VERSION,
-    sourcePath,
-    TREE_FILES,
-    treeFilesFor,
-    treeFileText,
+  PI_PONYTAIL_FILES,
+  PONYTAIL_VERSION,
+  sourcePath,
+  TREE_FILES,
+  treeFilesFor,
+  treeFileText,
 } from '../../cli/manifest.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -81,6 +81,25 @@ test('doctor reports MISSING components against an empty home', () => {
     }
     expect(result.stdout).not.toMatch(/Tersio CLI/);
     expect(result.stdout).not.toMatch(/available — run tersio update/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('doctor reports an invalid OMP profile without reporting its add-ons', () => {
+  const home = missingHome();
+  try {
+    const result = spawnSync(process.execPath, [installer, 'doctor'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 15000,
+      env: doctorEnv(home, { PATH: path.join(home, 'empty-bin'), OMP_PROFILE: '../invalid' }),
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Oh My Pi profile: warn Invalid OMP profile');
+    expect(result.stdout).toMatch(/Summary: \d+ checks — ✅ \d+ ok, ⚠️ [1-9]\d* warn/);
+    expect(result.stdout).not.toMatch(/(?:Caveman rule|pstack rule|Ponytail): (?:ok|MISSING)/);
+    expect(result.stdout).toMatch(/— {2}Pi\b/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -197,10 +216,9 @@ test('doctor does not diagnose a disabled MCP launcher', () => {
 test('doctor labels OpenCode MCP diagnostics as global configuration', () => {
   const home = missingHome();
   try {
-    mkdirSync(path.join(home, '.config', 'opencode', 'plugins', 'tersio'), { recursive: true });
     const configHome = path.join(home, 'xdg-config');
     const dir = path.join(configHome, 'opencode');
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(path.join(dir, 'plugins', 'tersio'), { recursive: true });
     const run = (): SpawnSyncReturns<string> => spawnSync(process.execPath, [installer, 'doctor'], {
       cwd: root,
       encoding: 'utf8',

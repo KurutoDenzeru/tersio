@@ -1,85 +1,85 @@
 // cli/uninstall.ts — remove managed extensions, plugins, and binaries.
-import {existsSync, promises as fs} from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
-    args,
-    debug,
-    dryRun,
-    execP,
-    getOmpAgentDir,
-    getOmpPluginsDir,
-    HOME,
-    keepPonytail,
-    PACKAGE_NAME,
-    removePonytail,
-    removeRtk,
-    writeConfigLines,
-    yes,
+  args,
+  debug,
+  dryRun,
+  execP,
+  getOmpAgentDir,
+  getOmpPluginsDir,
+  HOME,
+  keepPonytail,
+  PACKAGE_NAME,
+  removePonytail,
+  removeRtk,
+  writeConfigLines,
+  yes,
 } from './common.ts';
-import {PONYTAIL_PKG} from './manifest.ts';
-import {askInteractiveChoice, closeRL, confirmDestructive, sayTagged, tty} from './interactive.ts';
-import type {HostEntry} from './hosts.ts';
+import { PONYTAIL_PKG } from './manifest.ts';
+import { askInteractiveChoice, closeRL, confirmDestructive, sayTagged, tty } from './interactive.ts';
+import type { HostEntry } from './hosts.ts';
 import {
-    detectHosts,
-    dshCliProfiles,
-    dshDesktopProfilePresent,
-    dshPackageDir,
-    dshRunner,
-    parseHostArg,
-    removeDshMcpCommand,
+  detectHosts,
+  dshCliProfiles,
+  dshDesktopProfilePresent,
+  dshPackageDir,
+  dshRunner,
+  parseHostArg,
+  removeDshMcpCommand,
 } from './hosts.ts';
-import type {HostId} from '../extensions/shared/host-caps.ts';
-import {hostCap} from '../extensions/shared/host-caps.ts';
-import {codexConfigFile} from '../extensions/shared/codex-state.ts';
+import type { HostId } from '../extensions/shared/host-caps.ts';
+import { hostCap, opencodeConfigDir } from '../extensions/shared/host-caps.ts';
+import { codexConfigFile } from '../extensions/shared/codex-state.ts';
 import {
-    CODEX_MARKETPLACE_NAME,
-    CODEX_PLUGIN_ID,
-    CODEX_PROMPT_MARKER,
-    CODEX_PROMPT_NAMES,
-    codexLocalMarketplaceRoot,
-    codexPromptsDir,
-    codexUserHooksFile,
-    installedCodexPlugin,
-    removeCodexUserHook,
+  CODEX_MARKETPLACE_NAME,
+  CODEX_PLUGIN_ID,
+  CODEX_PROMPT_MARKER,
+  CODEX_PROMPT_NAMES,
+  codexLocalMarketplaceRoot,
+  codexPromptsDir,
+  codexUserHooksFile,
+  installedCodexPlugin,
+  removeCodexUserHook,
 } from '../extensions/shared/codex-plugin.ts';
 import {
-    CLAUDE_MARKETPLACE_NAME,
-    CLAUDE_PLUGIN_ID,
-    claudeHome,
-    claudeLocalMarketplaceRoot,
-    installedClaudePlugin,
-    setClaudeRtkHook,
+  CLAUDE_MARKETPLACE_NAME,
+  CLAUDE_PLUGIN_ID,
+  claudeHome,
+  claudeLocalMarketplaceRoot,
+  installedClaudePlugin,
+  setClaudeRtkHook,
 } from '../extensions/shared/claude-state.ts';
 import {
-    homeDir,
-    piAgentDir,
-    pigAgentDir,
-    readTextIfExists,
-    resolveCodexBinary,
-    resolveHostBinary,
+  homeDir,
+  piAgentDir,
+  pigAgentDir,
+  readTextIfExists,
+  resolveCodexBinary,
+  resolveHostBinary,
 } from '../extensions/shared/utils.ts';
-import {tersioSettingsFile} from '../extensions/shared/plugin-settings.ts';
-import {removeTersioMcp} from '../extensions/shared/mcp-config.ts';
+import { tersioSettingsFile } from '../extensions/shared/plugin-settings.ts';
+import { removeTersioMcp, tersioMcpConfigured } from '../extensions/shared/mcp-config.ts';
 import {
-    headroomRoutedHosts,
-    isNativeRouteHost,
-    NATIVE_ROUTE_HOSTS,
-    removeNativeRoute,
-    unwrapClaudeHeadroom,
-    unwrapCodexHeadroom,
+  headroomRoutedHosts,
+  isNativeRouteHost,
+  NATIVE_ROUTE_HOSTS,
+  removeNativeRoute,
+  unwrapClaudeHeadroom,
+  unwrapCodexHeadroom,
 } from '../extensions/shared/headroom-routes.ts';
 import {
-    configReferencesHeadroomProxy,
-    headroomProxyPort,
-    ompProfileModelsFiles,
-    opencodeConfigFiles,
-    restoreOmpGateway,
+  configReferencesHeadroomProxy,
+  headroomProxyPort,
+  ompProfileModelsFiles,
+  opencodeConfigFiles,
+  restoreOmpGateway,
 } from '../extensions/shared/headroom-proxy.ts';
-import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
+import { readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
 import {
-    headroomRuntimeUp,
-    inspectHeadroomProxyPids,
-    withHeadroomRuntimeLock
+  headroomRuntimeUp,
+  inspectHeadroomProxyPids,
+  withHeadroomRuntimeLock
 } from '../extensions/shared/headroom-runtime.ts';
 
 interface UninstallOptions {
@@ -305,9 +305,7 @@ async function restoreHeadroomRoute(host: HostId, shouldDryRun: boolean): Promis
 
 /** Uninstall also checks inactive provider entries and every dsh profile. */
 async function referencedHeadroomHosts(): Promise<string[]> {
-  const xdg = process.env.XDG_CONFIG_HOME;
-  const configHome = xdg && path.isAbsolute(xdg) ? xdg : path.join(homeDir(), '.config');
-  const openDirs = new Set([path.join(configHome, 'opencode'), path.join(homeDir(), '.config', 'opencode')]);
+  const openDirs = new Set([opencodeConfigDir(), path.join(homeDir(), '.config', 'opencode')]);
   const openFiles = [...openDirs].flatMap((dir) =>
     ['config.json', 'opencode.json', 'opencode.jsonc'].map((name) => path.join(dir, name)));
   const files: Array<[HostId, string[]]> = [
@@ -376,7 +374,10 @@ export async function removeHeadroomBinary(shouldDryRun: boolean): Promise<boole
       ['claude', unwrapClaudeHeadroom],
     ] as const) {
       if (!readHeadroomRoute(host).routed) continue;
-      const restored = await restore();
+      const restored = await restore().catch((error: unknown) => ({
+        ok: false,
+        detail: error instanceof Error ? error.message : String(error),
+      }));
       if (!restored.ok) {
         sayTagged(`  [warn] Headroom ${host} route could not be restored: ${restored.detail}`);
         return false;
@@ -525,8 +526,9 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
       continue;
     }
     if (host === 'opencode') {
-      const dir = path.join(HOME, '.config', 'opencode', 'plugins', 'tersio');
-      const configPath = path.join(HOME, '.config', 'opencode', 'opencode.json');
+      const configDir = opencodeConfigDir();
+      const dir = path.join(configDir, 'plugins', 'tersio');
+      const configPath = path.join(configDir, 'opencode.json');
       if (!selected.installed && !selected.declared) {
         sayTagged(`  [skip] ${selected.label} — nothing installed (${selected.installCmd})`);
         results.push(false);
@@ -535,15 +537,20 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
       console.log('Will remove:');
       console.log(`  ${dir}`);
       console.log(
-        `  ${path.join(HOME, '.config', 'opencode', 'plugins', 'rtk.ts')} (rtk auto-wrap; reinstall with: rtk init -g --opencode)`,
+        `  ${path.join(configDir, 'plugins', 'rtk.ts')} (rtk auto-wrap; reinstall with: rtk init -g --opencode)`,
       );
       console.log(`  the tersio entry in ${configPath}`);
       if (!confirmed && !(await confirmDestructive('Remove these Tersio files?'))) {
         results.push(false);
         continue;
       }
+      if (!shouldDryRun && tersioMcpConfigured('opencode') && !removeTersioMcp('opencode')) {
+        sayTagged('  [warn] OpenCode MCP entry could not be removed');
+        results.push(false);
+        continue;
+      }
       await removeUninstallTarget(dir, shouldDryRun);
-      await removeUninstallTarget(path.join(HOME, '.config', 'opencode', 'plugins', 'rtk.ts'), shouldDryRun, false);
+      await removeUninstallTarget(path.join(configDir, 'plugins', 'rtk.ts'), shouldDryRun, false);
       if (!shouldDryRun) {
         try {
           const raw = await readTextIfExists(configPath);
@@ -552,7 +559,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
             // The installer writes the directory without a trailing slash, so compare the resolved paths.
             const ours = new Set([
               path.resolve(dir),
-              path.resolve(path.join(HOME, '.config', 'opencode', 'plugins', 'rtk.ts')),
+              path.resolve(path.join(configDir, 'plugins', 'rtk.ts')),
             ]);
             config.plugins = config.plugins.filter((p) => typeof p !== 'string' || !ours.has(path.resolve(p)));
             await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
@@ -560,7 +567,6 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
         } catch {
           /* config missing or not JSON; nothing to scrub */
         }
-        removeTersioMcp('opencode');
       }
       console.log('\nDone. Restart OpenCode to drop the plugin.');
       results.push(true);

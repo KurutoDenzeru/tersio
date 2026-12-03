@@ -1,13 +1,13 @@
-import {type ChildProcess, spawn} from 'node:child_process';
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {expect, test, vi} from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { expect, test, vi } from 'vitest';
 
-import {resolveHostBinary, withResolvers} from '../../extensions/shared/utils.ts';
-import {fakeExecutable} from '../helpers/env.ts';
+import { resolveHostBinary, withResolvers } from '../../extensions/shared/utils.ts';
+import { fakeExecutable } from '../helpers/env.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const installer = path.join(root, 'dist', 'tersio.js');
@@ -158,6 +158,88 @@ function closeBlocker(blocker: http.Server): Promise<void> {
   });
   return promise;
 }
+
+test('dashboard omits unavailable OMP add-ons and reports the active OpenCode config root', async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-invalid-profile-'));
+  const configHome = path.join(home, 'xdg');
+  try {
+    const env = {
+      ...serverEnv(home),
+      OMP_PROFILE: '../invalid',
+      PI_CONFIG_DIR: '.omp',
+      PI_CODING_AGENT: 'true',
+      PI_CODING_AGENT_DIR: path.join(home, '.pi', 'agent'),
+      PIG_HOME: path.join(home, '.pig'),
+      PIG_CODING_AGENT_DIR: path.join(home, '.pig', 'agent'),
+      PIG_USE_PI_DIRS: '0',
+      DSH_HOME: path.join(home, '.dsh'),
+      CODEX_HOME: path.join(home, '.codex'),
+      CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+      XDG_CONFIG_HOME: configHome,
+    };
+    const { child, url } = await startDashboard(home, env);
+    try {
+      const report: { rows: Array<{ label: string; warn?: boolean }> } = await (await fetch(`${url}/doctor`)).json();
+      expect(report.rows).toContainEqual(expect.objectContaining({ label: 'Oh My Pi profile', warn: true }));
+      expect(report.rows.map((row) => row.label)).not.toEqual(expect.arrayContaining([
+        '🪨 Caveman rule', '🥔 pstack', '🧠 Ponytail',
+      ]));
+      expect(report.rows.map((row) => row.label)).toContain('🗜️ RTK binary');
+      const health: { opencodeDir: string } = await (await fetch(`${url}/health`)).json();
+      expect(health.opencodeDir).toBe(path.join(configHome, 'opencode'));
+    } finally {
+      await stopDashboard(child);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 25_000);
+
+test('dashboard rejects OMP Headroom on without changing shared or other host defaults', async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-omp-mode-'));
+  const file = path.join(home, '.tersio', 'settings.json');
+  mkdirSync(path.dirname(file), { recursive: true });
+  const before = JSON.stringify({ headroomDefault: 'off', hosts: { omp: { headroomDefault: 'on' }, pi: { headroomDefault: 'on' } } });
+  writeFileSync(file, before);
+  try {
+    const { child, url } = await startDashboard(home, repairFixture(home).env);
+    try {
+      const save = (body: Record<string, unknown>) => fetch(`${url}/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const refused = await save({ host: 'omp', headroomDefault: 'on', cavemanDefault: 'full' });
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({ ok: false, error: expect.stringContaining('Headroom is disabled for OMP') });
+      expect(readFileSync(file, 'utf8')).toBe(before);
+
+      expect((await save({ host: 'omp', headroomDefault: 'off' })).status).toBe(200);
+      const afterOff = JSON.parse(readFileSync(file, 'utf8'));
+      expect(afterOff.headroomDefault).toBe('off');
+      expect(afterOff.hosts?.pi?.headroomDefault).toBe('on');
+      expect(afterOff.hosts?.omp?.headroomDefault).not.toBe('on');
+      expect((await save({ host: 'omp', headroomDefault: 'inherit' })).status).toBe(200);
+      const shared = await save({ headroomDefault: 'on' });
+      expect(shared.status).toBe(200);
+      expect(await shared.json()).toMatchObject({
+        ok: true, headroomDefault: 'on', warning: expect.stringContaining('Headroom is disabled for OMP'),
+      });
+      expect(JSON.parse(readFileSync(file, 'utf8')).headroomDefault).toBe('on');
+      expect((await save({ host: 'omp', headroomDefault: 'off' })).status).toBe(200);
+      const beforeInherit = readFileSync(file, 'utf8');
+      const inherit = await save({ host: 'omp', headroomDefault: 'inherit' });
+      expect(inherit.status).toBe(400);
+      expect(await inherit.json()).toMatchObject({ ok: false, error: expect.stringContaining('Headroom is disabled for OMP') });
+      expect(readFileSync(file, 'utf8')).toBe(beforeInherit);
+      expect((await save({ host: 'pi', headroomDefault: 'on' })).status).toBe(200);
+    } finally {
+      await stopDashboard(child);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 25_000);
 
 test('dashboard saves CodeGraph defaults only for hosts that load its extension', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-codegraph-hosts-'));

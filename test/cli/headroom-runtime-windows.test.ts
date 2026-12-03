@@ -1,0 +1,157 @@
+import { execFileSync, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import {
+  ensureHeadroomRuntime,
+  headroomProxyPids,
+  inspectHeadroomProxyPids,
+  liveHeadroomUpstreams,
+} from '../../extensions/shared/headroom-runtime.ts';
+import { withHome } from '../helpers/env.ts';
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, execFileSync: vi.fn(), spawn: vi.fn() };
+});
+
+const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+
+beforeEach(() => {
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+});
+
+afterEach(() => {
+  Object.defineProperty(process, 'platform', platform);
+  vi.restoreAllMocks();
+  vi.resetAllMocks();
+  vi.unstubAllEnvs();
+});
+
+function mockProcesses(pids: () => number[], commandLine: (pid: number) => string): void {
+  vi.mocked(execFileSync).mockImplementation(((command: string, args: string[]) => {
+    if (command !== 'powershell') throw new Error(`unexpected command: ${command}`);
+    const script = args[3]!;
+    const match = script.match(/-Filter 'ProcessId = (\d+)'/);
+    return match ? commandLine(Number(match[1])) : pids().join('\r\n');
+  }) as never);
+}
+
+test('Windows inspects PIDs, quoted argv and the effective port without ps', () => {
+  const commands: Record<number, string> = {
+    31: '"C:\\Program Files\\Headroom\\headroom.exe" "proxy" --port=9900 --port "9911" --openai-api-url "https://old.example/v1" --openai-api-url="https://actual.example/v1" --anthropic-api-url "https://anthropic.example/" --label "not \\"--port=1\\""',
+    32: '"C:\\Python\\python.exe" -m headroom.cli proxy --port=9912',
+  };
+  mockProcesses(() => [31, 32], (pid) => commands[pid] ?? '');
+
+  expect(inspectHeadroomProxyPids()).toEqual([31, 32]);
+  expect(headroomProxyPids(9911)).toEqual([31]);
+  expect(headroomProxyPids(9900)).toEqual([]);
+  expect(headroomProxyPids(9912)).toEqual([32]);
+  expect(liveHeadroomUpstreams(9911)).toEqual({
+    openai: 'https://actual.example/v1',
+    anthropic: 'https://anthropic.example/',
+  });
+  expect(vi.mocked(execFileSync).mock.calls.every(([command]) => command === 'powershell')).toBe(true);
+});
+
+test('unreadable, malformed or conflicting Windows process information fails closed', () => {
+  let second = '';
+  mockProcesses(() => [31, 32], (pid) => pid === 31
+    ? '"C:\\Headroom\\headroom.exe" proxy --port=9911 --openai-api-url=https://actual.example/v1'
+    : second);
+  expect(liveHeadroomUpstreams(9911)).toBeNull();
+  second = '"C:\\Headroom\\headroom.exe" proxy --port=9911 --openai-api-url="unterminated';
+  expect(liveHeadroomUpstreams(9911)).toBeNull();
+  second = '"C:\\Headroom\\headroom.exe" proxy --port=9911 --openai-api-url=https://other.example/v1';
+  expect(liveHeadroomUpstreams(9911)).toBeNull();
+});
+
+test('a PID changing between port and upstream checks cannot validate another process', async () => {
+  vi.stubEnv('TERSIO_HEADROOM_PROXY_URL', 'http://127.0.0.1:9911/');
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true } as Response);
+  let reads = 0;
+  mockProcesses(() => [31], () => {
+    reads += 1;
+    return reads === 1
+      ? '"C:\\Headroom\\headroom.exe" proxy --port=9911 --openai-api-url=https://actual.example/v1'
+      : '"C:\\Headroom\\headroom.exe" proxy --port=9912 --openai-api-url=https://wanted.example/v1';
+  });
+
+  const result = await ensureHeadroomRuntime('unused', { openai: 'https://wanted.example/v1' });
+  expect(result.ok).toBe(false);
+  expect(result.detail).toContain('forwards other upstreams');
+  expect(reads).toBe(1);
+});
+
+test('a fresh Windows start accepts its inspected requested upstream', async () => {
+  await withHome(async (home) => {
+    const previousEnv = process.env;
+    process.env = {
+      HOME: home,
+      USERPROFILE: home,
+      TERSIO_HOME: path.join(home, '.tersio'),
+      TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:9911/',
+      TERSIO_HEADROOM_WAIT_MS: '1000',
+    };
+    try {
+      let checks = 0;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({ ok: ++checks >= 5 }) as Response);
+      let scans = 0;
+      mockProcesses(() => ++scans === 1 ? [] : [31], () =>
+        '"C:\\Headroom\\headroom.exe" proxy --port=9911 --openai-api-url="https://actual.example/v1"');
+      vi.mocked(spawn).mockReturnValue({
+        on: vi.fn(),
+        unref: vi.fn(),
+        exitCode: null,
+        signalCode: null,
+      } as unknown as ChildProcess);
+
+      const result = await ensureHeadroomRuntime('fixture-headroom.exe', { openai: 'https://actual.example/v1' });
+      expect(result.ok, result.detail).toBe(true);
+      expect(spawn).toHaveBeenCalledOnce();
+    } finally {
+      process.env = previousEnv;
+    }
+  });
+}, 10_000);
+
+test('a failed post-exit scan cannot start the next deployment', async () => {
+  await withHome(async (home) => {
+    const previousEnv = process.env;
+    process.env = {
+      HOME: home,
+      USERPROFILE: home,
+      TERSIO_HOME: path.join(home, '.tersio'),
+      TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:9911/',
+      TERSIO_HEADROOM_WAIT_MS: '1',
+    };
+    try {
+      for (const profile of ['first', 'second']) {
+        const dir = path.join(home, '.headroom', 'deploy', profile);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ profile, port: 9911 }));
+      }
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+      let scans = 0;
+      mockProcesses(() => {
+        if (++scans === 1) return [];
+        throw new Error('process scan unavailable');
+      }, () => '');
+      vi.mocked(spawn).mockReturnValue({
+        on: vi.fn(),
+        unref: vi.fn(),
+        exitCode: 1,
+        signalCode: null,
+      } as unknown as ChildProcess);
+
+      const result = await ensureHeadroomRuntime('fixture-headroom.exe');
+      expect(result.ok).toBe(false);
+      expect(result.detail).toContain('cannot inspect running headroom proxies safely');
+      expect(spawn).toHaveBeenCalledOnce();
+    } finally {
+      process.env = previousEnv;
+    }
+  });
+}, 10_000);

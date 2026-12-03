@@ -1,43 +1,44 @@
-import {existsSync, promises as fs} from 'node:fs';
-import {spawnSync} from 'node:child_process';
+import { existsSync, promises as fs } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import {
-    dryRun,
-    getOmpAgentDir,
-    getOmpPluginsDir,
-    HOME,
-    NPM_BIN,
-    PACKAGE_NAME,
-    PACKAGE_VERSION,
-    readPluginsPackage,
-    removeExtensionFromConfig,
-    shimCommand,
-    verbose,
+  dryRun,
+  getOmpAgentDir,
+  getOmpPluginsDir,
+  HOME,
+  NPM_BIN,
+  PACKAGE_NAME,
+  PACKAGE_VERSION,
+  readPluginsPackage,
+  removeExtensionFromConfig,
+  shimCommand,
+  verbose,
 } from './common.ts';
-import {execNetwork, sayTagged} from './interactive.ts';
-import {wireRtk} from './rtk-wiring.ts';
-import {ensureHeadroomRuntime} from '../extensions/shared/headroom-runtime.ts';
-import {HEADROOM_INSTALL_HINT} from '../extensions/headroom/index.ts';
+import { execNetwork, sayTagged } from './interactive.ts';
+import { wireRtk } from './rtk-wiring.ts';
+import { ensureHeadroomRuntime } from '../extensions/shared/headroom-runtime.ts';
+import { HEADROOM_INSTALL_HINT } from '../extensions/headroom/index.ts';
 import {
-    readTextIfExists,
-    resolveHeadroomBinary,
-    resolveHostBinary,
-    resolveRtkBinary,
-    RTK_INSTALL_DOCS,
+  readTextIfExists,
+  resolveHeadroomBinary,
+  resolveHostBinary,
+  resolveRtkBinary,
+  RTK_INSTALL_DOCS,
 } from '../extensions/shared/utils.ts';
-import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
-import {runLatestUpdate} from './update.ts';
+import { headroomProxyUrl } from '../extensions/shared/headroom-proxy.ts';
+import { runLatestUpdate } from './update.ts';
 import {
-    isObsoleteTreeFile,
-    OPENCODE_ENTRY,
-    PONYTAIL_PKG,
-    syncPluginManifest,
-    syncTreeFiles,
-    TREE_FILES,
-    treeFilesFor,
+  isObsoleteTreeFile,
+  OPENCODE_ENTRY,
+  PONYTAIL_PKG,
+  syncPluginManifest,
+  syncTreeFiles,
+  TREE_FILES,
+  treeFilesFor,
 } from './manifest.ts';
-import {detectHosts, hostExtensionsDir} from './hosts.ts';
+import { detectHosts, hostExtensionsDir } from './hosts.ts';
+import { opencodeConfigDir } from '../extensions/shared/host-caps.ts';
 
 type FixTarget = 'extensions' | 'registrations' | 'rtk' | 'ponytail' | 'cli' | 'service' | 'headroom';
 type FixRequest = FixTarget | 'all';
@@ -197,8 +198,9 @@ async function fixExtensionTrees(): Promise<void> {
 
 // On OpenCode the tree is inert without its entry in opencode.json, and the rtk plugin entry is redundant beside it.
 async function fixOpencodeEntry(): Promise<void> {
-  const dir = path.join(HOME, '.config', 'opencode', 'plugins', 'tersio');
-  const configPath = path.join(HOME, '.config', 'opencode', 'opencode.json');
+  const configDir = opencodeConfigDir();
+  const dir = path.join(configDir, 'plugins', 'tersio');
+  const configPath = path.join(configDir, 'opencode.json');
   // The loader resolves <pluginDir>/server.ts: an entry at the extensions root leaves a shim to a nested copy.
   const nested = path.join(dir, 'opencode');
   const staleNested = (await readTextIfExists(path.join(nested, 'server.ts'))) !== null;
@@ -209,7 +211,7 @@ async function fixOpencodeEntry(): Promise<void> {
   );
   if (staleNested && !dryRun) await fs.rm(nested, { recursive: true, force: true }).catch(() => { });
   if (dryRun) sayTagged(`  [dry-run] would remove the redundant rtk plugin entry`);
-  else await fs.rm(path.join(HOME, '.config', 'opencode', 'plugins', 'rtk.ts'), { force: true }).catch(() => { });
+  else await fs.rm(path.join(configDir, 'plugins', 'rtk.ts'), { force: true }).catch(() => { });
   const raw = await readTextIfExists(configPath);
   let config: Record<string, unknown> = {};
   try {
@@ -218,9 +220,9 @@ async function fixOpencodeEntry(): Promise<void> {
     return;
   }
   const plugins = Array.isArray(config.plugins) ? ([...config.plugins] as unknown[]) : [];
-  const kept = plugins.filter((p) => typeof p !== 'string' || !p.endsWith('/opencode/plugins/rtk.ts'));
+  const kept = plugins.filter((p) => typeof p !== 'string' || !/[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(p));
   if (kept.length === plugins.length && kept.includes(dir)) return;
-  kept.push(dir);
+  if (!kept.includes(dir)) kept.push(dir);
   config.plugins = kept;
   if (dryRun) {
     sayTagged(`  [dry-run] would register tersio in ${configPath}`);

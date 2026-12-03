@@ -12,7 +12,7 @@ import { parseHostArg } from './hosts.ts';
 import type { HostDefaultField, Profile } from './profile.ts';
 import { applyComboPreset, formatProfile, saveHostDefaults, storedProfile, writePluginSettings } from './profile.ts';
 import { normalizeMode } from '../extensions/shared/session-state.ts';
-import type { HostId } from '../extensions/shared/host-caps.ts';
+import { OMP_HEADROOM_DISABLED, type HostId } from '../extensions/shared/host-caps.ts';
 import {
   CODEGRAPH_SYNC_MODES,
   type CodegraphSyncMode,
@@ -51,6 +51,14 @@ function booleanMode(value: string): 'on' | 'off' | null {
     return 'off';
   return null;
 }
+/** Configured defaults are not evidence that an OMP session enabled Headroom. */
+export function formatModesProfile(profile: Profile, host: HostId | null | undefined): string {
+  const formatted = formatProfile(profile);
+  return profile.headroomDefault === 'on' && (!host || host === 'omp')
+    ? `${formatted}; configured default only, not current session state; ${OMP_HEADROOM_DISABLED}. Existing OMP proxy routes may still send traffic`
+    : formatted;
+}
+
 
 export async function runModes(argv: string[]): Promise<void> {
   let host: HostId | undefined;
@@ -77,7 +85,7 @@ export async function runModes(argv: string[]): Promise<void> {
   }
   // A bare mode word, an absent one, and `status` all read the same line and write nothing.
   if (!mode || !value || value === 'status') {
-    console.log(`Current session defaults${host ? ` for ${host}` : ''}: ${formatProfile(current)}`);
+    console.log(`Current session defaults${host ? ` for ${host}` : ''}: ${formatModesProfile(current, host)}`);
     return;
   }
   if (mode === 'combo' && (value === 'help' || value === '?')) {
@@ -142,6 +150,11 @@ export async function runModes(argv: string[]): Promise<void> {
       process.exitCode = 1;
       return;
     }
+    if (mode === 'headroom' && host === 'omp' && toggled === 'on') {
+      console.error(`[fail] ${OMP_HEADROOM_DISABLED}; no settings changed`);
+      process.exitCode = 1;
+      return;
+    }
     if (mode === 'rtk') next = { ...current, rtkDefault: toggled === 'on' };
     else if (mode === 'pstack') next = { ...current, pstackDefault: toggled };
     else if (mode === 'codegraph') next = { ...current, codegraphDefault: toggled };
@@ -159,5 +172,5 @@ export async function runModes(argv: string[]): Promise<void> {
 
   if (host) await saveHostDefaults(host, fields, next, { quiet: true });
   else await writePluginSettings(next, { quiet: true });
-  console.log(`Session defaults${host ? ` for ${host}` : ''} saved: ${formatProfile(next)}`);
+  console.log(`Session defaults${host ? ` for ${host}` : ''} saved: ${formatModesProfile(next, host)}`);
 }

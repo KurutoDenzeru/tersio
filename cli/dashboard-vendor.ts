@@ -1,11 +1,11 @@
 // Vendor routes: update or remove the one third-party binary Tersio ships for — Headroom. rtk's
 // binary is its own install; Tersio only binds it into an agent.
 
-import {spawn} from 'node:child_process';
+import { spawn } from 'node:child_process';
 import type http from 'node:http';
-import {recordActivity} from './activity.ts';
-import {removeHeadroomBinary} from './uninstall.ts';
-import {homeDir, resolveHeadroomBinary} from '../extensions/shared/utils.ts';
+import { recordActivity } from './activity.ts';
+import { removeHeadroomBinary } from './uninstall.ts';
+import { homeDir, resolveHeadroomBinary } from '../extensions/shared/utils.ts';
 
 export interface VendorRouteCtx {
   json: (res: Pick<http.ServerResponse, 'writeHead' | 'end'>, code: number, body: unknown) => void;
@@ -59,7 +59,7 @@ export async function handleVendorRoutes(
     if (removed) recordActivity('agent', 'Headroom uninstalled');
     ctx.json(res, removed ? 200 : 409, removed
       ? { ok: true, detail: 'headroom-ai uninstalled' }
-      : { ok: false, error: 'Headroom was kept because a proxy or route is still in use or could not be inspected' });
+      : { ok: false, error: 'Headroom was not removed; check the server log for the reason' });
     return true;
   }
   return false;

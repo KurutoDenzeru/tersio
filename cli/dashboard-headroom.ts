@@ -2,19 +2,20 @@
 // action per agent — no per-session wrap, no ledger of which tool was wrapped when.
 
 import type http from 'node:http';
-import {hostCap} from '../extensions/shared/host-caps.ts';
-import {headroomHostDurable, headroomProxyUrl, type HeadroomUpstreams} from '../extensions/shared/headroom-proxy.ts';
-import {describeHeadroomRoute, readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
+import { hostCap } from '../extensions/shared/host-caps.ts';
+import { headroomHostDurable, headroomProxyUrl, type HeadroomUpstreams } from '../extensions/shared/headroom-proxy.ts';
+import { describeHeadroomRoute, readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
 import {
-    headroomRestartConflict,
-    headroomRouteUpstreams,
-    routeHostOff,
-    routeHostOn,
+  headroomRestartConflict,
+  headroomRoutePreflight,
+  headroomRouteUpstreams,
+  routeHostOff,
+  routeHostOn,
 } from '../extensions/shared/headroom-routes.ts';
-import {liveHeadroomUpstreams} from '../extensions/shared/headroom-runtime.ts';
-import {readHeadroomReport} from '../extensions/shared/agent-stats.ts';
-import {detectHosts} from './hosts.ts';
-import {codexPresent, resolveHeadroomBinary, resolveHostBinary} from '../extensions/shared/utils.ts';
+import { liveHeadroomUpstreams } from '../extensions/shared/headroom-runtime.ts';
+import { readHeadroomReport } from '../extensions/shared/agent-stats.ts';
+import { detectHosts } from './hosts.ts';
+import { codexPresent, resolveHeadroomBinary, resolveHostBinary } from '../extensions/shared/utils.ts';
 
 export interface HeadroomRouteCtx {
   json: (res: Pick<http.ServerResponse, 'writeHead' | 'end'>, code: number, body: unknown) => void;
@@ -96,9 +97,21 @@ export async function handleHeadroomRoutes(
     }
     // A route points the agent at the proxy, so the proxy answers before the config is written.
     if (body.on !== false) {
+      const preflight = headroomRoutePreflight(name);
+      if (preflight && !preflight.ok) {
+        ctx.json(res, 200, { ok: false, error: preflight.detail });
+        return true;
+      }
       // Headroom forwards each dialect to one upstream; a restart that would strand another routed agent is refused first.
       const wanted = headroomRouteUpstreams(name);
-      const conflict = headroomRestartConflict(name, wanted, liveHeadroomUpstreams());
+      let conflict: string | null;
+      try {
+        conflict = headroomRestartConflict(name, wanted, liveHeadroomUpstreams());
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        ctx.json(res, 409, { ok: false, error: `Headroom routes could not be inspected: ${detail}` });
+        return true;
+      }
       if (conflict) {
         ctx.json(res, 200, { ok: false, error: conflict });
         return true;
@@ -110,7 +123,10 @@ export async function handleHeadroomRoutes(
       }
     }
     if (body.on === false) {
-      const removed = await routeHostOff(name);
+      const removed = await routeHostOff(name).catch((error: unknown) => ({
+        ok: false,
+        detail: `${name}: Headroom route could not be restored: ${error instanceof Error ? error.message : String(error)}`,
+      }));
       // Other OMP profiles share this proxy even when the current profile was just restored.
       ctx.json(res, 200, removed.ok
         ? { ok: true, detail: `${removed.detail}; the shared proxy was not stopped` }

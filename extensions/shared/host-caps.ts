@@ -1,13 +1,15 @@
 // One table of what each agent host supports. Install, MCP, RTK, and Headroom read this
 // instead of repeating the same host conditionals.
 
-import {existsSync, readdirSync, readFileSync} from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import {homeDir, ompAgentDir, piAgentDir, pigAgentDir} from './utils.ts';
-import {codexPluginInstalled} from './codex-state.ts';
-import {claudeMcpConfigured} from './claude-state.ts';
+import { homeDir, ompAgentDir, piAgentDir, pigAgentDir } from './utils.ts';
+import { codexPluginInstalled } from './codex-state.ts';
+import { claudeMcpConfigured } from './claude-state.ts';
 
 export type HostId = 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh' | 'codex' | 'claude';
+
+export const OMP_HEADROOM_DISABLED = 'Headroom is disabled for OMP in this version because its upstream cannot be verified before sending';
 
 type McpShape = 'mcpServers' | 'mcp' | 'plugin';
 
@@ -37,8 +39,14 @@ export interface HostCap {
   headroomGateway?: boolean;
 }
 
+/** OpenCode's global config and plugin root. Relative XDG paths are invalid. */
+export function opencodeConfigDir(): string {
+  const xdg = process.env.XDG_CONFIG_HOME;
+  return path.join(xdg && path.isAbsolute(xdg) ? xdg : path.join(homeDir(), '.config'), 'opencode');
+}
+
 function opencodeConfig(): string {
-  const dir = path.join(process.env.XDG_CONFIG_HOME || path.join(homeDir(), '.config'), 'opencode');
+  const dir = opencodeConfigDir();
   const candidates = [
     path.join(dir, 'opencode.json'),
     path.join(dir, 'opencode.jsonc'),

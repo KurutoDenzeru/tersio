@@ -241,24 +241,63 @@ export function spliceNestedKey(text: string, outer: string, inner: string, valu
   return `${text.slice(0, container.valueStart + 1)}\n${pad}${block}${empty ? '' : ','}${text.slice(container.valueStart + 1)}`;
 }
 
+function findPath(text: string, keys: string[]): { keyStart: number; valueStart: number } | null {
+  if (keys.length === 0) return null;
+  let target = findTopLevelKey(text, keys[0]!);
+  if (!target) return null;
+  for (const key of keys.slice(1)) {
+    if (text[target.valueStart] !== '{') return null;
+    const containerEnd = valueEnd(text, target.valueStart);
+    if (containerEnd < 0) return null;
+    target = findKeyWithin(text, target.valueStart + 1, containerEnd, key, 2);
+    if (!target) return null;
+  }
+  return target;
+}
+
 /**
  * Replace the value at a dotted path that already exists, leaving everything else in the file alone.
  * Null means a level was missing or the shape could not be followed, so nothing is written.
  */
 export function splicePath(text: string, keys: string[], value: unknown): string | null {
-  if (keys.length === 0) return null;
-  const top = findTopLevelKey(text, keys[0]!);
-  if (!top) return null;
-  let target = top;
-  for (const key of keys.slice(1)) {
-    if (text[target.valueStart] !== '{') return null;
-    const containerEnd = valueEnd(text, target.valueStart);
-    if (containerEnd < 0) return null;
-    const next = findKeyWithin(text, target.valueStart + 1, containerEnd, key, 2);
-    if (!next) return null;
-    target = next;
-  }
+  const target = findPath(text, keys);
+  if (!target) return null;
   const end = valueEnd(text, target.valueStart);
   if (end < 0) return null;
   return `${text.slice(0, target.valueStart)}${indentBody(text, target.keyStart, JSON.stringify(value, null, 2))}${keepComment(text, target.valueStart, end)}`;
+}
+
+/** Edit the last string of an existing array without removing its comments. */
+export function spliceStringArrayTail(
+  text: string,
+  keys: string[],
+  previous: string | null,
+  next: string,
+): string | null {
+  const target = findPath(text, keys);
+  if (!target || text[target.valueStart] !== '[') return null;
+  let at = target.valueStart + 1;
+  let lastStart = -1;
+  let lastEnd = -1;
+  while (at < text.length && text[at] !== ']') {
+    if (/\s/.test(text[at]!)) at++;
+    else if (text[at] === '/' && (text[at + 1] === '/' || text[at + 1] === '*')) {
+      at = skipComment(text, at);
+      if (at < 0) return null;
+    } else if (text[at] === ',') at++;
+    else if (text[at] === '"') {
+      lastStart = at;
+      lastEnd = skipString(text, at);
+      if (lastEnd < 0) return null;
+      at = lastEnd;
+    } else return null;
+  }
+  if (text[at] !== ']' || lastStart < 0) return null;
+  if (previous === null) return `${text.slice(0, lastEnd)}, ${JSON.stringify(next)}${text.slice(lastEnd)}`;
+  try {
+    if (JSON.parse(text.slice(lastStart, lastEnd)) !== previous) return null;
+  } catch {
+    return null;
+  }
+  return `${text.slice(0, lastStart)}${JSON.stringify(next)}${text.slice(lastEnd)}`;
 }

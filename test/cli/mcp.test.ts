@@ -1,15 +1,15 @@
-import {describe, expect, test, vi} from 'vitest';
-import {spawnSync} from 'node:child_process';
-import {readFileSync} from 'node:fs';
+import { describe, expect, test, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import {mkdtemp, readFile} from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
 
-import {tmpdir} from 'node:os';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {handleMessage} from '../../cli/mcp.ts';
-import {ensureTersioMcp} from '../../extensions/shared/mcp-config.ts';
-import {cliEnv, withHome} from '../helpers/env.ts';
+import { fileURLToPath } from 'node:url';
+import { handleMessage } from '../../cli/mcp.ts';
+import { ensureTersioMcp } from '../../extensions/shared/mcp-config.ts';
+import { cliEnv, withHome } from '../helpers/env.ts';
 
 // One collector stands in for the wire, so the tests assert what a client receives.
 function collector(): { sent: unknown[]; send: (msg: unknown) => void } {
@@ -62,7 +62,7 @@ describe('the MCP server protocol', () => {
   test('tools/list names every tool a client can call', async () => {
     const { sent, send } = collector();
     await handleMessage(call(2, 'tools/list'), send);
-    const answer = sent[0] as { result: { tools: Array<{ name: string }> } };
+    const answer = sent[0] as { result: { tools: Array<{ name: string; description: string }> } };
     expect(answer.result.tools.map((t) => t.name)).toEqual([
       'tersio_stats',
       'tersio_activity',
@@ -72,13 +72,20 @@ describe('the MCP server protocol', () => {
       'tersio_headroom',
       'tersio_codegraph',
     ]);
+    const modesDescription = answer.result.tools.find((tool) => tool.name === 'tersio_modes')?.description;
+    expect(modesDescription).toContain('OMP Headroom session mode is disabled');
+    expect(modesDescription).toContain('Existing OMP proxy routes may still send traffic');
   });
 
   test('resources list what a client can read without a tool call', async () => {
     const { sent, send } = collector();
     await handleMessage(call(20, 'resources/list'), send);
-    const list = sent[0] as { result: { resources: Array<{ uri: string }> } };
+    const list = sent[0] as { result: { resources: Array<{ uri: string; description: string }> } };
     expect(list.result.resources.map((r) => r.uri)).toEqual(['tersio://settings', 'tersio://hosts']);
+    const settingsDescription = list.result.resources.find((resource) => resource.uri === 'tersio://settings')?.description;
+    expect(settingsDescription).toContain('not current session state');
+    expect(settingsDescription).toContain('OMP Headroom session mode is disabled');
+    expect(settingsDescription).toContain('existing OMP proxy routes may still send traffic');
     await handleMessage(call(21, 'resources/read', { uri: 'tersio://hosts' }), send);
     const read = sent[1] as { result: { contents: Array<{ mimeType: string; text: string }> } };
     expect(read.result.contents[0]?.mimeType).toBe('application/json');
@@ -237,6 +244,52 @@ describe('the MCP modes tool', () => {
   test('an unknown level answers with invalid-params naming the mode', async () => {
     const { error } = await modes({ caveman: 'bogus' });
     expect(error?.message).toContain('caveman must be one of');
+  });
+
+  test('refuses OMP Headroom activation atomically but preserves shared defaults', async () => {
+    await withHome(async (home) => {
+      const dir = path.join(home, '.tersio');
+      const file = path.join(dir, 'settings.json');
+      mkdirSync(dir, { recursive: true });
+      const before = JSON.stringify({ headroomDefault: 'off', hosts: { omp: { headroomDefault: 'on' }, pi: { headroomDefault: 'on' } } });
+      writeFileSync(file, before);
+      const oldXdg = process.env.XDG_CONFIG_HOME;
+      process.env.XDG_CONFIG_HOME = path.join(home, '.config');
+      try {
+        const refused = await modes({ host: 'omp', headroom: 'on', caveman: 'full' });
+        expect(refused.error?.message).toContain('Headroom is disabled for OMP');
+        expect(readFileSync(file, 'utf8')).toBe(before);
+
+        const configured = await modes({ host: 'omp' });
+        expect(configured.text).toContain('headroom=on');
+        expect(configured.text).toContain('Headroom is disabled for OMP');
+        expect(configured.text).toContain('configured default only, not current session state');
+        expect(configured.text).toContain('Existing OMP proxy routes may still send traffic');
+        const pi = await modes({ host: 'pi' });
+        expect(pi.text).toContain('headroom=on');
+        expect(pi.text).not.toContain('Headroom is disabled for OMP');
+        expect(readFileSync(file, 'utf8')).toBe(before);
+        expect((await modes({ host: 'omp', headroom: 'off' })).error).toBeUndefined();
+        const afterOff = JSON.parse(readFileSync(file, 'utf8'));
+        expect(afterOff.headroomDefault).toBe('off');
+        expect(afterOff.hosts?.pi?.headroomDefault).toBe('on');
+        expect(afterOff.hosts?.omp?.headroomDefault).not.toBe('on');
+
+        const shared = await modes({ headroom: 'on' });
+        expect(shared.error).toBeUndefined();
+        expect(shared.text).toContain('Headroom is disabled for OMP');
+        expect(shared.text).toContain('configured default only, not current session state');
+        expect(shared.text).toContain('Existing OMP proxy routes may still send traffic');
+        expect(JSON.parse(readFileSync(file, 'utf8')).headroomDefault).toBe('on');
+        const inherited = await modes({ host: 'omp' });
+        expect(inherited.text).toContain('headroom=on');
+        expect(inherited.text).toContain('configured default only, not current session state');
+        expect(inherited.text).toContain('Headroom is disabled for OMP');
+      } finally {
+        if (oldXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+        else process.env.XDG_CONFIG_HOME = oldXdg;
+      }
+    });
   });
 
   test('a single mode overrides its piece of the preset and lands in settings', async () => {

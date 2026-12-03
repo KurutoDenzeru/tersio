@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { runModes } from '../../cli/modes.ts';
+import { withHome } from '../helpers/env.ts';
 import { saveHostDefaults, storedProfile } from '../../cli/profile.ts';
 
 const savedHome = process.env.HOME;
@@ -78,6 +79,65 @@ describe('Claude mode output', () => {
     ]);
   });
 });
+
+test('OMP headroom activation is refused without changing defaults for any host', async () => {
+  await withHome(async (home) => {
+    const dir = path.join(home, '.tersio');
+    const file = path.join(dir, 'settings.json');
+    mkdirSync(dir, { recursive: true });
+    const before = JSON.stringify({ headroomDefault: 'off', hosts: { omp: { headroomDefault: 'on' }, pi: { headroomDefault: 'on' } } });
+    writeFileSync(file, before);
+    const oldLog = console.log;
+    const oldError = console.error;
+    const oldExitCode = process.exitCode;
+    const oldXdg = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = path.join(home, '.config');
+    const lines: string[] = [];
+    const errors: string[] = [];
+    console.log = (...args: unknown[]) => lines.push(args.map(String).join(' '));
+    console.error = (...args: unknown[]) => errors.push(args.map(String).join(' '));
+    try {
+      process.exitCode = 0;
+      await runModes(['headroom', 'on', '--host', 'omp']);
+      expect(process.exitCode).toBe(1);
+      expect(errors.join('\n')).toContain('Headroom is disabled for OMP');
+      expect(readFileSync(file, 'utf8')).toBe(before);
+
+      process.exitCode = 0;
+      await runModes(['headroom', 'status', '--host', 'omp']);
+      expect(lines.at(-1)).toContain('headroom=on');
+      expect(lines.at(-1)).toContain('Headroom is disabled for OMP');
+      expect(lines.at(-1)).toContain('configured default only, not current session state');
+      expect(lines.at(-1)).toContain('Existing OMP proxy routes may still send traffic');
+      await runModes(['headroom', 'status', '--host', 'pi']);
+      expect(lines.at(-1)).toContain('headroom=on');
+      expect(lines.at(-1)).not.toContain('Headroom is disabled for OMP');
+      expect(readFileSync(file, 'utf8')).toBe(before);
+      await runModes(['headroom', 'off', '--host', 'omp']);
+      const afterOff = JSON.parse(readFileSync(file, 'utf8'));
+      expect(afterOff.headroomDefault).toBe('off');
+      expect(afterOff.hosts?.pi?.headroomDefault).toBe('on');
+      expect(afterOff.hosts?.omp?.headroomDefault).not.toBe('on');
+
+      await runModes(['headroom', 'on']);
+      expect(process.exitCode).toBe(0);
+      expect(JSON.parse(readFileSync(file, 'utf8')).headroomDefault).toBe('on');
+      expect(lines.at(-1)).toContain('Headroom is disabled for OMP');
+      expect(lines.at(-1)).toContain('configured default only, not current session state');
+      expect(lines.at(-1)).toContain('Existing OMP proxy routes may still send traffic');
+      await runModes(['headroom', 'status', '--host', 'omp']);
+      expect(lines.at(-1)).toContain('headroom=on');
+      expect(lines.at(-1)).toContain('configured default only, not current session state');
+      expect(lines.at(-1)).toContain('Headroom is disabled for OMP');
+    } finally {
+      console.log = oldLog;
+      console.error = oldError;
+      if (oldXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = oldXdg;
+      process.exitCode = oldExitCode;
+    }
+  });
+});
 test('CodeGraph mode is limited to hosts that load its extension', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-codegraph-hosts-'));
   process.env.HOME = home;
@@ -88,7 +148,7 @@ test('CodeGraph mode is limited to hosts that load its extension', async () => {
   const oldError = console.error;
   const oldExitCode = process.exitCode;
   const errors: string[] = [];
-  console.log = () => {};
+  console.log = () => { };
   console.error = (...args: unknown[]) => errors.push(args.map(String).join(' '));
   try {
     mkdirSync(tersioHome, { recursive: true });

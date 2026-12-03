@@ -1,69 +1,69 @@
 // cli/doctor.ts — installation health checks.
-import {execFileSync} from 'node:child_process';
-import {existsSync, promises as fs, readdirSync, readFileSync, statSync} from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, promises as fs, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
-    args,
-    BUN_BIN_DIR,
-    dryRun,
-    execP,
-    fix,
-    HOME,
-    OMP_BIN,
-    PACKAGE_VERSION,
-    relTime,
-    shimCommand,
-    yes,
+  args,
+  BUN_BIN_DIR,
+  dryRun,
+  execP,
+  fix,
+  HOME,
+  OMP_BIN,
+  PACKAGE_VERSION,
+  relTime,
+  shimCommand,
+  yes,
 } from './common.ts';
-import {CODEGRAPH_NPM_LATEST, installedCodegraphVersion} from './codegraph-bundle.ts';
-import {CODEGRAPH_HOSTS, readCodegraphDefault, readCodegraphSync} from '../extensions/shared/plugin-settings.ts';
-import {findRepoRoot} from '../extensions/codegraph/shared.ts';
-import type {DetectedHost} from './hosts.ts';
+import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion } from './codegraph-bundle.ts';
+import { CODEGRAPH_HOSTS, readCodegraphDefault, readCodegraphSync } from '../extensions/shared/plugin-settings.ts';
+import { findRepoRoot } from '../extensions/codegraph/shared.ts';
+import type { DetectedHost } from './hosts.ts';
 import {
-    detectHosts,
-    dshPackageDir,
-    hostAgentInfo,
-    hostExtensionsDir,
-    ompPackageDir,
-    pigPonytailPackageDir,
-    piPonytailPackageDir,
+  detectHosts,
+  dshPackageDir,
+  hostAgentInfo,
+  hostExtensionsDir,
+  ompPackageDir,
+  pigPonytailPackageDir,
+  piPonytailPackageDir,
 } from './hosts.ts';
 import {
-    EXT_DIR,
-    GENERATED_TREE_FILES,
-    isObsoleteTreeFile,
-    PI_PONYTAIL_FILES,
-    PONYTAIL_BUNDLE_FILES,
-    PONYTAIL_VERSION,
-    TREE_PSTACK_FILES,
-    treeFilesFor,
-    treeFileText,
+  EXT_DIR,
+  GENERATED_TREE_FILES,
+  isObsoleteTreeFile,
+  PI_PONYTAIL_FILES,
+  PONYTAIL_BUNDLE_FILES,
+  PONYTAIL_VERSION,
+  TREE_PSTACK_FILES,
+  treeFilesFor,
+  treeFileText,
 } from './manifest.ts';
-import {askInteractiveChoice, askInteractiveConfirm, runInteractivePhase} from './interactive.ts';
-import {usageDbPath} from '../extensions/shared/usage-store.ts';
+import { askInteractiveChoice, askInteractiveConfirm, runInteractivePhase } from './interactive.ts';
+import { usageDbPath } from '../extensions/shared/usage-store.ts';
 
 import {
-    normalizeRtkVersion,
-    ompAgentDir,
-    piAgentDir,
-    pigAgentDir,
-    readTextIfExists,
-    resolveHeadroomBinary,
-    resolveHostBinary,
-    resolveRtkBinary,
-    RTK_RELEASE_API,
-    ruleBodyProblem,
+  normalizeRtkVersion,
+  ompAgentDir,
+  piAgentDir,
+  pigAgentDir,
+  readTextIfExists,
+  resolveHeadroomBinary,
+  resolveHostBinary,
+  resolveRtkBinary,
+  RTK_RELEASE_API,
+  ruleBodyProblem,
 } from '../extensions/shared/utils.ts';
-import {sqliteScript, statsDbPath} from '../extensions/shared/agent-stats.ts';
-import {OMP_SUBAGENT_MARKER} from '../extensions/shared/session-state.ts';
-import {hostCap, isPluginHost} from '../extensions/shared/host-caps.ts';
-import {tersioMcpConfigured, tersioMcpFile, tersioMcpMissingPath} from '../extensions/shared/mcp-config.ts';
+import { sqliteScript, statsDbPath } from '../extensions/shared/agent-stats.ts';
+import { OMP_SUBAGENT_MARKER } from '../extensions/shared/session-state.ts';
+import { hostCap, isPluginHost } from '../extensions/shared/host-caps.ts';
+import { tersioMcpConfigured, tersioMcpFile, tersioMcpMissingPath } from '../extensions/shared/mcp-config.ts';
 // One definition, in the module that runs the repairs, so the menu and the parser cannot drift.
-import type {FixRequest, FixTarget} from './doctor-fix.ts';
-import {serviceRunning, serviceState} from './doctor-fix.ts';
-import {readState} from '../extensions/shared/state.ts';
-import {CAVEMAN_PIN} from './upstream.ts';
-import {newerThan} from './update.ts';
+import type { FixRequest, FixTarget } from './doctor-fix.ts';
+import { serviceRunning, serviceState } from './doctor-fix.ts';
+import { readState } from '../extensions/shared/state.ts';
+import { CAVEMAN_PIN } from './upstream.ts';
+import { newerThan } from './update.ts';
 
 /** Bytes at the scale a transcript gap reads in: `5.6M`, not `5571992`. */
 function shortBytes(bytes: number): string {
@@ -123,7 +123,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   // One source for the installed plugin path, so the doctor follows a package rename.
   const ompDir = ompAgentDir();
   const tersioPluginDir = ompDir ? ompPackageDir() : path.dirname(EXT_DIR);
-  if (!ompDir) console.log('  [warn] Invalid OMP profile; OMP checks are unavailable');
 
   // Ponytail rides inside this tree: one vendored copy, and the fork ships index.ts while an older package holds index.js.
   const ponytailIndex =
@@ -321,6 +320,8 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     section('Warnings');
     for (const warning of warnings) console.log(`  ⚠️ ${warning.label}: warn ${warning.detail}`);
   }
+  if (!ompDir) warnLine('Oh My Pi profile', 'Invalid OMP profile; OMP checks are unavailable', true);
+
 
   section('Platform');
   // The CLI boots on node, then hands off to bun; bun reports its compat number in process.version, so a bare `node vX` would name the wrong runtime.
@@ -384,49 +385,51 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   if (indexLag) warnLine('Oh My Pi stats index', indexLag);
 
   section('Add-ons');
-  const ruleAge = ruleMtime
-    ? `(updated ${relTime(Date.now() - ruleMtime.mtimeMs)} · ${absDate(ruleMtime.mtimeMs)})`
-    : '';
-  const cavemanRules = [
-    ['rule.md', cavemanRuleText],
-    ['rule-lite.md', cavemanLiteText],
-    ['rule-megacave-lite.md', cavemanMegacaveLiteText],
-    ['rule-megacave-ultra.md', cavemanMegacaveUltraText],
-    ['rule-ultra.md', cavemanUltraText],
-    ['rule-megacave.md', cavemanMegacaveText],
-  ];
-  const missingRules = cavemanRules.filter(([, text]) => text === null).map(([name]) => name);
-  // The body carries no version, so the release it came from is the number: the pinned one, or the one a pull recorded.
-  const cavemanRelease = (readState().cavemanUpstream?.tag ?? CAVEMAN_PIN).replace(/^v/, '');
-  check(
-    'Caveman rule',
-    missingRules.length === 0,
-    missingRules.length ? `missing: ${missingRules.join(', ')}` : [cavemanRelease, ruleAge].filter(Boolean).join(' '),
-  );
-  for (const [name, text] of cavemanRules) {
-    if (text === null) continue;
-    const problem = ruleBodyProblem(text);
-    if (problem) warnLine(`Caveman ${name}`, `unusable body (${problem}) — run: tersio install`);
-  }
-  // pstack is opt-in, so a missing or unusable body costs only the sessions that asked for it.
-  check('pstack rule', pstackRuleText !== null, pstackRuleText === null ? 'missing — run: tersio install' : '');
-  if (pstackRuleText !== null) {
-    const problem = ruleBodyProblem(pstackRuleText);
-    if (problem) warnLine('pstack rule.md', `unusable body (${problem}) — run: tersio install`);
-  }
-  // The index routes to files, so a tree with the rule but no leaves serves a mode that cannot apply.
-  const pstackOnDisk: Record<string, true> = {};
-  TREE_PSTACK_FILES.forEach((rel: string, i: number) => {
-    if (pstackTreeFiles[i] !== null) pstackOnDisk[rel] = true;
-  });
-  const pstackMissing = TREE_PSTACK_FILES.filter((rel: string) => !pstackOnDisk[rel]).map((rel: string) =>
-    rel.replace(/^pstack\//, ''),
-  );
-  if (pstackMissing.length > 0) {
-    warnLine(
-      'pstack tree',
-      `missing ${pstackMissing.length} file${pstackMissing.length === 1 ? '' : 's'}: ${pstackMissing.slice(0, 6).join(', ')}${pstackMissing.length > 6 ? ` +${pstackMissing.length - 6} more` : ''} — run: tersio install`,
+  if (ompDir) {
+    const ruleAge = ruleMtime
+      ? `(updated ${relTime(Date.now() - ruleMtime.mtimeMs)} · ${absDate(ruleMtime.mtimeMs)})`
+      : '';
+    const cavemanRules = [
+      ['rule.md', cavemanRuleText],
+      ['rule-lite.md', cavemanLiteText],
+      ['rule-megacave-lite.md', cavemanMegacaveLiteText],
+      ['rule-megacave-ultra.md', cavemanMegacaveUltraText],
+      ['rule-ultra.md', cavemanUltraText],
+      ['rule-megacave.md', cavemanMegacaveText],
+    ];
+    const missingRules = cavemanRules.filter(([, text]) => text === null).map(([name]) => name);
+    // The body carries no version, so the release it came from is the number: the pinned one, or the one a pull recorded.
+    const cavemanRelease = (readState().cavemanUpstream?.tag ?? CAVEMAN_PIN).replace(/^v/, '');
+    check(
+      'Caveman rule',
+      missingRules.length === 0,
+      missingRules.length ? `missing: ${missingRules.join(', ')}` : [cavemanRelease, ruleAge].filter(Boolean).join(' '),
     );
+    for (const [name, text] of cavemanRules) {
+      if (text === null) continue;
+      const problem = ruleBodyProblem(text);
+      if (problem) warnLine(`Caveman ${name}`, `unusable body (${problem}) — run: tersio install`);
+    }
+    // pstack is opt-in, so a missing or unusable body costs only the sessions that asked for it.
+    check('pstack rule', pstackRuleText !== null, pstackRuleText === null ? 'missing — run: tersio install' : '');
+    if (pstackRuleText !== null) {
+      const problem = ruleBodyProblem(pstackRuleText);
+      if (problem) warnLine('pstack rule.md', `unusable body (${problem}) — run: tersio install`);
+    }
+    // The index routes to files, so a tree with the rule but no leaves serves a mode that cannot apply.
+    const pstackOnDisk: Record<string, true> = {};
+    TREE_PSTACK_FILES.forEach((rel: string, i: number) => {
+      if (pstackTreeFiles[i] !== null) pstackOnDisk[rel] = true;
+    });
+    const pstackMissing = TREE_PSTACK_FILES.filter((rel: string) => !pstackOnDisk[rel]).map((rel: string) =>
+      rel.replace(/^pstack\//, ''),
+    );
+    if (pstackMissing.length > 0) {
+      warnLine(
+        'pstack tree',
+        `missing ${pstackMissing.length} file${pstackMissing.length === 1 ? '' : 's'}: ${pstackMissing.slice(0, 6).join(', ')}${pstackMissing.length > 6 ? ` +${pstackMissing.length - 6} more` : ''} — run: tersio install`,
+      );
+    }
   }
   // A verbatim sentence read out of omp's own prompt, so a re-worded release stops Caveman reaching subagents.
   const subagentGap = subagentMarkerStatus(ompBinary());
@@ -471,7 +474,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const ponytailAge = ponytailMtime
     ? `(updated ${relTime(Date.now() - ponytailMtime.mtimeMs)} · ${absDate(ponytailMtime.mtimeMs)})`
     : '';
-  check('Ponytail', ponytailPkgText !== null, [PONYTAIL_VERSION, ponytailAge].filter(Boolean).join(' '));
+  if (ompDir) check('Ponytail', ponytailPkgText !== null, [PONYTAIL_VERSION, ponytailAge].filter(Boolean).join(' '));
   if (ponytailStale.length > 0) {
     warnLine(
       'Ponytail per-host bodies',
