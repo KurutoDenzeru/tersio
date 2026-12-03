@@ -203,7 +203,7 @@ With RTK enabled, the OMP, pi, and PiG shell hooks block a command if RTK cannot
 
 With Headroom enabled in OMP, the extension requests session cancellation when a supported model is not routed or the proxy is unavailable. OMP does not expose a request-specific abort to this hook, so independent side requests and custom transports are not guaranteed to stop. Google Gemini CLI routes cannot currently verify the proxy's actual upstream; Tersio does not create new routes for them and warns on existing routes.
 
-Headroom's [CCR store](https://docs.headroomlabs.ai/docs/ccr) can retain original compressed content for retrieval; its storage and retention depend on the running proxy's configuration. Persistent [memory](https://docs.headroomlabs.ai/docs/memory) is separate and opt-in in Headroom. Tersio's memory action reads statistics; it does not enable memory. Tersio disables its telemetry and beacon when it starts the proxy directly, but cannot change or verify those settings on a proxy that is already running. Avoid configuring both Tersio and `headroom wrap` to write the same agent's provider routes.
+Headroom's [CCR store](https://docs.headroomlabs.ai/docs/ccr) can retain the original uncompressed content for retrieval; its storage and retention depend on the running proxy's configuration. Persistent [memory](https://docs.headroomlabs.ai/docs/memory) is separate and opt-in in Headroom. Tersio's memory action reads statistics; it does not enable memory. Tersio disables its telemetry and beacon when it starts the proxy directly, but cannot change or verify those settings on a proxy that is already running. Avoid configuring both Tersio and `headroom wrap` to write the same agent's provider routes.
 
 ## 🗂️ Files and backups
 

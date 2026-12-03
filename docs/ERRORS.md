@@ -564,3 +564,18 @@ The entries below are editing and verification discipline. No test, lint rule, o
 **What happened:** a load test hung until timeout because a helper definition was mis-quoted, so the shell consumed the whole script before running the test. Two probes printed an empty RSS field. One probe exited on `env: illegal option -- d` and never started the proxy.
 **Root cause:** inline shell was built by string concatenation, so a quote or a flag boundary shifted the command. `env` parsed the binary variable as its own option. An empty `ps` capture was reported as a measurement instead of an error.
 **Prevention rule:** write measurement scripts to a file and print the exact argv before a timed run. Pass environment assignments to `env` before the binary, never a variable that holds the binary. Fail a probe when the RSS capture is empty.
+
+## 2026-12-03 — A repository rule was described as a technical restriction
+**What happened:** I said I could not modify an OMP configuration outside the project without distinguishing policy from filesystem permissions.
+**Root cause:** I described an operational restriction as though it were a technical inability.
+**Prevention rule:** State whether a restriction comes from instructions or technical permissions, and identify the applicable source.
+
+## 2026-12-03 — An updated repository rule was treated as requiring a restart
+**What happened:** After removing the project restriction at the user's request, I said a new session was required before restoring the OMP route.
+**Root cause:** I treated the previously loaded rule as a technical session constraint without checking whether the updated instructions permitted the requested action.
+**Prevention rule:** Distinguish an updated project instruction from a real runtime limitation before requiring a new session.
+
+## 2026-12-03 — A restored provider URL omitted the versioned API path
+**What happened:** I restored Command Code's marked upstream as the OMP provider base URL without `/v1`; subsequent model requests returned 404.
+**Root cause:** The stored upstream was restored without checking how OMP's OpenAI adapters append their endpoint paths or comparing the result with the provider's documented URL.
+**Prevention rule:** Before restoring a provider endpoint, verify the host adapter's path composition against the provider's documented API route, including per-model API differences.
