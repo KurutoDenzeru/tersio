@@ -1,32 +1,44 @@
-import {expect, test, vi} from 'vitest';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { fileURLToPath } from 'node:url';
 import headroomSessionExtension, {
-    HEADROOM_INSTALL_HINT,
-    headroomInstruction,
-    needsHeadroomProxy,
+  HEADROOM_INSTALL_HINT,
+  headroomInstruction,
+  needsHeadroomProxy,
 } from '../../extensions/headroom/index.ts';
-import {readHeadroomRoute} from '../../extensions/shared/headroom-routing.ts';
+import { readHeadroomRoute } from '../../extensions/shared/headroom-routing.ts';
 import comboToggleExtension from '../../extensions/combo/index.ts';
-import {getSharedComboState, resetSharedComboState} from '../../extensions/shared/session-state.ts';
-import {patchState} from '../../extensions/shared/state.ts';
-import {resolveHeadroomBinary, setOmpHostPaths} from '../../extensions/shared/utils.ts';
-import {ompModelsDb} from '../../extensions/shared/headroom-proxy.ts';
-import type {ExtensionApi, SessionEntry} from '../../extensions/shared/types.ts';
-import {fakeExecutable, withHome} from '../helpers/env.ts';
-import {createServer} from 'node:http';
+import { getSharedComboState, resetSharedComboState } from '../../extensions/shared/session-state.ts';
+import { patchState } from '../../extensions/shared/state.ts';
+import { resolveHeadroomBinary, setOmpHostPaths } from '../../extensions/shared/utils.ts';
+import { ompModelsDb } from '../../extensions/shared/headroom-proxy.ts';
+import type { ExtensionApi, SessionEntry } from '../../extensions/shared/types.ts';
+import { fakeExecutable, withHome } from '../helpers/env.ts';
+import { createServer } from 'node:http';
 
 // fileURLToPath, not `.pathname`: a URL pathname on Windows is `/D:/...`, which path.join doubles into `D:\D:\...`.
 process.env.HOME = fileURLToPath(new URL('../definitely-missing-home/headroom', import.meta.url));
 process.env.USERPROFILE = process.env.HOME;
 process.env.TERSIO_HOME = process.env.HOME;
 
+beforeEach(() => {
+  for (const name of [
+    'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT', 'PI_CONFIG_DIR', 'PI_PROFILE', 'OMP_PROFILE',
+    'PIG_HOME', 'PIG_CODING_AGENT_DIR', 'PIG_USE_PI_DIRS', 'DSH_PROFILE', 'CODEX_HOME',
+    'CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'TERSIO_HEADROOM_BIN',
+  ]) vi.stubEnv(name, undefined);
+});
+afterEach(() => vi.unstubAllEnvs());
+
 // A proxy the developer already runs would answer as the live one, and its flags would decide the route.
 vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../extensions/shared/headroom-runtime.ts')>()),
   liveHeadroomUpstreams: () => null,
+  ensureHeadroomRuntime: vi.fn(async () => ({ ok: true, detail: 'fixture' })),
+  touchHeadroomLease: vi.fn(),
+  releaseHeadroomLease: vi.fn(async () => ({ ok: true, detail: 'fixture' })),
 }));
 
 type CommandHandler = (args: string, ctx: TestCtx) => Promise<void>;
@@ -42,7 +54,7 @@ interface TestCtx {
 
 function harness(
   entries: SessionEntry[] = [],
-  hostId: 'omp' | 'pi' | 'pig' | 'opencode' = 'omp',
+  hostId: 'omp' | 'pi' | 'pig' | 'opencode' = 'pi',
   hostApi?: { getAgentDir: () => string },
 ): { handlers: Map<string, EventHandler>; commands: Map<string, CommandHandler>; ctx: TestCtx } {
   const commands = new Map<string, CommandHandler>();
@@ -257,14 +269,12 @@ test('an active mode injects one replaceable block only when the binary and its 
   const previousUrl = process.env.TERSIO_HEADROOM_PROXY_URL;
   const routeDir = mkdtempSync(path.join(os.tmpdir(), 'tersio-headroom-route-'));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousPiProcess = process.env.PI_CODING_AGENT;
   process.env.TERSIO_HEADROOM_PROXY_URL = `http://127.0.0.1:${port}/`;
   process.env.PI_CODING_AGENT_DIR = routeDir;
-  writeFileSync(path.join(routeDir, 'config.yml'), 'modelRoles:\n  default: demo-model:high\n', 'utf8');
-  writeFileSync(
-    path.join(routeDir, 'models.yml'),
-    `providers:\n  local:\n    baseUrl: http://127.0.0.1:${port}\n    models:\n    - id: demo-model\n`,
-    'utf8',
-  );
+  process.env.PI_CODING_AGENT = 'true';
+  writeFileSync(path.join(routeDir, 'settings.json'), JSON.stringify({ defaultProvider: 'local', defaultModel: 'demo-model' }));
+  writeFileSync(path.join(routeDir, 'models.json'), JSON.stringify({ providers: { local: { baseUrl: `http://127.0.0.1:${port}` } } }));
   try {
     await withPath(dir, async () => {
       resetSharedComboState();
@@ -280,7 +290,7 @@ test('an active mode injects one replaceable block only when the binary and its 
       expect(injected).toContain('🍃 HEADROOM MODE ACTIVE');
       // The same body is matched whole, so a re-presented prompt cannot stack it.
       const second = await handlers.get('before_agent_start')!(
-        { systemPrompt: [...(prompt.systemPrompt ?? []), headroomInstruction(readHeadroomRoute('omp'))] },
+        { systemPrompt: [...(prompt.systemPrompt ?? []), headroomInstruction(readHeadroomRoute('pi'))] },
         undefined,
       );
       expect(second).toBeUndefined();
@@ -291,6 +301,8 @@ test('an active mode injects one replaceable block only when the binary and its 
     else process.env.TERSIO_HEADROOM_PROXY_URL = previousUrl;
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    if (previousPiProcess === undefined) delete process.env.PI_CODING_AGENT;
+    else process.env.PI_CODING_AGENT = previousPiProcess;
   }
   // Without the binary the block would lie to the model, so the extension stays silent while the mode stays on.
   await withPath(null, async () => {
@@ -330,15 +342,12 @@ test("a live proxy does not inject when the agent's model bypasses it", async ()
   const routeDir = mkdtempSync(path.join(os.tmpdir(), 'tersio-headroom-route-'));
   const previousUrl = process.env.TERSIO_HEADROOM_PROXY_URL;
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousPiProcess = process.env.PI_CODING_AGENT;
   process.env.TERSIO_HEADROOM_PROXY_URL = `http://127.0.0.1:${port}/`;
   process.env.PI_CODING_AGENT_DIR = routeDir;
-  writeFileSync(path.join(routeDir, 'config.yml'), 'modelRoles:\n  default: demo-model\n', 'utf8');
-  // The provider points at another local service, which is exactly the current omp setup.
-  writeFileSync(
-    path.join(routeDir, 'models.yml'),
-    'providers:\n  magpie:\n    baseUrl: http://127.0.0.1:3425\n    models:\n    - id: demo-model\n',
-    'utf8',
-  );
+  process.env.PI_CODING_AGENT = 'true';
+  writeFileSync(path.join(routeDir, 'settings.json'), JSON.stringify({ defaultProvider: 'magpie', defaultModel: 'demo-model' }));
+  writeFileSync(path.join(routeDir, 'models.json'), JSON.stringify({ providers: { magpie: { baseUrl: 'http://127.0.0.1:3425' } } }));
   try {
     await withPath(dir, async () => {
       resetSharedComboState();
@@ -357,10 +366,13 @@ test("a live proxy does not inject when the agent's model bypasses it", async ()
     else process.env.TERSIO_HEADROOM_PROXY_URL = previousUrl;
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    if (previousPiProcess === undefined) delete process.env.PI_CODING_AGENT;
+    else process.env.PI_CODING_AGENT = previousPiProcess;
   }
 });
 
 test('pi and PiG accept the mode but add no prompt without a route', async () => {
+  vi.stubEnv('TERSIO_HEADROOM_BIN', '/definitely-no-headroom-here');
   resetSharedComboState();
   const entries: SessionEntry[] = [];
   const { commands, handlers, ctx } = harness(entries, 'pi');
@@ -526,7 +538,7 @@ test('OMP extension uses the host-selected profile and model database', async ()
         const hostCtx = Object.assign(ctx, { modelRegistry: { modelsDbPath: modelDb } });
         await handlers.get('session_start')!({}, hostCtx);
         await commands.get('headroom')!('on', hostCtx);
-        expect(existsSync(path.join(agentDir, 'mcp.json'))).toBe(true);
+        expect(existsSync(path.join(agentDir, 'mcp.json'))).toBe(false);
         expect(existsSync(path.join(home, '.omp', 'profiles', 'work', 'agent', 'mcp.json'))).toBe(false);
         expect(ompModelsDb()).toBe(modelDb);
       });
@@ -534,5 +546,29 @@ test('OMP extension uses the host-selected profile and model database', async ()
       setOmpHostPaths(null);
       vi.unstubAllEnvs();
     }
+  });
+});
+
+test('enabling Headroom does not register MCP when it was not installed', async () => {
+  await withHome(async (home) => {
+    vi.stubEnv('PI_CODING_AGENT', undefined);
+    try {
+      resetSharedComboState();
+      const { commands, ctx } = harness([], 'pi');
+      await commands.get('headroom')!('on', ctx);
+      expect(existsSync(path.join(home, '.pi', 'agent', 'mcp.json'))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+test('a route inspection failure does not start a proxy for another host', async () => {
+  await withHome(async () => {
+    vi.stubEnv('OMP_PROFILE', '../escape');
+    resetSharedComboState();
+    const { handlers, ctx } = harness([{ type: 'custom', customType: 'headroom-mode', data: { mode: 'on' } }], 'pi');
+    await handlers.get('session_start')!({}, ctx);
+    expect(ctx.notifications).toContain('Headroom: proxy not started because existing routes could not be inspected.');
   });
 });
