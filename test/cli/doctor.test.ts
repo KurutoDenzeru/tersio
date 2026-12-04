@@ -105,6 +105,107 @@ test('doctor reports an invalid OMP profile without reporting its add-ons', () =
   }
 });
 
+test('doctor repairs other host trees when the OMP profile is invalid', () => {
+  const home = missingHome();
+  try {
+    const tree = hostExtensionsDirForTest('pi', home);
+    const file = path.join(tree, 'caveman', 'index.ts');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, 'stale');
+    const result = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'extensions', '--yes'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 30000,
+      env: doctorEnv(home, { OMP_PROFILE: '../invalid', PATH: path.join(home, 'empty-bin') }),
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toContain('[fail] extensions');
+    expect(readFileSync(file, 'utf8')).toBe(treeFileText('caveman/index.ts'));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30000);
+
+test('doctor preserves OpenCode JSONC comments while replacing RTK registration', () => {
+  const home = missingHome();
+  try {
+    const configDir = path.join(home, '.config', 'opencode');
+    const pluginDir = path.join(configDir, 'plugins', 'tersio');
+    const rtk = path.join(configDir, 'plugins', 'rtk.ts');
+    const config = path.join(configDir, 'opencode.jsonc');
+    mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(rtk, 'rtk');
+    writeFileSync(config, `{\n  // keep config\n  "plugins": [\n    // keep plugin\n    ${JSON.stringify(rtk)},\n    "other", // keep other\n  ],\n}\n`);
+    const result = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'extensions', '--yes'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 30000,
+      env: doctorEnv(home, { PATH: path.join(home, 'empty-bin') }),
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const text = readFileSync(config, 'utf8');
+    expect(text).toContain('// keep config');
+    expect(text).toContain('// keep plugin');
+    expect(text).toContain('// keep other');
+    expect(text).toContain(JSON.stringify(pluginDir));
+    expect(text).toContain('"other"');
+    expect(text).not.toContain(JSON.stringify(rtk));
+    expect(existsSync(rtk)).toBe(false);
+    expect(existsSync(path.join(configDir, 'opencode.json'))).toBe(false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30000);
+
+test('doctor keeps RTK and reports invalid OpenCode configuration', () => {
+  const home = missingHome();
+  try {
+    const configDir = path.join(home, '.config', 'opencode');
+    const pluginDir = path.join(configDir, 'plugins', 'tersio');
+    const rtk = path.join(configDir, 'plugins', 'rtk.ts');
+    const config = path.join(configDir, 'opencode.json');
+    mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(rtk, 'rtk');
+    const invalid = '{ "plugins": [';
+    writeFileSync(config, invalid);
+    const result = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'extensions', '--yes'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 30000,
+      env: doctorEnv(home, { PATH: path.join(home, 'empty-bin') }),
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toContain('[fail] extensions: Invalid OpenCode config');
+    expect(readFileSync(config, 'utf8')).toBe(invalid);
+    expect(readFileSync(rtk, 'utf8')).toBe('rtk');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30000);
+
+test('doctor retains RTK when OpenCode config cannot be read', () => {
+  const home = missingHome();
+  try {
+    const configDir = path.join(home, '.config', 'opencode');
+    const pluginDir = path.join(configDir, 'plugins', 'tersio');
+    const rtk = path.join(configDir, 'plugins', 'rtk.ts');
+    mkdirSync(pluginDir, { recursive: true });
+    mkdirSync(path.join(configDir, 'opencode.json'));
+    writeFileSync(rtk, 'rtk');
+    const result = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'extensions', '--yes'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 30000,
+      env: doctorEnv(home, { PATH: path.join(home, 'empty-bin') }),
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toContain('[fail] extensions:');
+    expect(readFileSync(rtk, 'utf8')).toBe('rtk');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30000);
+
 test('doctor lists uninstalled hosts without the old not-installed tail', () => {
   const home = missingHome();
   try {

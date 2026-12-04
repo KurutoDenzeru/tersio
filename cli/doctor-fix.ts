@@ -2,6 +2,7 @@ import { existsSync, promises as fs } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   dryRun,
   getOmpAgentDir,
@@ -21,6 +22,7 @@ import { ensureHeadroomRuntime } from '../extensions/shared/headroom-runtime.ts'
 import { HEADROOM_INSTALL_HINT } from '../extensions/headroom/index.ts';
 import {
   readTextIfExists,
+  ompAgentDir,
   resolveHeadroomBinary,
   resolveHostBinary,
   resolveRtkBinary,
@@ -39,6 +41,7 @@ import {
 } from './manifest.ts';
 import { detectHosts, hostExtensionsDir } from './hosts.ts';
 import { opencodeConfigDir } from '../extensions/shared/host-caps.ts';
+import { findTopLevelKey, spliceTopLevelKey } from '../extensions/shared/jsonc-edit.ts';
 
 type FixTarget = 'extensions' | 'registrations' | 'rtk' | 'ponytail' | 'cli' | 'service' | 'headroom';
 type FixRequest = FixTarget | 'all';
@@ -161,6 +164,7 @@ async function fixExtensionTrees(): Promise<void> {
   for (const host of detectHosts()) {
     // The dsh bundle is the mounted tersio package, so a repair would read it as debris; refresh with `tersio install --host dsh`.
     if (host.id === 'dsh') continue;
+    if (host.id === 'omp' && !ompAgentDir()) continue;
     const dest = hostExtensionsDir(host.id);
     // Repair a partly-present tree: a half-written one is this run's case, and it reads as "not installed".
     const present = forHost(host.id).filter((file) => existsSync(path.join(dest, file))).length;
@@ -200,46 +204,109 @@ async function fixExtensionTrees(): Promise<void> {
 async function fixOpencodeEntry(): Promise<void> {
   const configDir = opencodeConfigDir();
   const dir = path.join(configDir, 'plugins', 'tersio');
-  const configPath = path.join(configDir, 'opencode.json');
+  const json = path.join(configDir, 'opencode.json');
+  const jsonc = path.join(configDir, 'opencode.jsonc');
+  if (existsSync(json) && existsSync(jsonc)) throw new Error('Both OpenCode config files exist; repair them manually');
+  const configPath = existsSync(jsonc) ? jsonc : json;
+  const raw = await fs.readFile(configPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return '{}\n';
+    throw error;
+  });
+  const parse = (text: string): Record<string, unknown> => {
+    const stripped = text.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (part) =>
+      part.startsWith('"') ? part : ' ',
+    ).replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g, (part) => part.startsWith('"') ? part : '');
+    const value: unknown = JSON.parse(stripped);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a config object');
+    return value as Record<string, unknown>;
+  };
+  let config: Record<string, unknown>;
+  try {
+    config = parse(raw);
+  } catch {
+    throw new Error(`Invalid OpenCode config: ${configPath}`);
+  }
+  if (config.plugins !== undefined && (!Array.isArray(config.plugins) || config.plugins.some((p) => typeof p !== 'string'))) {
+    throw new Error(`Invalid OpenCode plugins: ${configPath}`);
+  }
+  const plugins = (config.plugins ?? []) as string[];
+  const isRtk = (p: string): boolean => /[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(p);
+  const kept = plugins.filter((p) => !isRtk(p));
+  if (!kept.includes(dir)) kept.push(dir);
+  let next = raw;
+  if (config.plugins === undefined) {
+    next = spliceTopLevelKey(raw, 'plugins', kept) ?? '';
+  } else if (plugins.some(isRtk) || !plugins.includes(dir)) {
+    const found = findTopLevelKey(raw, 'plugins');
+    if (!found || raw[found.valueStart] !== '[') throw new Error(`Cannot edit OpenCode plugins: ${configPath}`);
+    const tokens = /"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|[^\s]/gy;
+    const entries: { start: number; end: number }[] = [];
+    const commas: number[] = [];
+    let pos = found.valueStart + 1;
+    let closed = false;
+    while (pos < raw.length) {
+      if (/\s/.test(raw[pos]!)) { pos++; continue; }
+      tokens.lastIndex = pos;
+      const token = tokens.exec(raw);
+      if (!token) break;
+      pos = tokens.lastIndex;
+      if (token[0].startsWith('//') || token[0].startsWith('/*')) continue;
+      if (token[0] === ']') { closed = true; break; }
+      if (token[0] === ',') { commas.push(token.index); continue; }
+      if (!token[0].startsWith('"')) throw new Error(`Cannot edit OpenCode plugins: ${configPath}`);
+      entries.push({ start: token.index, end: pos });
+    }
+    if (!closed || entries.length !== plugins.length) throw new Error(`Cannot edit OpenCode plugins: ${configPath}`);
+    const edits: { start: number; end: number; text: string }[] = [];
+    const registered = plugins.includes(dir);
+    const survivors: number[] = [];
+    for (let i = 0; i < plugins.length; i++) {
+      const entry = entries[i]!;
+      if (!isRtk(plugins[i]!)) survivors.push(i);
+      else edits.push({ ...entry, text: '' });
+    }
+    for (const comma of commas) {
+      const needed = survivors.slice(0, -1).some((i) => comma > entries[i]!.end - 1 && comma < entries[i + 1]!.start);
+      if (!needed) edits.push({ start: comma, end: comma + 1, text: '' });
+    }
+    if (!registered) {
+      const last = survivors.length ? entries[survivors.at(-1)!] : undefined;
+      const at = last?.end ?? pos - 1;
+      edits.push({ start: at, end: at, text: `${last ? ', ' : ''}${JSON.stringify(dir)}` });
+    }
+    for (const edit of edits.sort((a, b) => b.start - a.start)) next = next.slice(0, edit.start) + edit.text + next.slice(edit.end);
+  }
+  try {
+    if (!isDeepStrictEqual(parse(next), { ...config, plugins: kept })) throw new Error('mismatch');
+  } catch {
+    throw new Error(`Cannot safely edit OpenCode config: ${configPath}`);
+  }
   // The loader resolves <pluginDir>/server.ts: an entry at the extensions root leaves a shim to a nested copy.
   const nested = path.join(dir, 'opencode');
   const staleNested = (await readTextIfExists(path.join(nested, 'server.ts'))) !== null;
-  await syncTreeFiles(
-    dir,
-    TREE_FILES.filter((file) => !file.includes('/')),
-    { dryRun, verbose },
-  );
-  if (staleNested && !dryRun) await fs.rm(nested, { recursive: true, force: true }).catch(() => { });
-  if (dryRun) sayTagged(`  [dry-run] would remove the redundant rtk plugin entry`);
-  else await fs.rm(path.join(configDir, 'plugins', 'rtk.ts'), { force: true }).catch(() => { });
-  const raw = await readTextIfExists(configPath);
-  let config: Record<string, unknown> = {};
-  try {
-    config = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  } catch {
-    return;
-  }
-  const plugins = Array.isArray(config.plugins) ? ([...config.plugins] as unknown[]) : [];
-  const kept = plugins.filter((p) => typeof p !== 'string' || !/[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(p));
-  if (kept.length === plugins.length && kept.includes(dir)) return;
-  if (!kept.includes(dir)) kept.push(dir);
-  config.plugins = kept;
+  const missing = await syncTreeFiles(dir, TREE_FILES.filter((file) => !file.includes('/')), { dryRun, verbose });
+  if (missing.length) throw new Error(`OpenCode plugin source missing: ${missing.join(', ')}`);
   if (dryRun) {
-    sayTagged(`  [dry-run] would register tersio in ${configPath}`);
+    sayTagged(`  [dry-run] would register tersio in ${configPath} and remove the redundant rtk plugin entry`);
     return;
   }
-  await fs.mkdir(path.dirname(configPath), { recursive: true });
-  await fs.writeFile(configPath, JSON.stringify(config, null, 2) + '\n', 'utf8');
-  sayTagged(`  [ok] OpenCode plugin entry: ${configPath}`);
+  if (staleNested) await fs.rm(nested, { recursive: true, force: true });
+  if (next !== raw) {
+    await fs.mkdir(path.dirname(configPath), { recursive: true });
+    await fs.writeFile(configPath, next, 'utf8');
+    sayTagged(`  [ok] OpenCode plugin entry: ${configPath}`);
+  }
+  await fs.rm(path.join(configDir, 'plugins', 'rtk.ts'), { force: true });
 }
 
-async function fixExtensions(pluginsDir: string): Promise<void> {
+async function fixExtensions(): Promise<void> {
   await fixExtensionTrees();
 
   // Register OpenCode only when the host is actually installed.
   if (detectHosts().some((host) => host.id === 'opencode' && host.installed)) {
     await fixOpencodeEntry();
   }
+  const pluginsDir = getOmpPluginsDir();
   console.log('  Doctor --fix: restoring plugin extension files');
   const pluginExtDir = path.join(pluginsDir, 'node_modules', '@krtclcdy', 'tersio', 'extensions');
   await fs.mkdir(pluginExtDir, { recursive: true });
@@ -452,7 +519,7 @@ async function runDoctorRepairs(targets: FixRequest[]): Promise<string[]> {
       sayTagged(`  [fail] ${label}: ${((e as Error).message || '').slice(0, 200)}`);
     }
   };
-  if (want('extensions')) await attempt('extensions', () => fixExtensions(getOmpPluginsDir()));
+  if (want('extensions')) await attempt('extensions', fixExtensions);
   if (want('registrations')) await attempt('registrations', () => fixRegistrations(getOmpAgentDir(), getOmpPluginsDir()));
   if (want('rtk')) await attempt('rtk', () => fixRtk());
   if (want('ponytail')) await attempt('ponytail', () => fixPonytail(getOmpPluginsDir()));
