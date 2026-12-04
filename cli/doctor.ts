@@ -43,6 +43,7 @@ import { askInteractiveChoice, askInteractiveConfirm, runInteractivePhase } from
 import { usageDbPath } from '../extensions/shared/usage-store.ts';
 
 import {
+  fileContains,
   normalizeRtkVersion,
   ompAgentDir,
   piAgentDir,
@@ -213,7 +214,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     ompPkgText: ompDir ? readTextIfExists(path.join(tersioPluginDir, 'package.json')) : Promise.resolve(null),
     configText: ompDir ? readTextIfExists(path.join(ompDir, 'config.yml')) : Promise.resolve(null),
     ponytailPkgText: readTextIfExists(ponytailIndex),
-    rtkBinText: rtkBin ? readTextIfExists(rtkBin) : Promise.resolve(null),
     cavemanIndexText: readTextIfExists(cavemanIndex),
     cavemanRuleText: readTextIfExists(cavemanRule('rule.md')),
     cavemanLiteText: readTextIfExists(cavemanRule('rule-lite.md')),
@@ -266,7 +266,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       pstackRuleText,
       pstackTreeFiles,
       ruleMtime,
-      rtkBinText,
       rtkMtime,
       rtkVersion,
       ponytailMtime,
@@ -287,7 +286,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         probes.pstackRuleText,
         probes.pstackTreeFiles,
         probes.ruleMtime,
-        probes.rtkBinText,
         probes.rtkMtime,
         rtkVersionProbe,
         probes.ponytailMtime,
@@ -432,19 +430,19 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     }
   }
   // A verbatim sentence read out of omp's own prompt, so a re-worded release stops Caveman reaching subagents.
-  const subagentGap = subagentMarkerStatus(ompBinary());
+  const subagentGap = await subagentMarkerStatus(ompBinary());
   if (subagentGap) warnLine('Caveman subagent marker', subagentGap);
   const rtkAge = rtkMtime ? `(updated ${relTime(Date.now() - rtkMtime.mtimeMs)} · ${absDate(rtkMtime.mtimeMs)})` : '';
   check(
     'RTK binary',
     rtkBin !== null,
-    rtkBinText === null ? 'not found in PATH' : [rtkVersion, rtkAge].filter(Boolean).join(' '),
+    rtkMtime === null ? 'not found in PATH' : [rtkVersion, rtkAge].filter(Boolean).join(' '),
   );
   // rtk_run needs a host exec API, which doctor cannot assume.
   if (rtkBin === null) reportUnused('RTK exec', '· install Tersio to place rtk in ~/.bun/bin');
   else if (!hosts.some((host) => host.installed && (host.id === 'omp' || host.id === 'opencode')))
     warnLine('RTK exec', 'no installed host exposes an exec API — rtk_run is unavailable; call rtk from bash instead');
-  if (rtkBinText !== null && !rtkVersion) warnLine('RTK version', 'unavailable — binary may not be executable');
+  if (rtkMtime !== null && !rtkVersion) warnLine('RTK version', 'unavailable — binary may not be executable');
   // Present and runnable is not the same as current. A plain row, not a warning: rtk updates itself, so `--fix` cannot repair it.
   const rtkUrl = process.env.TERSIO_RTK_URL || RTK_RELEASE_API;
   const rtkGap = await latestGap(rtkUrl, normalizeRtkVersion(rtkVersion ?? undefined), 'tag_name');
@@ -606,20 +604,24 @@ function hostTreeFiles(base: string): string[] {
 }
 
 /** Whether omp's strings still carry Caveman's marker sentence: null = no gap, string = warning; pi unchecked. */
-function subagentMarkerStatus(ompBin: string | null): string | null {
+async function subagentMarkerStatus(ompBin: string | null): Promise<string | null> {
   if (!ompBin) return null;
-  let haystack: string;
   try {
     const shim = shimCommand(ompBin, ['--version']);
-    haystack =
-      execFileSync(shim.cmd, shim.args, { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] }) +
-      readFileSync(ompBin, 'utf8');
+    const versionText = execFileSync(shim.cmd, shim.args, {
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (versionText.includes(OMP_SUBAGENT_MARKER)) return null;
   } catch {
     // A binary that will not run is the version row's problem, not this one's.
     return null;
   }
-  if (haystack.includes(OMP_SUBAGENT_MARKER)) return null;
-  return `not found in ${path.basename(ompBin)} — Caveman will not reach subagents until OMP_SUBAGENT_MARKER in extensions/shared/session-state.ts is updated`;
+  if (!(await fileContains(ompBin, OMP_SUBAGENT_MARKER))) {
+    return `not found in ${path.basename(ompBin)} — Caveman will not reach subagents until OMP_SUBAGENT_MARKER in extensions/shared/session-state.ts is updated`;
+  }
+  return null;
 }
 
 async function runDoctorFix(tally: DoctorSummary, scoped: FixTarget | null): Promise<void> {
