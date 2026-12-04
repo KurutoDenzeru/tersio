@@ -766,10 +766,7 @@ export function headroomRoutedHosts(except?: string): string[] {
   return routed;
 }
 
-/**
- * Global upstreams needed by a route. OMP selects its upstream in each model's request headers,
- * so switching its providers never repoints the process shared by other sessions.
- */
+/** Global upstreams needed by a non-OMP route. */
 export function headroomRouteUpstreams(host: string): HeadroomUpstreams {
   if (hostCap(host)?.headroomGateway) return {};
   const route = readHeadroomRoute(host);
@@ -782,15 +779,15 @@ function forwardsOf(live: HeadroomUpstreams, dialects: UpstreamDialect[]): strin
   return dialects.map((dialect) => `${dialect} traffic to ${liveUpstream(live, dialect)}`).join(' and ');
 }
 
-/**
- * Why repointing the running proxy would strand another routed agent, or null. A proxy that is not running
- * has nothing to repoint, and a proxy already forwarding the wanted upstreams needs no restart.
- */
+/** Refuse starts that could expose residual OMP routes, or repointing that would strand another agent. */
 export function headroomRestartConflict(
   host: string,
   wanted: HeadroomUpstreams,
   live: HeadroomUpstreams | null,
 ): string | null {
+  if (ompRoutedModelsFiles().length > 0) {
+    return `${host}: Headroom proxy not started because existing OMP routes may send prompts and credentials to an unverified upstream. Restore the original OMP endpoints first.`;
+  }
   if (live === null) return null;
   const mismatched = upstreamMismatches(wanted, live);
   // A gateway host names its upstream per request, so a proxy restart cannot strand it.

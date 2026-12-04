@@ -20,6 +20,7 @@ const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 
 beforeEach(() => {
   Object.defineProperty(process, 'platform', { value: 'win32' });
+  vi.spyOn(process, 'kill').mockReturnValue(true);
 });
 
 afterEach(() => {
@@ -56,6 +57,41 @@ test('Windows inspects PIDs, quoted argv and the effective port without ps', () 
   expect(vi.mocked(execFileSync).mock.calls.every(([command]) => command === 'powershell')).toBe(true);
 });
 
+test('Windows ignores unrelated Python commands mentioning headroom and proxy', () => {
+  const commands: Record<number, string> = {
+    31: '"C:\\Python\\python.exe" -m other_module --label "headroom proxy" --port=9911',
+    32: '"C:\\Headroom\\headroom.exe" inspect --label "proxy" --port=9911',
+    33: '"C:\\Python\\python.exe" -m headroom.cli proxy --port=9911',
+  };
+  mockProcesses(() => [31, 32, 33], (pid) => commands[pid] ?? '');
+  expect(inspectHeadroomProxyPids()).toEqual([33]);
+});
+
+test('Windows skips a PID that exited during discovery but refuses an unreadable live process', () => {
+  mockProcesses(() => [31], () => '');
+  vi.mocked(process.kill).mockImplementation(() => {
+    throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+  });
+  expect(inspectHeadroomProxyPids()).toEqual([]);
+  vi.mocked(process.kill).mockReturnValue(true);
+  expect(inspectHeadroomProxyPids()).toBeNull();
+});
+
+test('Windows cannot assume a public Anthropic upstream when the process environment is unreadable', () => {
+  mockProcesses(() => [31], () => '"C:\\Headroom\\headroom.exe" proxy --port=9911 --openai-api-url=https://api.openai.com');
+  expect(liveHeadroomUpstreams(9911)).toBeNull();
+});
+
+test('a live upstream containing credentials cannot be mistaken for its credential-free URL', async () => {
+  vi.stubEnv('TERSIO_HEADROOM_PROXY_URL', 'http://127.0.0.1:9911/');
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true } as Response);
+  mockProcesses(() => [31], () =>
+    '"C:\\Headroom\\headroom.exe" proxy --port=9911 --openai-api-url=https://user:secret@example.com/v1');
+  const result = await ensureHeadroomRuntime('unused', { openai: 'https://example.com/v1' });
+  expect(result.ok).toBe(false);
+  expect(result.detail).toContain('could not be inspected');
+});
+
 test('unreadable, malformed or conflicting Windows process information fails closed', () => {
   let second = '';
   mockProcesses(() => [31, 32], (pid) => pid === 31
@@ -74,7 +110,7 @@ test('a PID changing between port and upstream checks cannot validate another pr
   let reads = 0;
   mockProcesses(() => [31], () => {
     reads += 1;
-    return reads === 1
+    return reads <= 2
       ? '"C:\\Headroom\\headroom.exe" proxy --port=9911 --openai-api-url=https://actual.example/v1'
       : '"C:\\Headroom\\headroom.exe" proxy --port=9912 --openai-api-url=https://wanted.example/v1';
   });
@@ -82,7 +118,7 @@ test('a PID changing between port and upstream checks cannot validate another pr
   const result = await ensureHeadroomRuntime('unused', { openai: 'https://wanted.example/v1' });
   expect(result.ok).toBe(false);
   expect(result.detail).toContain('forwards other upstreams');
-  expect(reads).toBe(1);
+  expect(reads).toBe(2);
 });
 
 test('a fresh Windows start accepts its inspected requested upstream', async () => {
@@ -111,6 +147,65 @@ test('a fresh Windows start accepts its inspected requested upstream', async () 
       const result = await ensureHeadroomRuntime('fixture-headroom.exe', { openai: 'https://actual.example/v1' });
       expect(result.ok, result.detail).toBe(true);
       expect(spawn).toHaveBeenCalledOnce();
+    } finally {
+      process.env = previousEnv;
+    }
+  });
+}, 10_000);
+
+test('a secret environment URL is never copied into startup arguments', async () => {
+  await withHome(async (home) => {
+    const secret = 'https://user:password@example.com/v1?key=secret';
+    const previousEnv = process.env;
+    process.env = {
+      HOME: home,
+      USERPROFILE: home,
+      TERSIO_HOME: path.join(home, '.tersio'),
+      TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:9911/',
+      TERSIO_HEADROOM_WAIT_MS: '1000',
+      OPENAI_TARGET_API_URL: secret,
+    };
+    try {
+      let checks = 0;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({ ok: ++checks >= 5 }) as Response);
+      mockProcesses(() => [], () => '');
+      vi.mocked(spawn).mockReturnValue({
+        on: vi.fn(), unref: vi.fn(), exitCode: null, signalCode: null,
+      } as unknown as ChildProcess);
+      const result = await ensureHeadroomRuntime('fixture-headroom.exe');
+      expect(result.ok, result.detail).toBe(true);
+      const [, args, options] = vi.mocked(spawn).mock.calls[0]!;
+      expect(args).not.toContain(secret);
+      expect(options?.env?.OPENAI_TARGET_API_URL).toBe(secret);
+      expect((await ensureHeadroomRuntime('fixture-headroom.exe', { openai: secret })).ok).toBe(false);
+    } finally {
+      process.env = previousEnv;
+    }
+  });
+}, 10_000);
+
+test('a saved secret URL is not copied into process arguments, even when a later flag overrides it', async () => {
+  await withHome(async (home) => {
+    const previousEnv = process.env;
+    process.env = {
+      HOME: home,
+      USERPROFILE: home,
+      TERSIO_HOME: path.join(home, '.tersio'),
+      TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:9911/',
+    };
+    try {
+      const dir = path.join(home, '.headroom', 'deploy', 'saved');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({
+        profile: 'saved', port: 9911,
+        proxy_args: ['--openai-api-url=https://user:secret@example.com/v1', '--openai-api-url', 'https://api.openai.com'],
+      }));
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+      mockProcesses(() => [], () => '');
+      const result = await ensureHeadroomRuntime('fixture-headroom.exe');
+      expect(result.ok).toBe(false);
+      expect(result.detail).toContain('cannot be passed in process arguments');
+      expect(spawn).not.toHaveBeenCalled();
     } finally {
       process.env = previousEnv;
     }

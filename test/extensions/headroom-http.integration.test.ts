@@ -267,6 +267,8 @@ const proxy = http.createServer((req, res) => {
   const target = 'http://127.0.0.1:' + upstream.address().port;
   const proxyUrl = 'http://127.0.0.1:' + proxy.address().port;
   const agent = path.join(home, 'agent');
+  const wrapper = path.join(home, 'headroom-fixture.ts');
+  fs.writeFileSync(wrapper, 'import extension from ' + JSON.stringify(extension) + ';\nexport default (...args: Parameters<typeof extension>) => { console.error("fixture-headroom-loaded"); return extension(...args); };\n');
   const binDir = path.join(home, 'bin');
   fs.mkdirSync(agent, { recursive: true });
   fs.mkdirSync(binDir, { recursive: true });
@@ -279,7 +281,7 @@ const proxy = http.createServer((req, res) => {
   fs.writeFileSync(path.join(agent, 'config.yml'), config);
   const models = 'providers:\n  fixtureprimary:\n    api: ' + primaryApi + '\n    apiKey: PRIMARY_FIXTURE_KEY\n    baseUrl: ' + target + '/primary/v1\n    models:\n      - id: model-primary\n        contextWindow: 32768\n        maxTokens: 1024\n  commandcode:\n    api: openai-completions\n    apiKey: COMMAND_FIXTURE_KEY\n    baseUrl: ' + target + '/command/v1\n    models:\n      - id: fake-deepseek\n        contextWindow: 32768\n        maxTokens: 1024\n';
   fs.writeFileSync(path.join(agent, 'models.yml'), models);
-  const args = ['--no-lsp', '--no-skills', '--no-rules', '--no-context-files', '--no-extensions', '--no-session', '--no-title', '--tools', 'read', '--extension', extension, '--model', 'fixtureprimary/model-primary', '--print', 'Reply with one word.'];
+  const args = ['--no-lsp', '--no-skills', '--no-rules', '--no-context-files', '--no-extensions', '--no-session', '--no-title', '--tools', 'read', '--extension', wrapper, '--model', 'fixtureprimary/model-primary', '--print', 'Reply with one word.'];
   const child = spawn(omp, args, {
     cwd: home, stdio: ['ignore', 'pipe', 'pipe'],
     env: { PATH: binDir + ':/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache'), XDG_DATA_HOME: path.join(home, '.local/share'), PI_CODING_AGENT_DIR: agent, TERSIO_HOME: path.join(home, '.tersio'), TERSIO_HEADROOM_BIN: path.join(binDir, 'headroom'), TERSIO_HEADROOM_PROXY_URL: proxyUrl, PRIMARY_FIXTURE_KEY: 'fixture-primary-token', COMMAND_FIXTURE_KEY: 'fixture-command-token', DO_NOT_TRACK: '1' },
@@ -314,6 +316,7 @@ const proxy = http.createServer((req, res) => {
         proxyRequests: number;
         unchanged: boolean;
       };
+      expect(result.output).toContain('fixture-headroom-loaded');
       expect(result.output).toContain('fixture fallback success');
       expect(result.requests).toContainEqual({
         path: primaryApi === 'openai-responses' ? '/primary/v1/responses' : '/primary/v1/chat/completions',
@@ -328,6 +331,171 @@ const proxy = http.createServer((req, res) => {
     }
   },
   45_000,
+);
+
+// The network namespace prevents the real clients from reaching any non-fixture service.
+test.skipIf(!bwrap || !headroom || !omp || process.platform !== 'linux')(
+  'OMP routes Codex and OpenAI fallback through real Headroom and fails closed when it stops',
+  async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-headroom-e2e-'));
+    const script = path.join(home, 'fixture.cjs');
+    writeFileSync(path.join(home, 'sitecustomize.py'), String.raw`
+import httpx
+original_send = httpx.AsyncClient.send
+async def send(self, request, *args, **kwargs):
+    if request.url.host == "chatgpt.com":
+        request.headers["x-fixture-original-url"] = str(request.url)
+        request.url = httpx.URL("http://127.0.0.1:" + __import__("os").environ["FIXTURE_UPSTREAM_PORT"] + request.url.raw_path.decode())
+    return await original_send(self, request, *args, **kwargs)
+httpx.AsyncClient.send = send
+`);
+    writeFileSync(script, String.raw`
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
+const [omp, headroom, home, node] = process.argv.slice(2);
+const token = 'synthetic.' + Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'synthetic-account' } })).toString('base64url') + '.signature';
+const requests = [];
+let proxyPosts = 0;
+let rejectCodex = false;
+const events = [
+  { type: 'response.created', response: { id: 'r1' } },
+  { type: 'response.output_item.added', output_index: 0, item: { id: 'm1', type: 'message', role: 'assistant', content: [] } },
+  { type: 'response.content_part.added', item_id: 'm1', output_index: 0, content_index: 0, part: { type: 'output_text', text: '' } },
+  { type: 'response.output_text.delta', item_id: 'm1', output_index: 0, content_index: 0, delta: 'FIXTURE_OK' },
+  { type: 'response.output_item.done', output_index: 0, item: { id: 'm1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'FIXTURE_OK' }] } },
+  { type: 'response.completed', response: { id: 'r1', status: 'completed', output: [], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+];
+const upstream = http.createServer((req, res) => {
+  if (req.method !== 'POST') { req.resume(); res.writeHead(200, { 'content-type': 'application/json' }).end('{}'); return; }
+  let body = '';
+  req.on('data', chunk => { body += chunk; });
+  req.on('end', () => {
+    const payload = JSON.parse(body);
+    requests.push({ path: req.url, original: req.headers['x-fixture-original-url'], account: req.headers['chatgpt-account-id'],
+      auth: req.headers.authorization, store: payload.store, stream: payload.stream });
+    if (rejectCodex && req.headers['x-fixture-original-url']) {
+      res.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: 'fixture rejection', type: 'authentication_error', code: 'invalid_api_key' } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+  });
+});
+function listen(server) {
+  server.listen(0, '127.0.0.1');
+  return once(server, 'listening').then(() => server.address().port);
+}
+(async () => {
+  const upstreamPort = await listen(upstream);
+  const reserved = http.createServer();
+  const headroomPort = await listen(reserved);
+  await new Promise(resolve => reserved.close(resolve));
+  const relay = http.createServer((req, res) => {
+    if (req.method === 'POST') proxyPosts++;
+    const target = http.request({ host: '127.0.0.1', port: headroomPort, path: req.url, method: req.method, headers: req.headers }, response => {
+      res.writeHead(response.statusCode, response.headers);
+      response.pipe(res);
+    });
+    target.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+    req.pipe(target);
+  });
+  const relayPort = await listen(relay);
+  const proxyUrl = 'http://127.0.0.1:' + relayPort + '/v1';
+  const agent = path.join(home, 'agent');
+  fs.mkdirSync(agent, { recursive: true });
+  fs.writeFileSync(path.join(agent, 'config.yml'), 'modelRoles:\n  default: openai-codex/gpt-5\nretry:\n  enabled: true\n  modelFallback: true\n  fallbackOn: any\n  fallbackRevertPolicy: never\n  maxRetries: 1\n  baseDelayMs: 1\n  fallbackChains:\n    openai-codex/gpt-5:\n      - fixtureopenai/fixture-model\n');
+  fs.writeFileSync(path.join(agent, 'models.yml'), 'providers:\n  fixtureopenai:\n    api: openai-responses\n    apiKey: FIXTURE_OPENAI_KEY\n    baseUrl: ' + proxyUrl + '\n    models:\n      - id: fixture-model\n        contextWindow: 32768\n        maxTokens: 1024\n');
+  const ext = path.join(home, 'codex.ts');
+  fs.writeFileSync(ext, "import { streamOpenAICodexResponses } from '@oh-my-pi/pi-ai/providers/openai-codex-responses';\nexport default function(pi) { pi.registerProvider('openai-codex', { baseUrl: " + JSON.stringify(proxyUrl) + ", api: 'openai-codex-responses', apiKey: process.env.TOKEN, models: [{ id: 'gpt-5', name: 'Fixture', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 1024 }], stream(model, context, options) { return streamOpenAICodexResponses(model, context, options); } }); }\n");
+  const env = { PATH: [path.dirname(omp), path.dirname(headroom), path.dirname(node), '/usr/bin', '/bin'].join(':'), HOME: home,
+    XDG_CONFIG_HOME: path.join(home, 'config'), XDG_CACHE_HOME: path.join(home, 'cache'), XDG_DATA_HOME: path.join(home, 'data'),
+    PI_CODING_AGENT_DIR: agent, PYTHONPATH: home, PYTHONDONTWRITEBYTECODE: '1', NO_PROXY: '*', no_proxy: '*',
+    HEADROOM_TELEMETRY: 'off', HEADROOM_BEACON: 'off', HEADROOM_EAGER_PRELOAD_TIMEOUT_SECONDS: '0',
+    DO_NOT_TRACK: '1', PI_CODEX_WEBSOCKET: '0', TOKEN: token, FIXTURE_OPENAI_KEY: 'synthetic-openai-key',
+    FIXTURE_UPSTREAM_PORT: String(upstreamPort) };
+  const proxy = spawn(headroom, ['proxy', '--host', '127.0.0.1', '--port', String(headroomPort), '--openai-api-url', 'http://127.0.0.1:' + upstreamPort,
+    '--stateless', '--no-telemetry', '--no-subscription-tracking', '--no-cache', '--no-rate-limit', '--no-embedding-server', '--retry-max-attempts', '1'], { cwd: home, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let errors = '';
+  proxy.stderr.on('data', chunk => { errors = (errors + chunk).slice(-6000); });
+  async function run() {
+    const child = spawn(omp, ['--cwd', home, '--no-extensions', '--no-skills', '--no-rules', '--no-session', '--no-lsp', '--no-judge', '--no-spotlight', '--max-time', '35', '-e', ext, '--model', 'openai-codex/gpt-5', '--api-key', token, '-p', 'Reply with one word.'], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    child.stderr.on('data', chunk => { output += chunk; });
+    const [code] = await once(child, 'close');
+    return { code, output };
+  }
+  try {
+    let ready = false;
+    for (let i = 0; i < 200 && proxy.exitCode === null; i++) {
+      try {
+        const status = await new Promise((resolve, reject) => {
+          const req = http.get('http://127.0.0.1:' + headroomPort + '/livez', res => { res.resume(); resolve(res.statusCode); });
+          req.on('error', reject);
+        });
+        if (status === 200) { ready = true; break; }
+      } catch {}
+      await delay(100);
+    }
+    if (!ready) throw new Error('Headroom failed to start: ' + errors);
+    const primary = await run();
+    const primaryRequests = requests.splice(0);
+    const primaryProxyPosts = proxyPosts; proxyPosts = 0;
+    rejectCodex = true;
+    const fallback = await run();
+    const fallbackRequests = requests.splice(0);
+    const fallbackProxyPosts = proxyPosts; proxyPosts = 0;
+    const closed = once(proxy, 'close');
+    proxy.kill('SIGTERM');
+    await closed;
+    const stopped = await run();
+    process.stdout.write(JSON.stringify({ primary, primaryRequests, primaryProxyPosts, fallback, fallbackRequests, fallbackProxyPosts, stopped, stoppedRequests: requests, stoppedProxyPosts: proxyPosts, token }));
+  } finally {
+    if (proxy.exitCode === null && proxy.signalCode === null) { const closed = once(proxy, 'close'); proxy.kill('SIGTERM'); await closed; }
+    relay.closeAllConnections(); upstream.closeAllConnections();
+    await Promise.all([new Promise(resolve => relay.close(resolve)), new Promise(resolve => upstream.close(resolve))]);
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+`);
+    let child: FixtureChild | undefined;
+    try {
+      child = capture(spawn(bwrap!, [
+        '--unshare-net', '--ro-bind', '/', '/', '--bind', home, home, '--proc', '/proc', '--dev', '/dev',
+        '--chdir', home, '--', process.execPath, script, omp!, headroom!, home, process.execPath,
+      ], {
+        cwd: home, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+        env: { PATH: '/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: path.join(home, 'config'), XDG_CACHE_HOME: path.join(home, 'cache') },
+      }));
+      const result = JSON.parse(await readOutput(child, 'isolated OMP and Headroom', 120_000)) as {
+        primary: { code: number; output: string }; fallback: { code: number; output: string }; stopped: { code: number; output: string };
+        primaryRequests: Array<Record<string, unknown>>; fallbackRequests: Array<Record<string, unknown>>;
+        stoppedRequests: Array<Record<string, unknown>>; primaryProxyPosts: number; fallbackProxyPosts: number; stoppedProxyPosts: number; token: string;
+      };
+      expect(result.primary.code, result.primary.output).toBe(0);
+      expect(result.primary.output).toContain('FIXTURE_OK');
+      expect(result.primaryProxyPosts).toBeGreaterThan(0);
+      expect(result.primaryRequests).toContainEqual(expect.objectContaining({
+        path: '/backend-api/codex/responses', original: 'https://chatgpt.com/backend-api/codex/responses',
+        account: 'synthetic-account', auth: `Bearer ${result.token}`, store: false, stream: true,
+      }));
+      expect(result.fallback.code, `${result.fallback.output}\nRequests: ${JSON.stringify(result.fallbackRequests)}`).toBe(0);
+      expect(result.fallback.output).toContain('FIXTURE_OK');
+      expect(result.fallbackProxyPosts).toBeGreaterThanOrEqual(2);
+      expect(result.fallbackRequests).toContainEqual(expect.objectContaining({ original: 'https://chatgpt.com/backend-api/codex/responses' }));
+      expect(result.fallbackRequests).toContainEqual(expect.objectContaining({ path: '/v1/responses', auth: 'Bearer synthetic-openai-key', stream: true }));
+      expect(result.stopped.code).not.toBe(0);
+      expect(result.stoppedProxyPosts).toBeGreaterThan(0);
+      expect(result.stoppedRequests).toEqual([]);
+    } finally {
+      if (child) await stop(child);
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+  135_000,
 );
 
 test.skipIf(!bwrap || !headroom || process.platform !== 'linux')(
@@ -437,4 +605,245 @@ async function request(route, headers, body) {
     }
   },
   45_000,
+);
+
+// Real OMP + real Tersio extension. The gate is the only path that can reach the mock, and the
+// original endpoint is trapped: a direct attempt is recorded instead of hidden.
+test.skipIf(!bwrap || !headroom || !omp || process.platform !== 'linux')(
+  'OMP session gateway routes Codex and discovery through real Headroom, keeps one child, and warns that fallbacks bypass it',
+  async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-session-gateway-'));
+    const script = path.join(home, 'fixture.cjs');
+    const ompEntry = fileURLToPath(new URL('../../extensions/headroom/omp.ts', import.meta.url));
+    writeFileSync(path.join(home, 'sitecustomize.py'), String.raw`
+import os
+import httpx
+
+original_send = httpx.AsyncClient.send
+
+async def send(self, request, *args, **kwargs):
+    if request.url.host in ("chatgpt.com", "api.anthropic.com"):
+        if request.url.host == "chatgpt.com":
+            request.headers["x-fixture-original-url"] = str(request.url)
+        request.url = httpx.URL("http://127.0.0.1:" + os.environ["FIXTURE_UPSTREAM_PORT"] + request.url.raw_path.decode())
+    return await original_send(self, request, *args, **kwargs)
+
+httpx.AsyncClient.send = send
+`);
+    writeFileSync(script, String.raw`
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const [omp, headroom, extension, home, nodeBin] = process.argv.slice(2);
+const token = 'synthetic.' + Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'synthetic-account' } })).toString('base64url') + '.signature';
+const requests = [];
+const original = [];
+const gatewayChildren = [];
+let rejectPrimary = false;
+let activeOmp = 0;
+const events = text => [
+  { type: 'response.created', response: { id: 'r1' } },
+  { type: 'response.output_item.added', output_index: 0, item: { id: 'm1', type: 'message', role: 'assistant', content: [] } },
+  { type: 'response.content_part.added', item_id: 'm1', output_index: 0, content_index: 0, part: { type: 'output_text', text: '' } },
+  { type: 'response.output_text.delta', item_id: 'm1', output_index: 0, content_index: 0, delta: text },
+  { type: 'response.output_item.done', output_index: 0, item: { id: 'm1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } },
+  { type: 'response.completed', response: { id: 'r1', status: 'completed', output: [], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('');
+const mock = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', chunk => { body += chunk; });
+  req.on('end', () => {
+    const marker = req.headers['x-fixture-original-url'];
+    const record = {
+      method: req.method, path: req.url, marker: marker || null,
+      account: req.headers['chatgpt-account-id'] || null, auth: req.headers.authorization || null,
+    };
+    if (req.method === 'POST') {
+      let payload = {};
+      try { payload = JSON.parse(body); } catch {}
+      record.store = payload.store;
+      record.stream = payload.stream;
+    }
+    requests.push(record);
+    if (req.method === 'HEAD') {
+      res.writeHead(200).end();
+      return;
+    }
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'gpt-5', object: 'model' }], models: [{ id: 'gpt-5' }] }));
+      return;
+    }
+    if (rejectPrimary && marker) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'fixture rejection', type: 'authentication_error', code: 'invalid_api_key' } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(events(marker ? 'FIXTURE_OK' : 'FIXTURE_FALLBACK'));
+  });
+});
+// Any direct Codex request lands here instead of the gate; a bypass must fail the test, not hide.
+const originalServer = http.createServer((req, res) => {
+  original.push({ method: req.method, path: req.url });
+  req.resume();
+  res.writeHead(404).end();
+});
+originalServer.on('upgrade', (req, socket) => {
+  socket.on('error', () => {});
+  original.push({ method: req.method, path: req.url, upgrade: true });
+  socket.destroy();
+});
+function descendants(pid, found) {
+  let tasks = [];
+  try { tasks = fs.readdirSync('/proc/' + pid + '/task'); } catch { return found; }
+  for (const task of tasks) {
+    let children = [];
+    try { children = fs.readFileSync('/proc/' + pid + '/task/' + task + '/children', 'utf8').trim().split(/\s+/).filter(Boolean); } catch {}
+    for (const child of children) {
+      const id = Number(child);
+      if (!id || found.has(id)) continue;
+      found.add(id);
+      descendants(id, found);
+    }
+  }
+  return found;
+}
+(async () => {
+  await new Promise((resolve, reject) => { mock.once('error', reject); mock.listen(0, '127.0.0.1', resolve); });
+  const mockPort = mock.address().port;
+  await new Promise(resolve => { originalServer.listen(0, '127.0.0.1', resolve); });
+  const originalPort = originalServer.address().port;
+  const agent = path.join(home, 'agent');
+  fs.mkdirSync(agent, { recursive: true });
+  fs.mkdirSync(path.join(home, 'tmp'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.tersio'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.tersio', 'settings.json'), JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
+  fs.writeFileSync(path.join(agent, 'models.yml'), 'providers:\n  openai-codex:\n    api: openai-codex-responses\n    apiKey: synthetic\n    baseUrl: http://127.0.0.1:' + originalPort + '/v1\n    models:\n      - id: gpt-5.6-terra\n        contextWindow: 128000\n        maxTokens: 1024\n  fixtureopenai:\n    api: openai-responses\n    apiKey: FIXTURE_OPENAI_KEY\n    baseUrl: http://127.0.0.1:' + mockPort + '/fallback/v1\n    models:\n      - id: fixture-model\n        contextWindow: 32768\n        maxTokens: 1024\n');
+  const directConfig = 'modelRoles:\n  default: openai-codex/gpt-5.6-terra\n';
+  const fallbackConfig = directConfig + 'retry:\n  enabled: true\n  modelFallback: true\n  fallbackOn: any\n  fallbackRevertPolicy: never\n  maxRetries: 1\n  baseDelayMs: 1\n  fallbackChains:\n    openai-codex/gpt-5.6-terra:\n      - fixtureopenai/fixture-model\n';
+  fs.writeFileSync(path.join(agent, 'config.yml'), directConfig);
+  const env = {
+    PATH: [path.dirname(omp), path.dirname(headroom), path.dirname(nodeBin), '/usr/bin', '/bin'].join(':'),
+    HOME: home, TMPDIR: path.join(home, 'tmp'), XDG_CONFIG_HOME: path.join(home, 'config'), XDG_CACHE_HOME: path.join(home, 'cache'), XDG_DATA_HOME: path.join(home, 'data'),
+    PI_CODING_AGENT_DIR: agent, TERSIO_HOME: path.join(home, '.tersio'), TERSIO_HEADROOM_BIN: headroom,
+    PYTHONPATH: home, PYTHONDONTWRITEBYTECODE: '1', NO_PROXY: '*', no_proxy: '*', DO_NOT_TRACK: '1',
+    HEADROOM_TELEMETRY: 'off', HEADROOM_BEACON: 'off', HEADROOM_EAGER_PRELOAD_TIMEOUT_SECONDS: '0',
+    LITELLM_LOCAL_MODEL_COST_MAP: 'True', TOKEN: token, OPENAI_API_KEY: token, FIXTURE_OPENAI_KEY: 'synthetic-openai-key',
+    FIXTURE_UPSTREAM_PORT: String(mockPort),
+  };
+  function run() {
+    return new Promise(resolve => {
+      const child = spawn(omp, ['--cwd', home, '--no-extensions', '--no-skills', '--no-rules', '--no-session', '--no-lsp', '--no-judge', '--no-spotlight', '--max-time', '60', '-e', extension, '--model', 'openai-codex/gpt-5.6-terra', '--api-key', token, '-p', 'Reply with one word.'], {
+        cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      activeOmp = child.pid || 0;
+      let output = '';
+      child.stdout.on('data', chunk => { output += chunk; });
+      child.stderr.on('data', chunk => { output += chunk; });
+      const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 90_000);
+      once(child, 'close').then(([code, signal]) => { clearTimeout(timer); resolve({ code, signal, output }); });
+    });
+  }
+  async function waitFor(predicate) {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && !predicate()) await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  const seen = new Set();
+  const watcher = setInterval(() => {
+    if (!activeOmp) return;
+    let unixTable = '';
+    try { unixTable = fs.readFileSync('/proc/net/unix', 'utf8'); } catch {}
+    for (const pid of descendants(activeOmp, new Set())) {
+      if (seen.has(pid)) continue;
+      let argv = '';
+      try { argv = fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0').filter(Boolean).join(' '); } catch { continue; }
+      if (!argv.includes('proxy') || !argv.includes('--uds')) continue;
+      seen.add(pid);
+      const socket = argv.slice(argv.indexOf('--uds') + 5).trim().split(' ')[0];
+      gatewayChildren.push({ pid, argv, socket, inUnix: socket ? unixTable.includes(socket) : false });
+    }
+    for (const child of gatewayChildren) {
+      if (!child.inUnix && child.socket && unixTable.includes(child.socket)) child.inUnix = true;
+    }
+  }, 25);
+  try {
+    const runA = await run();
+    await waitFor(() => gatewayChildren.length >= 1);
+    const afterA = requests.length;
+    const childrenAfterA = new Set(gatewayChildren.map(gateway => gateway.socket)).size;
+    rejectPrimary = true;
+    fs.writeFileSync(path.join(agent, 'config.yml'), fallbackConfig);
+    const runB = await run();
+    await waitFor(() => gatewayChildren.length >= 2);
+    let logs = '';
+    try {
+      const dir = path.join(home, '.omp', 'logs');
+      for (const name of fs.readdirSync(dir)) logs += fs.readFileSync(path.join(dir, name), 'utf8') + '\n';
+    } catch {}
+    process.stdout.write(JSON.stringify({ runA, runB, requests, original, afterA, childrenAfterA, gatewayChildren, logs, token }));
+  } finally {
+    clearInterval(watcher);
+    mock.closeAllConnections();
+    originalServer.closeAllConnections();
+    await Promise.all([
+      new Promise(resolve => mock.close(resolve)),
+      new Promise(resolve => originalServer.close(resolve)),
+    ]);
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+`);
+    let child: FixtureChild | undefined;
+    try {
+      child = capture(spawn(bwrap!, [
+        '--unshare-net', '--ro-bind', '/', '/', '--bind', home, home,
+        '--proc', '/proc', '--dev', '/dev',
+        '--chdir', home, '--', process.execPath, script, omp!, headroom!, ompEntry, home, process.execPath,
+      ], {
+        cwd: home, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+        env: { PATH: '/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: path.join(home, 'config'), XDG_CACHE_HOME: path.join(home, 'cache') },
+      }));
+      const result = JSON.parse(await readOutput(child, 'isolated OMP session gateway', 150_000)) as {
+        runA: { code: number; output: string }; runB: { code: number; output: string };
+        requests: Array<{ method: string; path: string; marker: string | null; account: string | null; auth: string | null; store?: boolean; stream?: boolean }>;
+        afterA: number; childrenAfterA: number;
+        gatewayChildren: Array<{ pid: number; argv: string; socket: string; inUnix: boolean }>;
+        original: Array<{ method: string; path: string; upgrade?: boolean }>; logs: string; token: string;
+      };
+      // The Codex provider in models.yml points here; any entry means OMP bypassed the gate.
+      expect(result.original, JSON.stringify({
+        runA: result.runA.output, runB: result.runB.output, gatewayChildren: result.gatewayChildren,
+      })).toEqual([]);
+      expect(result.runA.code, result.runA.output).toBe(0);
+      expect(result.runA.output).toContain('FIXTURE_OK');
+      expect(result.runA.output).not.toContain('gateway unavailable');
+      // A late install is the prewarm bypass this test must expose, not hide.
+      expect(result.runA.output).not.toContain('installed after session start');
+      const runARequests = result.requests.slice(0, result.afterA);
+      expect(runARequests).toContainEqual(expect.objectContaining({
+        method: 'POST', marker: 'https://chatgpt.com/backend-api/codex/responses',
+        account: 'synthetic-account', auth: `Bearer ${result.token}`, store: false, stream: true,
+      }));
+      expect(runARequests.some(request => request.method === 'GET' && request.marker)).toBe(true);
+      expect(runARequests.filter(request => request.method === 'POST').every(request => request.marker)).toBe(true);
+      // One gate child per OMP process: session_start must requalify the live gateway, not spawn another.
+      expect(result.childrenAfterA).toBe(1);
+      expect(result.gatewayChildren.every(gateway => gateway.argv.includes('--uds') && gateway.socket)).toBe(true);
+      expect(new Set(result.gatewayChildren.map(gateway => gateway.socket)).size).toBe(2);
+      expect(result.gatewayChildren.some(gateway => gateway.inUnix)).toBe(true);
+      expect(result.runB.code, result.runB.output).toBe(0);
+      expect(result.runB.output).toContain('FIXTURE_FALLBACK');
+      // The fallback is not covered; the warning must say so instead of implying protection.
+      expect(`${result.runB.output}\n${result.logs}`, 'fallback warning missing').toContain('bypass');
+      expect(result.requests.slice(result.afterA)).toContainEqual(expect.objectContaining({
+        method: 'POST', path: '/fallback/v1/responses', marker: null,
+      }));
+    } finally {
+      if (child) await stop(child);
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+  180_000,
 );

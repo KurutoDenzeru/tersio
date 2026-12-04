@@ -9,6 +9,7 @@ import {
   HEADROOM_UPSTREAM_ENV,
   HEADROOM_UPSTREAM_FLAG,
   headroomProxyPort,
+  ompRoutedModelsFiles,
   headroomProxyUrl,
   UPSTREAM_DIALECTS,
   upstreamEntries,
@@ -78,11 +79,14 @@ function flagValue(args: string[], flag: string): string | undefined {
 }
 
 /**
- * The upstreams the running proxy was started with, read from its live argv: the flags it was given,
- * not the saved deployment. A dialect whose flag is absent is left out, which means headroom's public
- * default. Null when no proxy on this port can be read, so nothing about it is proven.
+ * The upstreams the running proxy was started with, read from its live argv and environment,
+ * not the saved deployment. A dialect whose flag and environment are absent is left out only when
+ * headroom's public default is provable. Null when the effective upstream cannot be read safely.
  */
-export function liveHeadroomUpstreams(port: number = headroomProxyPort()): HeadroomUpstreams | null {
+export function liveHeadroomUpstreams(
+  port: number = headroomProxyPort(),
+  required: readonly (keyof HeadroomUpstreams)[] = UPSTREAM_DIALECTS,
+): HeadroomUpstreams | null {
   const pids = inspectHeadroomProxyPids();
   if (pids === null) return null;
   let live: HeadroomUpstreams | null = null;
@@ -92,8 +96,30 @@ export function liveHeadroomUpstreams(port: number = headroomProxyPort()): Headr
     if (args === null || processPort === null) return null;
     if (processPort !== port) continue;
     const current: HeadroomUpstreams = {};
-    for (const dialect of UPSTREAM_DIALECTS) {
-      const url = flagValue(args, HEADROOM_UPSTREAM_FLAG[dialect]);
+    let env: Record<string, string> | undefined;
+    for (const dialect of required) {
+      let url = flagValue(args, HEADROOM_UPSTREAM_FLAG[dialect]);
+      if (!url) {
+        if (process.platform !== 'linux') return null;
+        try {
+          env ??= Object.fromEntries(readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').filter(Boolean).map((entry) => {
+            const at = entry.indexOf('=');
+            return [entry.slice(0, at), entry.slice(at + 1)];
+          }));
+        } catch {
+          return null;
+        }
+        url = env[HEADROOM_UPSTREAM_ENV[dialect]] || (dialect === 'anthropic' ? env.ANTHROPIC_FOUNDRY_BASE_URL : undefined);
+        if (!url && dialect === 'anthropic') {
+          const openai = flagValue(args, HEADROOM_UPSTREAM_FLAG.openai) || env.OPENAI_TARGET_API_URL || 'https://api.openai.com';
+          try {
+            if (new URL(openai).origin !== 'https://api.openai.com' || env.GITHUB_COPILOT_API_URL || env.GITHUB_COPILOT_PROXY_URL) return null;
+          } catch {
+            return null;
+          }
+        }
+      }
+      if (url && sensitiveUpstream(url)) return null;
       if (url) current[dialect] = url;
     }
     if (live && UPSTREAM_DIALECTS.some((dialect) => live![dialect] !== current[dialect])) return null;
@@ -114,13 +140,27 @@ export function inspectHeadroomProxyPids(): number[] | null {
     if (process.platform === 'win32') {
       const script =
         `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter "Name LIKE 'python%' OR Name = 'headroom.exe'" | Where-Object { ${WINDOWS_PROXY_FILTER} } | ForEach-Object { $_.ProcessId }`;
-      return parsePids(
+      const candidates = parsePids(
         execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
           encoding: 'utf8',
           timeout: 8_000,
           windowsHide: true,
         }),
       );
+      const pids: number[] = [];
+      for (const pid of candidates) {
+        const argv = proxyArgvOf(pid);
+        if (argv === null) {
+          try {
+            process.kill(pid, 0);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ESRCH') continue;
+          }
+          return null;
+        }
+        if (isWindowsProxyArgv(argv)) pids.push(pid);
+      }
+      return pids;
     }
     const matches = parsePids(
       execFileSync('pgrep', ['-f', 'headroom(\\.cli)? proxy'], { encoding: 'utf8', timeout: 3_000 }),
@@ -128,7 +168,14 @@ export function inspectHeadroomProxyPids(): number[] | null {
     const pids: number[] = [];
     for (const pid of matches) {
       const python = isPythonProcess(pid);
-      if (python === null) return null;
+      if (python === null) {
+        try {
+          process.kill(pid, 0);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') continue;
+        }
+        return null;
+      }
       if (python) pids.push(pid);
     }
     return pids;
@@ -146,6 +193,14 @@ function isPythonArgv(argv: string[]): boolean {
 function isPythonProcess(pid: number): boolean | null {
   const argv = proxyArgvOf(pid);
   return argv === null ? null : isPythonArgv(argv);
+}
+
+function isWindowsProxyArgv(argv: string[]): boolean {
+  const executable = argv[0]?.split(/[\\/]/).at(-1)?.toLowerCase();
+  if (executable === 'headroom.exe') return argv[1] === 'proxy';
+  if (!/^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(executable ?? '')) return false;
+  return (argv[1] === '-m' && (argv[2] === 'headroom.cli' || argv[2] === 'headroom') && argv[3] === 'proxy') ||
+    (/(?:^|[\\/])headroom(?:\.exe)?$/i.test(argv[1] ?? '') && argv[2] === 'proxy');
 }
 
 /** Split a Windows process command line using the argument quoting rules of the C runtime. */
@@ -216,7 +271,7 @@ function proxyArgvOf(pid: number): string[] | null {
 /** Recheck identity after discovery in case the PID exited and was reused. */
 function currentProxyArgv(pid: number): string[] | null {
   const argv = proxyArgvOf(pid);
-  return argv && (process.platform === 'win32' || isPythonArgv(argv)) ? argv : null;
+  return argv && (process.platform === 'win32' ? isWindowsProxyArgv(argv) : isPythonArgv(argv)) ? argv : null;
 }
 
 /** The `--port` a proxy process was started with, or null when its argv does not say. */
@@ -295,6 +350,15 @@ function withFlag(args: string[], flag: string, value: string): string[] {
   }
   out.push(flag, value);
   return out;
+}
+
+function sensitiveUpstream(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return !!(parsed.username || parsed.password || parsed.search || parsed.hash);
+  } catch {
+    return /[?#@]/.test(url);
+  }
 }
 
 /** The measured floor of a running proxy; below this a machine cannot carry it. */
@@ -468,11 +532,18 @@ async function startRuntime(bin: string, upstreams: HeadroomUpstreams = {}): Pro
     let args = proxyArgsForDeployment(entry?.proxyArgs ?? [], port, upstreams);
     for (const dialect of UPSTREAM_DIALECTS) {
       const url = env[HEADROOM_UPSTREAM_ENV[dialect]];
-      if (url && !flagValue(args, HEADROOM_UPSTREAM_FLAG[dialect])) {
+      if (url && !sensitiveUpstream(url) && !flagValue(args, HEADROOM_UPSTREAM_FLAG[dialect])) {
         args = withFlag(args, HEADROOM_UPSTREAM_FLAG[dialect], url);
       }
     }
     args = withoutTelemetry(args);
+    if (args.some((arg, index) => UPSTREAM_DIALECTS.some((dialect) => {
+      const flag = HEADROOM_UPSTREAM_FLAG[dialect];
+      const url = arg === flag ? args[index + 1] : arg.startsWith(`${flag}=`) ? arg.slice(flag.length + 1) : undefined;
+      return url && sensitiveUpstream(url);
+    }))) {
+      return { ok: false, detail: 'a Headroom upstream URL contains credentials or query parameters and cannot be passed in process arguments' };
+    }
     let spawnFailure = '';
     let child: ChildProcess;
     try {
@@ -670,9 +741,9 @@ export async function releaseHeadroomLease(sessionId: string): Promise<HeadroomR
 
 
 function readyRuntime(upstreams: HeadroomUpstreams, detail: string): HeadroomRuntimeResult {
-  // The saved deployment says nothing about what the running process forwards, so only its live argv counts.
+  // The saved deployment says nothing about what the running process forwards, so only its live process information counts.
   if (!upstreams.openai && !upstreams.anthropic) return { ok: true, detail };
-  const live = liveHeadroomUpstreams();
+  const live = liveHeadroomUpstreams(headroomProxyPort(), upstreamEntries(upstreams).map(([dialect]) => dialect));
   if (live && upstreamMismatches(upstreams, live).length === 0) return { ok: true, detail };
   // The caller names no restart, so the message carries the one action that clears the refusal.
   return {
@@ -683,12 +754,26 @@ function readyRuntime(upstreams: HeadroomUpstreams, detail: string): HeadroomRun
   };
 }
 
+function startupRouteBlock(): HeadroomRuntimeResult | null {
+  try {
+    if (ompRoutedModelsFiles().length === 0) return null;
+    return { ok: false, detail: 'OMP still has Headroom proxy routes; restore those routes before starting the proxy' };
+  } catch {
+    return { ok: false, detail: 'cannot inspect OMP Headroom proxy routes safely' };
+  }
+}
+
 /** Start headroom's runtime once, or report why it could not answer. Concurrent starts use the same lock. */
 export async function ensureHeadroomRuntime(
   bin: string,
   upstreams: HeadroomUpstreams = {},
 ): Promise<HeadroomRuntimeResult> {
+  if (upstreamEntries(upstreams).some(([, url]) => sensitiveUpstream(url))) {
+    return { ok: false, detail: 'a Headroom upstream URL contains credentials or query parameters and cannot be verified safely' };
+  }
   if (await headroomRuntimeUp()) return readyRuntime(upstreams, 'headroom proxy already running');
+  const blocked = startupRouteBlock();
+  if (blocked) return blocked;
   const startLockOwner = acquireStartLock();
   if (startLockOwner === null) {
     const reclaim = `${startLockFile()}.reclaim`;
@@ -707,6 +792,8 @@ export async function ensureHeadroomRuntime(
     // Nothing answers on this port. A proxy that exists anyway is someone's (another port, another
     // tool), so it is never killed from here: starting a second one is what multiplies the memory.
     if (await headroomRuntimeUp()) return readyRuntime(upstreams, 'headroom proxy already running');
+    const blockedAfterLock = startupRouteBlock();
+    if (blockedAfterLock) return blockedAfterLock;
     const port = headroomProxyPort();
     const running = inspectHeadroomProxyPids();
     if (running === null) return { ok: false, detail: 'cannot inspect running headroom proxies safely' };

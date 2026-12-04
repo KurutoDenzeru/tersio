@@ -175,7 +175,11 @@ export function ompProfileModelsFiles(): string[] {
 
 /** Match proxy URLs even in inactive providers and fallback entries. */
 export function configReferencesHeadroomProxy(text: string, port: number = headroomProxyPort()): boolean {
-  for (const line of text.replace(/\\\//g, '/').split(/\r?\n/)) {
+  const withoutComments = text.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|https?:\/\/[^\s"'`,}#]+|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+    (token) => token.startsWith('//') || token.startsWith('/*') ? '' : token,
+  );
+  for (const line of withoutComments.replace(/\\\//g, '/').split(/\r?\n/)) {
     const code = line.replace(/\s+#.*$/, '');
     if (code.trimStart().startsWith('#')) continue;
     for (const match of code.matchAll(/https?:\/\/[^\s"'`,}#]+/g)) {
@@ -279,7 +283,8 @@ function loopbackHost(host: string): boolean {
 function pointsToProxy(baseUrl: string, port: number): boolean {
   try {
     const url = new URL(baseUrl);
-    return loopbackHost(url.hostname) && Number(url.port || 80) === port;
+    const urlPort = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+    return loopbackHost(url.hostname) && (urlPort === port || urlPort === HEADROOM_PORT);
   } catch {
     return false;
   }
@@ -362,7 +367,7 @@ export function restoreOmpGateway(port: number = headroomProxyPort(), file?: str
   let changed = false;
   for (const block of ompProviderBlocks(text)) {
     if (!block.marker || block.markerLine === null || block.baseLine < 0) continue;
-    if (!pointsToProxy(block.baseUrl, port)) continue;
+    if (!/^http:\/\//i.test(block.baseUrl) || !pointsToProxy(block.baseUrl, port)) continue;
     const indent = lines[block.baseLine]!.match(/^\s*/)?.[0] ?? '    ';
     lines[block.baseLine] = `${indent}baseUrl: ${block.marker}`;
     drop.add(block.markerLine);
@@ -374,7 +379,7 @@ export function restoreOmpGateway(port: number = headroomProxyPort(), file?: str
       if (!trimmed.startsWith('baseUrl:')) continue;
       const marker = lines[i - 1]?.trim().match(/^# tersio-headroom-upstream:\s*(.+)$/)?.[1];
       const current = trimmed.slice('baseUrl:'.length).trim().replace(/^['"]|['"]$/g, '');
-      if (marker && pointsToProxy(current, port)) {
+      if (marker && /^http:\/\//i.test(current) && pointsToProxy(current, port)) {
         lines[i] = `${raw.match(/^\s*/)?.[0] ?? '      '}baseUrl: ${marker}`;
         drop.add(i - 1);
       }

@@ -1,11 +1,14 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type http from 'node:http';
+import { handleHeadroomRoutes, type HeadroomRouteCtx } from '../../cli/dashboard-headroom.ts';
 import { fakeExecutable, withHome } from '../helpers/env.ts';
 import { liveHeadroomUpstreams } from '../../extensions/shared/headroom-runtime.ts';
 import { readHeadroomRoute } from '../../extensions/shared/headroom-routing.ts';
 import {
   hasNativeRoute,
+  headroomRestartConflict,
   headroomRoutedHosts,
   inferCodexRootBackup,
   installNativeRoute,
@@ -546,6 +549,57 @@ test('route inspection checks other OMP profiles and propagates invalid profile 
       else process.env.OMP_PROFILE = previous;
     }
   }));
+
+test('residual OMP profiles block proxy starts, even without a live proxy or a requested upstream', () =>
+  withHome((home) => {
+    vi.stubEnv('PI_CODING_AGENT_DIR', path.join(home, '.omp', 'agent'));
+    vi.stubEnv('PI_CONFIG_DIR', '.omp');
+    vi.stubEnv('OMP_PROFILE', undefined);
+    const dir = path.join(home, '.omp', 'profiles', 'work', 'agent');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'models.yml'), 'providers:\n  fallback:\n    baseUrl: http://127.0.0.1:8787/v1\n');
+    for (const live of [null, {}, { openai: 'https://other.example/v1' }]) {
+      expect(headroomRestartConflict('pi', {}, live)).toContain('existing OMP routes');
+    }
+  }));
+
+test('dashboard refuses runtime and route starts but still restores an OMP route', async () => {
+  await withHome(async (home) => {
+    vi.stubEnv('PI_CODING_AGENT_DIR', path.join(home, '.omp', 'agent'));
+    vi.stubEnv('PI_CONFIG_DIR', '.omp');
+    vi.stubEnv('OMP_PROFILE', undefined);
+    vi.stubEnv('TERSIO_HEADROOM_PROXY_URL', PROXY);
+    const bin = fakeExecutable(path.join(home, 'bin'), 'headroom', 'exit 0', 'exit /b 0');
+    vi.stubEnv('TERSIO_HEADROOM_BIN', bin);
+    const dir = path.join(home, '.omp', 'agent');
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'models.yml');
+    writeFileSync(file, 'providers:\n  commandcode:\n    # tersio-headroom-upstream: https://provider.example/v1\n    baseUrl: http://127.0.0.1:8787/v1\n');
+    const ensureRuntime = vi.fn(async () => ({ ok: true, detail: 'started' }));
+    const responses: Array<{ code: number; body: Record<string, unknown> }> = [];
+    let body: Record<string, unknown> = {};
+    const ctx: HeadroomRouteCtx = {
+      json: (_res, code, value) => responses.push({ code, body: value as Record<string, unknown> }),
+      bodyOf: async () => body,
+      spawnHeadroomInstall: () => false,
+      headroomInstallState: () => ({ startedAt: 0, code: null, error: null }),
+      ensureRuntime,
+    };
+    const request = async (url: string) => handleHeadroomRoutes(
+      { url, method: 'POST' } as http.IncomingMessage, {} as http.ServerResponse, ctx,
+    );
+    await request('/api/headroom/runtime');
+    body = { name: 'pi', on: true };
+    await request('/api/headroom/route');
+    expect(ensureRuntime).not.toHaveBeenCalled();
+    expect(responses[0].body.error).toContain('existing OMP routes');
+    expect(responses[1].body.error).toContain('existing OMP routes');
+    body = { name: 'omp', on: false };
+    await request('/api/headroom/route');
+    expect(responses[2].body.ok).toBe(true);
+    expect(readFileSync(file, 'utf8')).toContain('baseUrl: https://provider.example/v1');
+  });
+});
 
 test.skipIf(process.platform === 'win32')('Claude Code uses Headroom own durable writer, not an endpoint swap', () =>
   withHome(async (home) => {

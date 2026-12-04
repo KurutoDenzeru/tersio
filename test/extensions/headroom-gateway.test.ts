@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { ompProfileModelsFiles, ompRoutedModelsFiles, restoreOmpGateway } from '../../extensions/shared/headroom-proxy.ts';
+import { configReferencesHeadroomProxy, ompProfileModelsFiles, ompRoutedModelsFiles, restoreOmpGateway } from '../../extensions/shared/headroom-proxy.ts';
 import { withHome } from '../helpers/env.ts';
 
 beforeEach(() => {
@@ -55,6 +55,54 @@ test('does not overwrite an endpoint changed after routing', () => {
     expect(restoreOmpGateway(8787)).toBe(false);
     expect(readFileSync(file, 'utf8')).toBe(text);
   });
+});
+
+test('preserves HTTPS endpoints changed after routing, including model endpoints', () => {
+  withHome((home) => {
+    const text = `providers:
+  example:
+    # tersio-headroom-upstream: https://provider.example/v1
+    baseUrl: https://127.0.0.1:8787/v1
+`;
+    const file = writeOmp(home, text);
+    expect(restoreOmpGateway(8787)).toBe(false);
+    expect(readFileSync(file, 'utf8')).toBe(text);
+
+    writeFileSync(file, `providers:
+  example:
+    # tersio-headroom-upstream: https://provider.example/v1
+    baseUrl: http://127.0.0.1:8787/v1
+    models:
+    - id: changed
+      # tersio-headroom-upstream: https://model.example/v1
+      baseUrl: https://127.0.0.1:8787/v1
+`);
+    expect(restoreOmpGateway(8787)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toContain('baseUrl: https://127.0.0.1:8787/v1');
+  });
+});
+
+test('finds and restores legacy routes when the current proxy port differs', () => {
+  withHome((home) => {
+    const file = writeOmp(home, 'providers:\n  example:\n    # tersio-headroom-upstream: https://provider.example/v1\n    baseUrl: http://localhost:8787/v1\n');
+    expect(ompRoutedModelsFiles(9999)).toEqual([file]);
+    expect(restoreOmpGateway(9999, file)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toContain('baseUrl: https://provider.example/v1');
+    expect(ompRoutedModelsFiles(9999)).toEqual([]);
+    expect(configReferencesHeadroomProxy('baseUrl: http://localhost:9999/v1', 9999)).toBe(true);
+  });
+});
+
+test('ignores JSONC comments without ignoring live URLs or comment-like strings', () => {
+  const comments = `{
+    // "baseURL": "http://localhost:8787/v1",
+    /* "baseURL": "http://127.0.0.1:9999/v1"
+       "baseURL": "http://localhost:8787/v1" */
+    "note": "a string with // and /* preserved"
+  }`;
+  expect(configReferencesHeadroomProxy(comments, 9999)).toBe(false);
+  expect(configReferencesHeadroomProxy(`${comments}\n{"baseURL":"http:\\/\\/localhost:8787/v1"}`, 9999)).toBe(true);
+  expect(configReferencesHeadroomProxy('{"baseURL":"http://localhost:9999/v1"} // comment', 9999)).toBe(true);
 });
 
 test('all profile routes can be restored without touching a manual route', () => {

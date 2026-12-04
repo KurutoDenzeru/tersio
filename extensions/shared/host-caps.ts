@@ -9,7 +9,7 @@ import { claudeMcpConfigured } from './claude-state.ts';
 
 export type HostId = 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh' | 'codex' | 'claude';
 
-export const OMP_HEADROOM_DISABLED = 'Headroom is disabled for OMP in this version because its upstream cannot be verified before sending';
+export const OMP_HEADROOM_DISABLED = 'Headroom is disabled for OMP models.yml routing because its upstream cannot be verified before sending; use the Headroom session gateway instead';
 
 type McpShape = 'mcpServers' | 'mcp' | 'plugin';
 

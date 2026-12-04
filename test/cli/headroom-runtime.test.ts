@@ -13,6 +13,7 @@ import {
   ensureHeadroomRuntime,
   headroomFitsMachine,
   headroomProxyPids,
+  inspectHeadroomProxyPids,
   headroomProxyPort,
   headroomProxyUrl,
   headroomRuntimeUp,
@@ -256,7 +257,7 @@ test.skipIf(process.platform === 'win32')('finds module and console-script proxy
       expect(headroomProxyPids(65000)).toEqual([moduleProxy.pid]);
       expect(headroomProxyPids(65001)).toEqual([scriptProxy.pid]);
       expect(headroomProxyPids(65002)).toEqual([]);
-      expect(liveHeadroomUpstreams(65000)).toEqual({ openai: 'https://actual.example/v1' });
+      expect(liveHeadroomUpstreams(65000, ['openai'])).toEqual({ openai: 'https://actual.example/v1' });
     } finally {
       moduleProxy.kill('SIGKILL');
       scriptProxy.kill('SIGKILL');
@@ -264,6 +265,99 @@ test.skipIf(process.platform === 'win32')('finds module and console-script proxy
     }
   });
 });
+
+test.skipIf(process.platform !== 'linux')('live Foundry target overrides the public Anthropic default', async () => {
+  await withHome(async (home) => {
+    const previousEnv = process.env;
+    const foundry = 'https://resource.services.ai.azure.com/anthropic';
+    const proxy = spawn('python3', [
+      '-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', '65000',
+      '--openai-api-url', 'https://api.openai.com',
+    ], { stdio: 'ignore', env: { PATH: previousEnv.PATH, ANTHROPIC_FOUNDRY_BASE_URL: foundry } });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true } as Response);
+    try {
+      await once(proxy, 'spawn');
+      const dir = path.join(home, 'bin');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${proxy.pid}\n`, { mode: 0o700 });
+      process.env = {
+        ...isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`),
+        TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:65000/',
+      };
+      expect(liveHeadroomUpstreams(65000)?.anthropic).toBe(foundry);
+      expect((await ensureHeadroomRuntime('unused', { anthropic: 'https://api.anthropic.com' })).ok).toBe(false);
+      expect((await ensureHeadroomRuntime('unused', { anthropic: foundry })).ok).toBe(true);
+    } finally {
+      fetch.mockRestore();
+      proxy.kill('SIGKILL');
+      process.env = previousEnv;
+    }
+  });
+});
+
+test.skipIf(process.platform !== 'linux')('an implicit Anthropic target is not assumed public for Copilot', async () => {
+  await withHome(async (home) => {
+    const previousEnv = process.env;
+    const proxy = spawn('python3', [
+      '-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', '65000',
+      '--openai-api-url', 'https://api.githubcopilot.com',
+    ], { stdio: 'ignore', env: { PATH: previousEnv.PATH } });
+    try {
+      await once(proxy, 'spawn');
+      const dir = path.join(home, 'bin');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${proxy.pid}\n`, { mode: 0o700 });
+      process.env = isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`);
+      expect(liveHeadroomUpstreams(65000, ['anthropic'])).toBeNull();
+      expect(liveHeadroomUpstreams(65000, ['openai'])).toEqual({ openai: 'https://api.githubcopilot.com' });
+    } finally {
+      proxy.kill('SIGKILL');
+      process.env = previousEnv;
+    }
+  });
+});
+
+test.skipIf(process.platform === 'win32')('process discovery skips an exited PID', async () => {
+  await withHome(async (home) => {
+    const previousEnv = process.env;
+    try {
+      const dir = path.join(home, 'bin');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'pgrep'), '#!/bin/sh\nprintf "2147483647\\n"\n', { mode: 0o700 });
+      process.env = isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`);
+      expect(inspectHeadroomProxyPids()).toEqual([]);
+    } finally {
+      process.env = previousEnv;
+    }
+  });
+});
+
+test('startup checks OMP routes again after acquiring the lock', async () => {
+  await withHome(async (home) => {
+    const previousEnv = process.env;
+    const modelFile = path.join(home, '.omp', 'agent', 'models.json');
+    let checks = 0;
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      if (++checks === 3) {
+        mkdirSync(path.dirname(modelFile), { recursive: true });
+        writeFileSync(modelFile, JSON.stringify({ baseUrl: 'http://127.0.0.1:9911/v1' }));
+      }
+      return { ok: false } as Response;
+    });
+    try {
+      process.env = {
+        ...isolatedEnv(home, previousEnv.PATH ?? ''),
+        TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:9911/',
+      };
+      const result = await ensureHeadroomRuntime('unused');
+      expect(result.ok).toBe(false);
+      expect(result.detail).toContain('OMP still has Headroom proxy routes');
+    } finally {
+      fetch.mockRestore();
+      process.env = previousEnv;
+    }
+  });
+}, 10_000);
 
 test('removal lock excludes concurrent runtime operations and releases afterward', async () => {
   await withHome(async () => {
