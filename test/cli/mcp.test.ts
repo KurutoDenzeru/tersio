@@ -73,8 +73,10 @@ describe('the MCP server protocol', () => {
       'tersio_codegraph',
     ]);
     const modesDescription = answer.result.tools.find((tool) => tool.name === 'tersio_modes')?.description;
-    expect(modesDescription).toContain('OMP Headroom session mode is disabled');
-    expect(modesDescription).toContain('Existing OMP proxy routes may still send traffic');
+    expect(modesDescription).toContain('OMP Headroom uses a session-only transport');
+    expect(modesDescription).toContain('OpenAI Completions and Responses, Anthropic Messages, Google Generative AI, and Codex');
+    expect(modesDescription).toContain('permanent OMP routes stay disabled');
+    expect(modesDescription).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
   });
 
   test('resources list what a client can read without a tool call', async () => {
@@ -84,8 +86,8 @@ describe('the MCP server protocol', () => {
     expect(list.result.resources.map((r) => r.uri)).toEqual(['tersio://settings', 'tersio://hosts']);
     const settingsDescription = list.result.resources.find((resource) => resource.uri === 'tersio://settings')?.description;
     expect(settingsDescription).toContain('not current session state');
-    expect(settingsDescription).toContain('OMP Headroom session mode is disabled');
-    expect(settingsDescription).toContain('existing OMP proxy routes may still send traffic');
+    expect(settingsDescription).toContain('OMP Headroom uses a session-only transport');
+    expect(settingsDescription).toContain('permanent OMP routes stay disabled');
     await handleMessage(call(21, 'resources/read', { uri: 'tersio://hosts' }), send);
     const read = sent[1] as { result: { contents: Array<{ mimeType: string; text: string }> } };
     expect(read.result.contents[0]?.mimeType).toBe('application/json');
@@ -246,7 +248,7 @@ describe('the MCP modes tool', () => {
     expect(error?.message).toContain('caveman must be one of');
   });
 
-  test('refuses OMP Headroom activation atomically but preserves shared defaults', async () => {
+  test('saves the OMP session gateway default while preserving shared defaults', async () => {
     await withHome(async (home) => {
       const dir = path.join(home, '.tersio');
       const file = path.join(dir, 'settings.json');
@@ -256,19 +258,23 @@ describe('the MCP modes tool', () => {
       const oldXdg = process.env.XDG_CONFIG_HOME;
       process.env.XDG_CONFIG_HOME = path.join(home, '.config');
       try {
-        const refused = await modes({ host: 'omp', headroom: 'on', caveman: 'full' });
-        expect(refused.error?.message).toContain('Headroom is disabled for OMP');
-        expect(readFileSync(file, 'utf8')).toBe(before);
+        const accepted = await modes({ host: 'omp', headroom: 'on', caveman: 'full' });
+        expect(accepted.error).toBeUndefined();
+        const afterOn = JSON.parse(readFileSync(file, 'utf8'));
+        expect(afterOn.headroomDefault).toBe('off');
+        expect(afterOn.hosts?.omp?.headroomDefault).toBe('on');
+        expect(afterOn.hosts?.pi?.headroomDefault).toBe('on');
+        expect(accepted.text).toContain('session-only transport');
+        expect(accepted.text).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
 
         const configured = await modes({ host: 'omp' });
         expect(configured.text).toContain('headroom=on');
-        expect(configured.text).toContain('Headroom is disabled for OMP');
+        expect(configured.text).toContain('session-only transport');
         expect(configured.text).toContain('configured default only, not current session state');
-        expect(configured.text).toContain('Existing OMP proxy routes may still send traffic');
+        expect(configured.text).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
         const pi = await modes({ host: 'pi' });
         expect(pi.text).toContain('headroom=on');
-        expect(pi.text).not.toContain('Headroom is disabled for OMP');
-        expect(readFileSync(file, 'utf8')).toBe(before);
+        expect(pi.text).not.toContain('session-only transport');
         expect((await modes({ host: 'omp', headroom: 'off' })).error).toBeUndefined();
         const afterOff = JSON.parse(readFileSync(file, 'utf8'));
         expect(afterOff.headroomDefault).toBe('off');
@@ -277,14 +283,14 @@ describe('the MCP modes tool', () => {
 
         const shared = await modes({ headroom: 'on' });
         expect(shared.error).toBeUndefined();
-        expect(shared.text).toContain('Headroom is disabled for OMP');
+        expect(shared.text).toContain('session-only transport');
         expect(shared.text).toContain('configured default only, not current session state');
-        expect(shared.text).toContain('Existing OMP proxy routes may still send traffic');
+        expect(shared.text).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
         expect(JSON.parse(readFileSync(file, 'utf8')).headroomDefault).toBe('on');
         const inherited = await modes({ host: 'omp' });
         expect(inherited.text).toContain('headroom=on');
         expect(inherited.text).toContain('configured default only, not current session state');
-        expect(inherited.text).toContain('Headroom is disabled for OMP');
+        expect(inherited.text).toContain('session-only transport');
       } finally {
         if (oldXdg === undefined) delete process.env.XDG_CONFIG_HOME;
         else process.env.XDG_CONFIG_HOME = oldXdg;

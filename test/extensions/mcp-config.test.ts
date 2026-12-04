@@ -828,3 +828,33 @@ test('OpenCode keeps a JSONC-only Tersio registration and both unrelated Headroo
     expect(tersioMcpConfigured('opencode')).toBe(false);
   });
 });
+
+test.each(['{,}', '{"mcp": {,}}', '{"other": [,]}', '{"other": [1,,]}'])(
+  'OpenCode refuses malformed JSONC %s without changing any config',
+  (invalid) => {
+    withHome((home) => {
+      const dir = path.join(home, '.config', 'opencode');
+      mkdirSync(dir, { recursive: true });
+      const json = path.join(dir, 'opencode.json');
+      const jsonc = path.join(dir, 'opencode.jsonc');
+      const valid = '{"mcp":{"tersio":{"type":"local","command":["tersio","mcp"]},"other":{}}}';
+      writeFileSync(json, valid);
+      writeFileSync(jsonc, invalid);
+      expect(ensureTersioMcp('opencode')).toBe(false);
+      expect(removeTersioMcp('opencode')).toBe(false);
+      expect(readFileSync(json, 'utf8')).toBe(valid);
+      expect(readFileSync(jsonc, 'utf8')).toBe(invalid);
+    });
+  },
+);
+
+test.each(['', ' \n\t'])('OpenCode can install into an empty config: %j', (empty) => {
+  withHome((home) => {
+    const file = path.join(home, '.config', 'opencode', 'opencode.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, empty);
+    expect(ensureTersioMcp('opencode')).toBe(true);
+    expect(JSON.parse(readFileSync(file, 'utf8')).mcp.tersio).toBeDefined();
+    expect(removeTersioMcp('opencode')).toBe(true);
+  });
+});

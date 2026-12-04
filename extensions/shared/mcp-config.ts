@@ -19,21 +19,24 @@ function parseJson(text: string): Record<string, unknown> | null {
     const stripped = text.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (part) =>
       part.startsWith('"') ? part : ' ',
     );
-    const parsed: unknown = JSON.parse(stripped.replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g, (part) =>
-      part.startsWith('"') ? part : '',
-    ));
+    const parsed: unknown = JSON.parse(stripped.replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g, (part, offset: number) => {
+      if (part.startsWith('"')) return part;
+      let previous = offset - 1;
+      while (previous >= 0 && /\s/.test(stripped[previous])) previous--;
+      return previous >= 0 && !'{[,'.includes(stripped[previous]) ? '' : part;
+    }));
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
   } catch {
     return null;
   }
 }
 
-function readJson(file: string): Record<string, unknown> | null {
-  if (!fs.existsSync(file)) return {};
+function readJson(file: string, allowEmpty = false): Record<string, unknown> | null {
   try {
-    return parseJson(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
+    const text = fs.readFileSync(file, 'utf8');
+    return allowEmpty && !text.trim() ? {} : parseJson(text);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null;
   }
 }
 
@@ -143,7 +146,7 @@ function mcpState(host: string): {
   let disabledSource: string | null = null;
   let enabledServers: unknown;
   for (const file of mcpFiles(host)) {
-    const data = readJson(file);
+    const data = readJson(file, host === 'opencode');
     if (!data) return null;
     const section = data[mcpKey(host)];
     if (section !== undefined && (!section || typeof section !== 'object' || Array.isArray(section))) return null;
@@ -196,6 +199,11 @@ export function tersioMcpConfigured(host: string): boolean {
   const file = mcpFile(host);
   if (!file) return false;
   return mcpState(host)?.present ?? false;
+}
+
+/** Whether a file-backed MCP entry is present, or null when its config cannot be inspected. */
+export function tersioMcpConfigState(host: string): boolean | null {
+  return mcpState(host)?.present ?? null;
 }
 
 /** A missing literal launch path, without guessing about PATH, templates, or arbitrary arguments. */
@@ -301,7 +309,7 @@ export function ensureTersioMcp(host: string): boolean {
   const state = mcpState(host);
   if (!state) return false;
   if (state.present) return host === 'omp' ? refreshOmpProfile(file) : true;
-  const data = readJson(file);
+  const data = readJson(file, host === 'opencode');
   if (!data) return false;
   const servers = serverMap(host, data);
   servers[SERVER] = entry(host);
@@ -310,6 +318,7 @@ export function ensureTersioMcp(host: string): boolean {
     return writeIfChanged(file, `${JSON.stringify(data, null, 2)}\n`);
   const key = mcpKey(host);
   const next = editJsonc(file, data, (text) => {
+    if (host === 'opencode' && !text.trim()) return `${JSON.stringify(data, null, 2)}\n`;
     // An existing block is edited entry by entry so the comments inside it survive.
     return findTopLevelKey(text, key)
       ? spliceNestedKey(text, key, SERVER, servers[SERVER])
@@ -382,6 +391,7 @@ export function removeTersioMcp(host: string): boolean {
     } catch {
       return false;
     }
+    if (host === 'opencode' && !before.trim()) continue;
     const data = parseJson(before);
     if (!data) return false;
     const servers = serverMap(host, data);

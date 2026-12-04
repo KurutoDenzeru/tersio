@@ -293,3 +293,52 @@ test.each(['proxy', 'command'] as const)('dashboard removal reports a generic re
     else expect(controls.exec).toHaveBeenCalledOnce();
   });
 });
+
+test.each(['{,}', '{"mcp": null}', '{"mcp": {'])(
+  'OpenCode uninstall preserves the plugin and all MCP files when a config is invalid: %j',
+  async (invalid) => {
+    await withHome(async (home) => {
+      const configHome = path.join(home, 'xdg');
+      vi.stubEnv('XDG_CONFIG_HOME', configHome);
+      const dir = path.join(configHome, 'opencode');
+      const plugin = path.join(dir, 'plugins', 'tersio');
+      const json = path.join(dir, 'opencode.json');
+      const jsonc = path.join(dir, 'opencode.jsonc');
+      const valid = '{"mcp":{"tersio":{"type":"local","command":["tersio","mcp"]},"other":{}}}';
+      mkdirSync(plugin, { recursive: true });
+      writeFileSync(json, valid);
+      writeFileSync(jsonc, invalid);
+      controls.hosts.mockReturnValue([{
+        id: 'opencode', label: 'OpenCode', bin: 'opencode', installCmd: 'install', removeCmd: 'remove',
+        installed: true, declared: null, via: 'tree', version: null, dir: plugin,
+      }]);
+      expect(await runUninstall({ host: 'opencode', yes: true })).toBe(false);
+      expect(existsSync(plugin)).toBe(true);
+      expect(readFileSync(json, 'utf8')).toBe(valid);
+      expect(readFileSync(jsonc, 'utf8')).toBe(invalid);
+      expect(controls.log).toHaveBeenCalledWith(expect.stringContaining('OpenCode MCP entry could not be removed'));
+    });
+  },
+);
+
+test.each(['', ' \n\t'])('OpenCode uninstall skips an empty config file: %j', async (empty) => {
+  await withHome(async (home) => {
+    const configHome = path.join(home, 'xdg');
+    vi.stubEnv('XDG_CONFIG_HOME', configHome);
+    const dir = path.join(configHome, 'opencode');
+    const plugin = path.join(dir, 'plugins', 'tersio');
+    const json = path.join(dir, 'opencode.json');
+    const jsonc = path.join(dir, 'opencode.jsonc');
+    mkdirSync(plugin, { recursive: true });
+    writeFileSync(json, '{"mcp":{"tersio":{"type":"local","command":["tersio","mcp"]},"other":{}}}');
+    writeFileSync(jsonc, empty);
+    controls.hosts.mockReturnValue([{
+      id: 'opencode', label: 'OpenCode', bin: 'opencode', installCmd: 'install', removeCmd: 'remove',
+      installed: true, declared: null, via: 'tree', version: null, dir: plugin,
+    }]);
+    expect(await runUninstall({ host: 'opencode', yes: true })).toBe(true);
+    expect(existsSync(plugin)).toBe(false);
+    expect(JSON.parse(readFileSync(json, 'utf8')).mcp).toEqual({ other: {} });
+    expect(readFileSync(jsonc, 'utf8')).toBe(empty);
+  });
+});

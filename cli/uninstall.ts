@@ -59,7 +59,7 @@ import {
   resolveHostBinary,
 } from '../extensions/shared/utils.ts';
 import { tersioSettingsFile } from '../extensions/shared/plugin-settings.ts';
-import { removeTersioMcp, tersioMcpConfigured } from '../extensions/shared/mcp-config.ts';
+import { removeTersioMcp, tersioMcpConfigState } from '../extensions/shared/mcp-config.ts';
 import {
   headroomRoutedHosts,
   isNativeRouteHost,
@@ -544,7 +544,8 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
         results.push(false);
         continue;
       }
-      if (!shouldDryRun && tersioMcpConfigured('opencode') && !removeTersioMcp('opencode')) {
+      const mcpState = shouldDryRun ? false : tersioMcpConfigState('opencode');
+      if (mcpState === null || (mcpState && !removeTersioMcp('opencode'))) {
         sayTagged('  [warn] OpenCode MCP entry could not be removed');
         results.push(false);
         continue;
