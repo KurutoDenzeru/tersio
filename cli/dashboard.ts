@@ -15,7 +15,7 @@ import net from 'node:net';
 import os from 'node:os';
 import { gzipSync } from 'node:zlib';
 import { readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
-import { opencodeConfigDir, OMP_HEADROOM_DISABLED } from '../extensions/shared/host-caps.ts';
+import { opencodeConfigDir } from '../extensions/shared/host-caps.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CurrencyCode } from './currency.ts';
@@ -57,6 +57,7 @@ import { REMOTE_MARKS } from '../extensions/shared/brand-marks.ts';
 import type { UpdatePrefs } from './dashboard-update.ts';
 import { setUpdatePrefs, startApply, startCheck, startUpdateWatch, updateView } from './dashboard-update.ts';
 import { normalizeComboLevel } from '../extensions/shared/session-state.ts';
+import { OMP_SESSION_HEADROOM_NOTE } from './modes.ts';
 import { detectHosts, dshHome, dshPresent, dshVersionBinary, hostAgentInfo } from './hosts.ts';
 import { checkHostTrees } from './host-tree.ts';
 import {
@@ -876,8 +877,6 @@ function saveDefaults(
     if (body.headroomDefault !== undefined) {
       const v = String(body.headroomDefault);
       if (v !== 'inherit' && !HEADROOM_DEFAULTS.has(v)) return { ok: false, error: 'unknown headroom level' };
-      if (hostScope === 'omp' && (v === 'on' || (v === 'inherit' && (await storedProfile()).headroomDefault === 'on')))
-        return { ok: false, error: `${OMP_HEADROOM_DISABLED}; no settings changed` };
       profile.headroomDefault = v;
       events.push(`Headroom to ${v}`);
       changedFields.push('headroomDefault');
@@ -947,7 +946,9 @@ function saveDefaults(
       recordActivity('mode', title, hostScope ? `Applies to new ${hostScope} sessions.` : 'Applies to new sessions.');
     return {
       ok: true,
-      ...(body.headroomDefault === 'on' && !hostScope ? { warning: OMP_HEADROOM_DISABLED } : {}),
+      ...(body.headroomDefault === 'on' && (!hostScope || hostScope === 'omp')
+        ? { warning: OMP_SESSION_HEADROOM_NOTE }
+        : {}),
       profile: {
         comboDefault: profile.comboDefault,
         cavemanDefault: profile.cavemanDefault,

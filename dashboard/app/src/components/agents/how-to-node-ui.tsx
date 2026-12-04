@@ -1,5 +1,5 @@
 // Node option surfaces: shadcn dialogs for the mode levels, side drawers for hosts and the wrap center. Every control that used to live in the fold panel or the Modes tab lands here.
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { AgentLogo } from "@/components/agent-logos"
 import { Icon } from "@/components/icon"
 import { Button } from "@/components/ui/button"
@@ -175,6 +175,7 @@ function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => void }) {
   const toast = useToast()
   const [current, setCurrent] = useState<DefaultsPayload>(OFF_DEFAULTS)
   const [loaded, setLoaded] = useState(false)
+  const revisions = useRef<Partial<Record<keyof DefaultsPayload, number>>>({})
 
   const load = useCallback(() => {
     fetch("/settings")
@@ -218,9 +219,11 @@ function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => void }) {
 
   const save = (row: (typeof DEFAULT_ROWS_UI)[number], id: string): void => {
     const value: string | boolean = row.field === "rtkDefault" ? id === "on" : id
+    const revision = (revisions.current[row.field] ?? 0) + 1
+    revisions.current[row.field] = revision
     const previous = current[row.field]
     const rollback = (): void => {
-      setCurrent((c) => c[row.field] === value ? { ...c, [row.field]: previous } : c)
+      setCurrent((c) => revisions.current[row.field] === revision ? { ...c, [row.field]: previous } : c)
     }
     setCurrent((c) => ({ ...c, [row.field]: value }))
     void fetch("/settings", {
@@ -248,9 +251,11 @@ function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => void }) {
 
   // The sync interval is one schedule for every agent, so it is saved without a host.
   const saveSync = (id: string): void => {
+    const revision = (revisions.current.codegraphSync ?? 0) + 1
+    revisions.current.codegraphSync = revision
     const previous = current.codegraphSync
     const rollback = (): void => {
-      setCurrent((c) => c.codegraphSync === id ? { ...c, codegraphSync: previous } : c)
+      setCurrent((c) => revisions.current.codegraphSync === revision ? { ...c, codegraphSync: previous } : c)
     }
     setCurrent((c) => ({ ...c, codegraphSync: id }))
     void fetch("/settings", {
@@ -549,11 +554,14 @@ export function HostDrawer({
           {hostId === "omp" && (
             <Alert>
               <Icon name="circle-exclamation-point" className="size-4" />
-              <AlertTitle>Headroom is disabled for OMP</AlertTitle>
+              <AlertTitle>Headroom for OMP is session-only</AlertTitle>
               <AlertDescription>
-                This version cannot verify the upstream before sending. Saved defaults are unchanged.
-                Any existing OMP proxy route remains configured and may send prompts and credentials to the wrong
-                upstream; restore its original endpoint.
+                Turn on the shared Headroom default and a new OMP session uses a session-only transport for
+                supported OpenAI Completions and Responses, Anthropic Messages, Google Generative AI and Codex
+                requests. Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it;
+                routing does not guarantee compression. Permanent OMP routes stay disabled; any existing OMP
+                proxy route remains configured and may send prompts and credentials to the wrong upstream, so
+                restore its original endpoint.
               </AlertDescription>
             </Alert>
           )}
@@ -960,6 +968,7 @@ export function HeadroomDrawer({
 
   const renderRow = (target: HeadroomRouteTarget) => {
     const on = target.routed
+    const canRestoreOmp = target.name === "omp" && on
     const present = target.agentPresent !== false
     const installed = target.agentInstalled === true
     return (
@@ -995,7 +1004,7 @@ export function HeadroomDrawer({
             {on ? routeKind(target) : "off"}
           </span>
         )}
-        {present && !installed ? (
+        {present && !installed && !canRestoreOmp ? (
           <Button
             size="sm"
             variant="outline"
@@ -1010,12 +1019,12 @@ export function HeadroomDrawer({
             )}
             Install
           </Button>
-        ) : !present ? null : (
+        ) : !present && !canRestoreOmp ? null : (
           <span className="relative inline-flex">
             <Switch
               size="sm"
               checked={on}
-              disabled={routeBusy !== null || !headroomInstalled}
+              disabled={routeBusy !== null || (!headroomInstalled && !canRestoreOmp) || (target.name === "omp" && !on)}
               onCheckedChange={(next: boolean) => toggleRoute(target.name, next)}
               aria-label={"Route " + target.label + " through headroom"}
             />
@@ -1083,9 +1092,10 @@ export function HeadroomDrawer({
 
             <p className="m-0 text-[13px] font-semibold">Shared session default</p>
             <p className="m-0 text-[10px] leading-relaxed text-dim">
-              This is a default, not the current session state. Headroom session mode is disabled for
-              OMP because its upstream cannot be verified before sending. Existing OMP proxy routes
-              may still send traffic.
+              This is a default, not the current session state. For OMP it enables a session-only transport
+              for supported OpenAI, Anthropic, Google Generative AI and Codex requests; Vertex, unsupported
+              APIs, judgment and discovery or prewarm requests may bypass it. Compression is not guaranteed.
+              Permanent OMP routes stay disabled. Existing OMP proxy routes may still send traffic.
             </p>
             {health === null ? (
               <Skeleton className="h-8 w-full rounded-md" />

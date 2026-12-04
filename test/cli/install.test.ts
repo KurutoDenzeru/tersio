@@ -275,7 +275,7 @@ test('package manifest declares always-on extensions plus updater feature and se
   expect(manifest.omp?.extensions).toEqual([
     './extensions/caveman/index.ts',
     './extensions/pstack/index.ts',
-    './extensions/headroom/index.ts',
+    './extensions/headroom/omp.ts',
     './extensions/rtk/session.ts',
     './extensions/rtk/filter.ts',
     './extensions/combo/index.ts',
@@ -550,7 +550,7 @@ test('dry run reports the retired copies and removes nothing', () => {
   }
 });
 
-test('OMP rejects Headroom activation without changing defaults or starting the proxy', () => {
+test('OMP saves a session-only Headroom default without a durable route or proxy start', () => {
   const home = tempHome();
   try {
     pluginPresent(home);
@@ -567,9 +567,6 @@ test('OMP rejects Headroom activation without changing defaults or starting the 
       hosts: { omp: { headroomDefault: 'on' }, pi: { headroomDefault: 'off' } },
     });
     const settingsFile = path.join(home, '.tersio', 'settings.json');
-    const settingsBefore = readFileSync(settingsFile, 'utf8');
-    const configBefore = readFileSync(configFile, 'utf8');
-    const packageBefore = readFileSync(packageFile, 'utf8');
     const bin = path.join(home, 'bin');
     const headroom = fakeExecutable(bin, 'headroom', 'printf "%s\\n" "$@" >> headroom-started', 'echo %*>>headroom-started');
     fakeExecutable(bin, 'pgrep', 'exit 1', 'exit /b 1');
@@ -585,41 +582,38 @@ test('OMP rejects Headroom activation without changing defaults or starting the 
       ['--headroom-default', 'on'],
       ['--host', 'omp', '--headroom-default', 'inherit'],
     ]) {
-      const rejected = spawnSync(process.execPath, [installer, 'install', '--yes', ...selection], {
+      const accepted = spawnSync(process.execPath, [installer, 'install', '--yes', ...selection], {
         cwd: root,
         encoding: 'utf8',
-        timeout: 15000,
+        timeout: 30000,
         env: cliEnv(home, { PI_OFFLINE: '1', ...env }),
       });
-      expect(rejected.status, rejected.stderr).toBe(1);
-      expect(rejected.stderr).toContain('Headroom is disabled for OMP');
-      expect(readFileSync(settingsFile, 'utf8')).toBe(settingsBefore);
-      expect(readFileSync(configFile, 'utf8')).toBe(configBefore);
-      expect(readFileSync(packageFile, 'utf8')).toBe(packageBefore);
+      expect(accepted.status, accepted.stderr).toBe(0);
+      // `inherit` has no own default to describe; the shared value carries the gateway.
+      if (!selection.includes('inherit')) expect(accepted.stdout).toContain('session-only transport');
       expect(readFileSync(modelsFile, 'utf8')).toBe(models);
-      expect(existsSync(path.join(pluginExt(home), 'server.ts'))).toBe(false);
       expect(existsSync(path.join(home, 'headroom-started'))).toBe(false);
     }
 
     const existing = runOmpInstall(home, env, '--yes', '--codegraph-default', 'off');
     expect(existing.status, existing.stderr).toBe(0);
-    expect(existing.stdout).toContain('Headroom is disabled for OMP');
+    expect(existing.stdout).toContain('session-only transport');
     expect(existsSync(path.join(home, 'headroom-started'))).toBe(false);
     expect(readFileSync(modelsFile, 'utf8')).toBe(models);
     const preserved = JSON.parse(readFileSync(settingsFile, 'utf8')) as {
       headroomDefault: string;
-      hosts: { omp: { headroomDefault: string }; pi: { headroomDefault: string } };
+      hosts?: { omp?: { headroomDefault?: string }; pi?: { headroomDefault?: string } };
     };
     expect(preserved.headroomDefault).toBe('on');
-    expect(preserved.hosts.omp.headroomDefault).toBe('on');
-    expect(preserved.hosts.pi.headroomDefault).toBe('off');
+    expect(preserved.hosts?.omp?.headroomDefault).not.toBe('on');
+    expect(preserved.hosts?.pi?.headroomDefault).toBe('off');
 
     const disabled = runOmpInstall(home, env, '--yes', '--headroom-default', 'off', '--codegraph-default', 'off');
     expect(disabled.status, disabled.stderr).toBe(0);
     const after = JSON.parse(readFileSync(settingsFile, 'utf8')) as typeof preserved;
     expect(after.headroomDefault).toBe('on');
-    expect(after.hosts.omp.headroomDefault).toBe('off');
-    expect(after.hosts.pi.headroomDefault).toBe('off');
+    expect(after.hosts?.omp?.headroomDefault).toBe('off');
+    expect(after.hosts?.pi?.headroomDefault).toBe('off');
     expect(existsSync(path.join(home, 'headroom-started'))).toBe(false);
   } finally {
     rmTree(home);
@@ -1921,7 +1915,7 @@ const DEAD_ENDPOINTS = {
 };
 
 test.skipIf(process.platform === 'win32')(
-  'a terminal install does not offer unsafe Headroom activation for OMP',
+  'a terminal install saves the OMP session gateway default without a durable route',
   () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-install-headroom-'));
     try {
@@ -1940,20 +1934,6 @@ test.skipIf(process.platform === 'win32')(
         path.join(home, '.omp', 'plugins', 'package.json'),
         JSON.stringify({ dependencies: { '@krtclcdy/tersio': PACKAGE_VERSION } }),
       );
-      const rejected = spawnSync(
-        'python3',
-        ['-c', INSTALL_PTY_PY, process.execPath, installer, '--host', 'omp', '--headroom-default', 'on'],
-        {
-          cwd: root,
-          encoding: 'utf8',
-          timeout: 15000,
-          env: { ...cliEnv(home), ...DEAD_ENDPOINTS, PI_OFFLINE: '1', PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}` },
-        },
-      );
-      expect(rejected.error, 'python3 with pty is available').toBeUndefined();
-      expect(rejected.stdout).toContain('Headroom is disabled for OMP');
-      expect(rejected.stdout).not.toContain('Tersio — what next?');
-      expect(existsSync(path.join(home, '.tersio', 'settings.json'))).toBe(false);
       const result = spawnSync(
         'python3',
         ['-c', INSTALL_PTY_PY, process.execPath, installer, 'install', '--host', 'omp'],
@@ -1965,6 +1945,7 @@ test.skipIf(process.platform === 'win32')(
             ...cliEnv(home),
             ...DEAD_ENDPOINTS,
             PI_OFFLINE: '1',
+            TERSIO_HEADROOM_FORCE: '1',
             TERSIO_HEADROOM_WAIT_MS: '500',
             PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
           },
@@ -1972,14 +1953,15 @@ test.skipIf(process.platform === 'win32')(
       );
       expect(result.error, 'python3 with pty is available').toBeUndefined();
       const screen = result.stdout;
-      expect(screen).not.toMatch(/Headroom is already installed/);
-      expect(screen).toContain('Headroom is disabled for OMP');
+      expect(screen).toMatch(/Headroom is already installed/);
+      expect(screen).toContain('session-only transport');
+      expect(existsSync(path.join(home, 'headroom-started'))).toBe(false);
       const stored = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8')) as Record<
         string,
         unknown
       >;
       const hosts = stored.hosts as Record<string, Record<string, unknown>> | undefined;
-      expect(hosts?.omp?.headroomDefault, `OMP default unchanged; store: ${JSON.stringify(stored)}`).toBeUndefined();
+      expect(hosts?.omp?.headroomDefault, `OMP default saved; store: ${JSON.stringify(stored)}`).toBe('on');
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

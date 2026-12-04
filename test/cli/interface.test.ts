@@ -876,7 +876,12 @@ const PY = [
   'sys.stdout.write(json.dumps(out))',
 ].join('\n');
 
-const havePyte = spawnSync('python3', ['-c', 'import pyte'], { encoding: 'utf8' }).status === 0;
+const pyteLocation = spawnSync(
+  'python3',
+  ['-c', 'import os, pyte; print(os.path.dirname(os.path.dirname(pyte.__file__)))'],
+  { encoding: 'utf8' },
+);
+const havePyte = pyteLocation.status === 0;
 
 /** The visible screen, one string per terminal row. One capture per row count, shared by every test. */
 const screenCache = new Map<number, string[]>();
@@ -891,6 +896,7 @@ function screenAt(rows: number): string[] {
       timeout: 30000,
       env: cliEnv(home, {
         TERM: 'xterm-256color',
+        PYTHONPATH: [pyteLocation.stdout.trim(), process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
         TERSIO_RUNTIME: 'node',
         // Pin the update feed: an available update turns the layout capture into an update prompt.
         TERSIO_UPDATE_URL: registryUrl(version),
@@ -1023,8 +1029,8 @@ describe.skipIf(!havePyte)('menu layout', () => {
 
     expect(titleAt, 'title present').toBeGreaterThan(-1);
     expect(lines[titleAt]).toContain('shared defaults');
-    expect(lines[titleAt]).toContain('OMP Headroom mode disabled');
-    expect(lines[titleAt]).toContain('routes may remain');
+    expect(lines[titleAt]).toContain('Codex session gateway');
+    expect(lines[titleAt]).toContain('routes off');
     expect(comboAt, 'combo present').toBeGreaterThan(titleAt);
     expect(firstOptionAt, 'first option present').toBeGreaterThan(comboAt);
     // Under the title, not the option list, so no radio marker marks it selectable.

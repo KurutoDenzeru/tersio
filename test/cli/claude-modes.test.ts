@@ -80,7 +80,7 @@ describe('Claude mode output', () => {
   });
 });
 
-test('OMP headroom activation is refused without changing defaults for any host', async () => {
+test('OMP headroom activation saves the session gateway default and warns about fallback coverage', async () => {
   await withHome(async (home) => {
     const dir = path.join(home, '.tersio');
     const file = path.join(dir, 'settings.json');
@@ -99,20 +99,22 @@ test('OMP headroom activation is refused without changing defaults for any host'
     try {
       process.exitCode = 0;
       await runModes(['headroom', 'on', '--host', 'omp']);
-      expect(process.exitCode).toBe(1);
-      expect(errors.join('\n')).toContain('Headroom is disabled for OMP');
-      expect(readFileSync(file, 'utf8')).toBe(before);
+      expect(process.exitCode).toBe(0);
+      const afterOn = JSON.parse(readFileSync(file, 'utf8'));
+      expect(afterOn.headroomDefault).toBe('off');
+      expect(afterOn.hosts?.omp?.headroomDefault).toBe('on');
+      expect(afterOn.hosts?.pi?.headroomDefault).toBe('on');
+      expect(lines.at(-1)).toContain('session-only transport');
+      expect(lines.at(-1)).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
 
       process.exitCode = 0;
       await runModes(['headroom', 'status', '--host', 'omp']);
       expect(lines.at(-1)).toContain('headroom=on');
-      expect(lines.at(-1)).toContain('Headroom is disabled for OMP');
+      expect(lines.at(-1)).toContain('session-only transport');
       expect(lines.at(-1)).toContain('configured default only, not current session state');
-      expect(lines.at(-1)).toContain('Existing OMP proxy routes may still send traffic');
       await runModes(['headroom', 'status', '--host', 'pi']);
       expect(lines.at(-1)).toContain('headroom=on');
-      expect(lines.at(-1)).not.toContain('Headroom is disabled for OMP');
-      expect(readFileSync(file, 'utf8')).toBe(before);
+      expect(lines.at(-1)).not.toContain('session-only transport');
       await runModes(['headroom', 'off', '--host', 'omp']);
       const afterOff = JSON.parse(readFileSync(file, 'utf8'));
       expect(afterOff.headroomDefault).toBe('off');
@@ -122,13 +124,13 @@ test('OMP headroom activation is refused without changing defaults for any host'
       await runModes(['headroom', 'on']);
       expect(process.exitCode).toBe(0);
       expect(JSON.parse(readFileSync(file, 'utf8')).headroomDefault).toBe('on');
-      expect(lines.at(-1)).toContain('Headroom is disabled for OMP');
+      expect(lines.at(-1)).toContain('session-only transport');
       expect(lines.at(-1)).toContain('configured default only, not current session state');
-      expect(lines.at(-1)).toContain('Existing OMP proxy routes may still send traffic');
+      expect(lines.at(-1)).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
       await runModes(['headroom', 'status', '--host', 'omp']);
       expect(lines.at(-1)).toContain('headroom=on');
       expect(lines.at(-1)).toContain('configured default only, not current session state');
-      expect(lines.at(-1)).toContain('Headroom is disabled for OMP');
+      expect(lines.at(-1)).toContain('session-only transport');
     } finally {
       console.log = oldLog;
       console.error = oldError;

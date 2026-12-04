@@ -59,6 +59,17 @@ export async function handleHeadroomRoutes(
       ctx.json(res, 400, { ok: false, error: 'headroom is not installed' });
       return true;
     }
+    try {
+      const conflict = headroomRestartConflict('dashboard', {}, liveHeadroomUpstreams());
+      if (conflict) {
+        ctx.json(res, 409, { ok: false, error: conflict });
+        return true;
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      ctx.json(res, 409, { ok: false, error: `Headroom routes could not be inspected: ${detail}` });
+      return true;
+    }
     ctx.json(res, 200, await ctx.ensureRuntime(bin));
     return true;
   }
@@ -103,9 +114,10 @@ export async function handleHeadroomRoutes(
         return true;
       }
       // Headroom forwards each dialect to one upstream; a restart that would strand another routed agent is refused first.
-      const wanted = headroomRouteUpstreams(name);
+      let wanted: HeadroomUpstreams;
       let conflict: string | null;
       try {
+        wanted = headroomRouteUpstreams(name);
         conflict = headroomRestartConflict(name, wanted, liveHeadroomUpstreams());
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);

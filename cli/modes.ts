@@ -12,7 +12,7 @@ import { parseHostArg } from './hosts.ts';
 import type { HostDefaultField, Profile } from './profile.ts';
 import { applyComboPreset, formatProfile, saveHostDefaults, storedProfile, writePluginSettings } from './profile.ts';
 import { normalizeMode } from '../extensions/shared/session-state.ts';
-import { OMP_HEADROOM_DISABLED, type HostId } from '../extensions/shared/host-caps.ts';
+import type { HostId } from '../extensions/shared/host-caps.ts';
 import {
   CODEGRAPH_SYNC_MODES,
   type CodegraphSyncMode,
@@ -51,14 +51,18 @@ function booleanMode(value: string): 'on' | 'off' | null {
     return 'off';
   return null;
 }
+
+/** OMP uses a session-only transport, not a durable route; unsupported traffic can bypass it. */
+export const OMP_SESSION_HEADROOM_NOTE =
+  'OMP Headroom uses a session-only transport for OpenAI Completions and Responses, Anthropic Messages, Google Generative AI, and Codex; discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it; permanent OMP routes stay disabled, and existing routes may still send traffic';
+
 /** Configured defaults are not evidence that an OMP session enabled Headroom. */
 export function formatModesProfile(profile: Profile, host: HostId | null | undefined): string {
   const formatted = formatProfile(profile);
   return profile.headroomDefault === 'on' && (!host || host === 'omp')
-    ? `${formatted}; configured default only, not current session state; ${OMP_HEADROOM_DISABLED}. Existing OMP proxy routes may still send traffic`
+    ? `${formatted}; configured default only, not current session state; ${OMP_SESSION_HEADROOM_NOTE}`
     : formatted;
 }
-
 
 export async function runModes(argv: string[]): Promise<void> {
   let host: HostId | undefined;
@@ -147,11 +151,6 @@ export async function runModes(argv: string[]): Promise<void> {
             : HEADROOM_DEFAULTS;
     if (!toggled || !valid.has(toggled)) {
       console.error(`[fail] invalid ${mode} value: ${value}`);
-      process.exitCode = 1;
-      return;
-    }
-    if (mode === 'headroom' && host === 'omp' && toggled === 'on') {
-      console.error(`[fail] ${OMP_HEADROOM_DISABLED}; no settings changed`);
       process.exitCode = 1;
       return;
     }

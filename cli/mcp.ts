@@ -23,14 +23,13 @@ import { agentStats } from '../extensions/shared/agent-snapshot.ts';
 import { detectHosts } from './hosts.ts';
 import type { HostDefaultField } from './profile.ts';
 import { applyComboPreset, saveHostDefaults, storedProfile, writePluginSettings } from './profile.ts';
-import { formatModesProfile } from './modes.ts';
+import { formatModesProfile, OMP_SESSION_HEADROOM_NOTE } from './modes.ts';
 import { isRangeKey, RANGES } from '../extensions/shared/agent-stats.ts';
 import type { RangeKey } from '../extensions/shared/agent-types.ts';
 import { readHeadroomSavings, readHeadroomStats } from '../extensions/shared/headroom-gain.ts';
 import { headroomProxyUrl } from '../extensions/shared/headroom-proxy.ts';
 import { describeHeadroomRoute, readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
-import type { HostId } from '../extensions/shared/host-caps.ts';
-import { hostCap, OMP_HEADROOM_DISABLED } from '../extensions/shared/host-caps.ts';
+import { hostCap, type HostId } from '../extensions/shared/host-caps.ts';
 import { tersioMcpConfigured, tersioMcpHosts } from '../extensions/shared/mcp-config.ts';
 import { hostOfSessionFile } from '../extensions/shared/usage-ledger.ts';
 import {
@@ -331,7 +330,7 @@ const TOOLS = [
   {
     name: 'tersio_modes',
     description:
-      'Read or set session-start mode defaults; existing sessions keep their saved modes except that OMP Headroom session mode is disabled. Existing OMP proxy routes may still send traffic. Combo applies a preset; each single mode (caveman, rtk, ponytail, pstack, headroom, codegraph) sets one mode; codegraphSync sets the CodeGraph sync interval for every agent. Pass host to scope a mode to one agent.',
+      `Read or set session-start mode defaults; existing sessions keep their saved modes. ${OMP_SESSION_HEADROOM_NOTE}. Combo applies a preset; each single mode (caveman, rtk, ponytail, pstack, headroom, codegraph) sets one mode; codegraphSync sets the CodeGraph sync interval for every agent. Pass host to scope a mode to one agent.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -574,8 +573,6 @@ async function callTool(
       throw new RpcError(-32602, 'codegraphSync applies to every agent; omit host');
     if (asked !== null && want.codegraph !== null && !supportsCodegraph(asked))
       throw new RpcError(-32602, `CodeGraph is not supported for ${asked}`);
-    if (asked === 'omp' && want.headroom === 'on')
-      throw new RpcError(-32602, `${OMP_HEADROOM_DISABLED}; no settings changed`);
     const host = asked as HostId | null;
     return { content: [{ type: 'text', text: await modesText(want, host) }] };
   }
@@ -657,7 +654,7 @@ const RESOURCES = [
   {
     uri: 'tersio://settings',
     name: 'Session defaults',
-    description: 'Stored mode defaults, currency, and dashboard preferences, not current session state. OMP Headroom session mode is disabled; existing OMP proxy routes may still send traffic.',
+    description: `Stored mode defaults, currency, and dashboard preferences, not current session state. ${OMP_SESSION_HEADROOM_NOTE}.`,
     mimeType: 'application/json',
   },
   {

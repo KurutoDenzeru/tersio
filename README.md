@@ -192,7 +192,7 @@ It is display-only — it never enters the model context, so it costs the sessio
 | `/rtk on\|off\|status` | [RTK](https://github.com/rtk-ai/rtk) shell output. Exact bytes skip it. |
 | `/ponytail off\|lite\|full\|ultra\|status` | [Ponytail](https://github.com/DietrichGebert/ponytail) code levels. |
 | `/pstack on\|off\|status` | [pstack](https://github.com/cursor/plugins/tree/main/pstack) rigor mode. Opt-in; `normal mode` clears it. |
-| `/headroom on\|off\|status` | [Headroom](https://github.com/headroomlabs-ai/headroom) compression. Opt-in; Tersio reads its savings and never installs it silently. |
+| `/headroom on\|off\|status` | [Headroom](https://github.com/headroomlabs-ai/headroom) compression. Opt-in; for OMP it enables a session-only transport for supported APIs. Tersio reads its savings and never installs it silently. |
 | `/codegraph on\|off\|status` | [CodeGraph](https://github.com/colbymchenry/codegraph) code search. Opt-in; the sync interval is shared across agents. |
 | `/tersio status [on\|off\|toggle]` | Active modes and combo level. `on`, `off`, or `toggle` shows or hides the footer status line and saves the choice for this agent. |
 | `/tersio update <ponytail\|rtk\|caveman\|all> [--dry-run]` | Update add-ons. |
@@ -201,7 +201,7 @@ It is display-only — it never enters the model context, so it costs the sessio
 
 With RTK enabled, the OMP, pi, and PiG shell hooks block a command if RTK cannot check it or denies it. Commands that RTK identifies as unsupported run unchanged. If RTK is missing, these hooks block shell commands until it is available or RTK is switched off. Native tool results are filtered separately and only when a matching filter can reduce them.
 
-With Headroom enabled in OMP, the extension requests session cancellation when a supported model is not routed or the proxy is unavailable. OMP does not expose a request-specific abort to this hook, so independent side requests and custom transports are not guaranteed to stop. Google Gemini CLI routes cannot currently verify the proxy's actual upstream; Tersio does not create new routes for them and warns on existing routes.
+Headroom reaches OMP through a session-only transport: `/headroom on` starts a dedicated Headroom child for supported OpenAI Completions and Responses, Anthropic Messages, Google Generative AI and Codex requests. Vertex and unsupported APIs, judgment, discovery and prewarm requests may bypass it; routing a request through Headroom does not guarantee compression. The transport ends with the session. Permanent OMP routes stay disabled, so `tersio` does not create or restore them; existing routes remain configured and may still send traffic, so restore their original endpoints.
 
 Headroom's [CCR store](https://docs.headroomlabs.ai/docs/ccr) can retain the original uncompressed content for retrieval; its storage and retention depend on the running proxy's configuration. Persistent [memory](https://docs.headroomlabs.ai/docs/memory) is separate and opt-in in Headroom. Tersio's memory action reads statistics; it does not enable memory. Tersio disables its telemetry and beacon when it starts the proxy directly, but cannot change or verify those settings on a proxy that is already running. Avoid configuring both Tersio and `headroom wrap` to write the same agent's provider routes.
 

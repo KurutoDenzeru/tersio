@@ -84,6 +84,7 @@ import { disableCodeGraphTelemetry, installCodeGraphBundle } from '../extensions
 import { headroomRoutePreflight, headroomRouteUpstreams, routeHostOn } from '../extensions/shared/headroom-routes.ts';
 import type { HostDefaultField, Profile } from './profile.ts';
 import { formatCliStatus, saveHostDefaults, storedProfile, storedProfileSync, writePluginSettings } from './profile.ts';
+import { OMP_SESSION_HEADROOM_NOTE } from './modes.ts';
 import type { CodegraphSyncMode } from '../extensions/shared/plugin-settings.ts';
 import {
   codegraphReachable,
@@ -821,6 +822,11 @@ async function lifecycleHeadroom(host: HostId, enabled: boolean, profile: Profil
       sayTagged(`  [warn] Headroom update failed: ${shortError(e)} — run: headroom update`);
     }
   }
+  if (hostCap(host)?.headroomGateway) {
+    if (!quiet && !dryRun && (enabled || profile.headroomDefault === 'on'))
+      sayTagged(`  🍃 Headroom — ${hostEntry(host).label}: ${OMP_SESSION_HEADROOM_NOTE}`);
+    return;
+  }
   if (dryRun || !headroomHostSupported(host) || (!enabled && profile.headroomDefault !== 'on')) return;
   try {
     const proxyUrl = headroomProxyUrl();
@@ -867,7 +873,7 @@ async function runCommandMenu(): Promise<void> {
     ? `CLI ${PACKAGE_VERSION} → ${newer}; choose all agents or one`
     : 'choose all agents or one; the CLI refreshes with the update';
   const choice = await askInteractiveChoice(
-    `Tersio — what next? (shared defaults; OMP Headroom mode disabled; routes may remain)\n${formatCliStatus(storedProfileSync())}`,
+    `Tersio — what next? (shared defaults; OMP: Codex session gateway; routes off; fallback bypass)\n${formatCliStatus(storedProfileSync())}`,
     [
       {
         value: 'install',
@@ -1321,7 +1327,8 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   }
   // A default the run actually chose (flag, pinned host, or an interactive pick) belongs to that agent; a bare reinstall keeps the shared store.
   const hostExplicit = forcedHost !== undefined || pinned !== undefined || hostChosen;
-  const headroomRefusal = headroomRoutePreflight(targetHost);
+  // A gateway host has no durable route to write, so its preflight refusal must not block the saved default.
+  const headroomRefusal = hostCap(targetHost)?.headroomGateway ? null : headroomRoutePreflight(targetHost);
   if (
     headroomRefusal && !headroomRefusal.ok &&
     (headroomDefaultFlag === 'on' ||
