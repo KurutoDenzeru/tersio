@@ -5,9 +5,12 @@ import { hostIdOf, setExtensionLabel } from '../shared/host.ts';
 import { readStatusVisible, saveStatusVisible } from '../shared/plugin-settings.ts';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { appendUsage } from '../shared/usage-ledger.ts';
 import { runAddonUpdate } from '../shared/updater.ts';
-import { openCommand } from '../shared/utils.ts';
+import { findPackageRoot, ompAgentDir, openCommand } from '../shared/utils.ts';
 import type { ExtensionApi, ExtensionCtx } from '../shared/types.ts';
 
 const HELP = [
@@ -74,6 +77,47 @@ async function openDashboard(pi: ExtensionApi, ctx?: ExtensionCtx): Promise<void
   }
 }
 
+let dashboardStarted = false;
+
+/** The user opted in by wiring `mcp --dashboard`; `--open` separately opts into opening a tab. */
+function dashboardOptIn(): { dashboard: boolean; open: boolean } {
+  const dir = ompAgentDir();
+  const off = { dashboard: false, open: false };
+  if (!dir) return off;
+  try {
+    const config = JSON.parse(readFileSync(path.join(dir, 'mcp.json'), 'utf8')) as {
+      mcpServers?: Record<string, { enabled?: boolean; args?: unknown }>;
+    };
+    const args = Object.values(config.mcpServers ?? {})
+      .filter((server) => server.enabled !== false && Array.isArray(server.args))
+      .flatMap((server) => server.args as unknown[]);
+    return { dashboard: args.includes('--dashboard'), open: args.includes('--open') };
+  } catch {
+    return off;
+  }
+}
+
+function openDashboardTab(url: string): void {
+  const [cmd, argv] = openCommand(url);
+  spawn(cmd, argv, { detached: true, stdio: 'ignore' }).unref();
+}
+
+async function startDashboard(open: boolean): Promise<void> {
+  const port = Number(process.env.TERSIO_DASHBOARD_PORT) || 3456;
+  const url = `http://127.0.0.1:${port}/`;
+  if (await fetch(url, { signal: AbortSignal.timeout(500) }).then((res) => res.ok, () => false)) {
+    if (open) openDashboardTab(url);
+    return;
+  }
+  // A source checkout runs the repository entry; an installed plugin falls back to the CLI on PATH.
+  const source = path.join(findPackageRoot(path.dirname(fileURLToPath(import.meta.url))), 'tersio.ts');
+  const flags = ['dashboard', ...(open ? ['--open'] : [])];
+  const [cmd, argv] = existsSync(source)
+    ? (['bun', [source, ...flags]] as const)
+    : (['tersio', flags] as const);
+  spawn(cmd, [...argv], { detached: true, stdio: 'ignore' }).unref();
+}
+
 export default function tersioCommandsExtension(pi: ExtensionApi): void {
   setExtensionLabel(pi, 'Tersio unified root command');
 
@@ -135,5 +179,16 @@ export default function tersioCommandsExtension(pi: ExtensionApi): void {
       }
       ctx?.ui?.notify?.(`Unknown subcommand: ${sub}.\n${HELP}`, 'warning');
     },
+  });
+
+  // OMP mounts MCP servers lazily; start the opted-in dashboard with the session instead of the first turn.
+  pi.on?.('session_start', (_event, ctx) => {
+    if (dashboardStarted || !ctx?.hasUI || hostIdOf(pi) !== 'omp') return;
+    const optIn = dashboardOptIn();
+    if (!optIn.dashboard) return;
+    dashboardStarted = true;
+    void startDashboard(optIn.open).catch(() => {
+      /* the dashboard is optional and must not break a session */
+    });
   });
 }
