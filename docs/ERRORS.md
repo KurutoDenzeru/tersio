@@ -579,3 +579,18 @@ The entries below are editing and verification discipline. No test, lint rule, o
 **What happened:** I restored Command Code's marked upstream as the OMP provider base URL without `/v1`; subsequent model requests returned 404.
 **Root cause:** The stored upstream was restored without checking how OMP's OpenAI adapters append their endpoint paths or comparing the result with the provider's documented URL.
 **Prevention rule:** Before restoring a provider endpoint, verify the host adapter's path composition against the provider's documented API route, including per-model API differences.
+
+## 2026-12-04 — The harness scope was reported as global without checking the caller
+**What happened:** the session-transport and child-shutdown changes were described as applying to all harnesses. `startCodexGateway` has one caller, `extensions/headroom/index.ts`, reached only from `host === 'omp'` branches, so the fix reaches OMP alone.
+**Root cause:** shared file location was read as shared reachability, and the call graph was not checked before the scope was stated.
+**Prevention rule:** before calling a change global, name every caller of the changed function and the host branch each one sits in. If one caller reaches it, the change is scoped to that harness.
+
+## 2026-12-04 — Doctor slowness was blamed on RTK while the OMP binary read dominated
+**What happened:** doctor took ~8 s per invocation and doctor tests timed out under suite load. The first fix stopped reading the 15.8 MB rtk binary as UTF-8 and changed nothing measurable; the real cost was `readFileSync(ompBin, 'utf8')` on the OMP binary, twice per run.
+**Root cause:** the cause was attributed from a timestamp gap next to the RTK row rather than measured per probe; the OMP binary scan sat in the same awaited batch.
+**Prevention rule:** profile per probe (strace exec timeline, isolated timing) before changing code for a performance cause. A fix that does not move the measured number disproves the hypothesis.
+
+## 2026-12-04 — Push was cleared while `bun run verify` was red
+**What happened:** push was approved with the suite red on `repo-integrity`, arguing the untracked files would fix it after a commit. The gate was only actually verified later, with a temporary Git index.
+**Root cause:** a plausible mechanism was treated as verification, and the gate was reported green from reasoning instead of from a run.
+**Prevention rule:** before clearing a push, run the project's own gate end to end. When the cause is untracked files, verify with `GIT_INDEX_FILE` or after an authorized staging step; never infer green from `git ls-files` semantics.
