@@ -72,6 +72,8 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 const at = args.indexOf('--uds');
 const uds = at >= 0 ? args[at + 1] : null;
+const portAt = args.indexOf('--port');
+const port = portAt >= 0 ? Number(args[portAt + 1]) : 0;
 const logFile = process.env.FIXTURE_GATE_LOG;
 const events = [{"type":"response.created","response":{"id":"r1"}},{"type":"response.output_item.added","output_index":0,"item":{"id":"m1","type":"message","role":"assistant","content":[]}},{"type":"response.content_part.added","item_id":"m1","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}},{"type":"response.output_text.delta","item_id":"m1","output_index":0,"content_index":0,"delta":"FIXTURE_OK"},{"type":"response.output_item.done","output_index":0,"item":{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"FIXTURE_OK"}]}},{"type":"response.completed","response":{"id":"r1","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}];
 const log = (entry) => fs.appendFileSync(logFile, JSON.stringify(entry) + '\\n');
@@ -99,7 +101,7 @@ server.on('upgrade', (req, socket) => {
   log({ kind: 'upgrade', method: req.method, url: req.url });
   socket.destroy();
 });
-server.listen(uds);
+if (uds) server.listen(uds); else server.listen(port, '127.0.0.1');
 `) + `);
   fs.writeFileSync(fake, '#!/bin/sh\\nexec node "' + fakeScript + '" "$@"\\n', { mode: 0o755 });
   const agent = path.join(home, 'agent');

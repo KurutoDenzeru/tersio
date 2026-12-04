@@ -1,10 +1,13 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import {
   chatGptAuthMarker,
   codexRouteDecision,
+  linuxOwnershipCheck,
+  macOwnershipCheck,
   startCodexGateway,
   windowsOwnershipCheck,
 } from '../../extensions/shared/headroom-codex-gateway.ts';
@@ -199,6 +202,47 @@ test('a TCP gate refuses to forward until the connection is proven owned by the 
   });
   expect(unknown.ok).toBe(false);
   expect(unknown.detail).toContain('could not be verified');
+});
+
+test('a fixed TCP port starts the owned child and rejects a conflicting listener before spawn', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-fixed-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const marker = path.join(dir, 'spawned');
+  const bin = path.join(dir, 'marker-headroom');
+  writeFileSync(bin, `#!/bin/sh\ntouch "${marker}"\n`);
+  chmodSync(bin, 0o755);
+  const conflict = await startCodexGateway({ bin, port });
+  expect(conflict.ok).toBe(false);
+  expect(conflict.detail).toContain(`${port} is already in use`);
+  expect(existsSync(marker)).toBe(false);
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  const gate = await gateway(fakeHeadroom(dir), {
+    port,
+    ...(process.platform === 'linux' ? {} : { ownershipCheck: async () => 'owned' as const }),
+  });
+  expect((await gate.fetch('http://headroom.invalid/v1/codex/responses', { method: 'POST', headers: account })).status).toBe(200);
+});
+
+test('Linux ownership rejects missing and ambiguous tuples', async () => {
+  const info = { localAddress: '127.0.0.1', localPort: 8787, remoteAddress: '127.0.0.1', remotePort: 12345 };
+  const row = '0: 0100007F:2253 0100007F:3039 01 00000000:00000000 00:00000000 00000000 1000 0 12345';
+  expect(await linuxOwnershipCheck(info, process.pid, () => 'header\n')).toBe('unverifiable');
+  expect(await linuxOwnershipCheck(info, process.pid, (file) => file === 'net/tcp' ? `header\n${row}\n${row}` : 'header\n')).toBe('unverifiable');
+});
+
+test('macOS ownership checks the complete tuple and fails closed on ambiguity', async () => {
+  const info = { localAddress: '127.0.0.1', localPort: 8787, remoteAddress: '127.0.0.1', remotePort: 12345 };
+  const record = 'p42\nn127.0.0.1:8787->127.0.0.1:12345\n';
+  expect(await macOwnershipCheck(info, 42, () => record)).toBe('owned');
+  expect(await macOwnershipCheck(info, 42, () => record + record)).toBe('unverifiable');
+  expect(await macOwnershipCheck(info, 42, () => record, () => '1')).toBe('owned');
+  expect(await macOwnershipCheck(info, 43, () => record, () => '43')).toBe('owned');
+  expect(await macOwnershipCheck(info, 42, () => 'p42\nn127.0.0.1:8787->127.0.0.1:12346\n')).toBe('unverifiable');
+  expect(await macOwnershipCheck(info, 43, () => record, () => '0')).toBe('unowned');
+  expect(await macOwnershipCheck(info, 42, () => { throw new Error('missing lsof'); })).toBe('unverifiable');
 });
 
 test('closing the transport kills an unresponsive child before the OMP 2000 ms handler limit', async () => {

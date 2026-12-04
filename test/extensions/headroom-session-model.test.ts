@@ -125,6 +125,7 @@ test('a persisted OMP on mode starts the session gateway without rewriting model
     const before = readFileSync(path.join(dir, 'models.yml'), 'utf8');
     const h = await harness(direct, 'on');
     await h.emit('session_start');
+    expect(gateway.startCodexGateway).toHaveBeenCalledWith(expect.objectContaining({ port: 8787 }));
     const result = await h.providers.get('commandcode')!.stream(direct, {}, {});
     expect(result).toBe('ok');
     expect(fetch).toHaveBeenCalledWith('https://provider.example/v1/chat/completions', expect.anything(), direct.baseUrl, 'openai-completions');

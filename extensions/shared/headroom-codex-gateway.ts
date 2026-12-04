@@ -1,9 +1,9 @@
 // Session-only Codex gateway. A dedicated Headroom child serves one private transport; this process
 // owns it, and the OMP provider override points at this gate. No models.yml route, no backups.
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync } from 'node:fs';
 import http from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import net from 'node:net';
@@ -40,10 +40,12 @@ export interface PortTuple {
 
 export interface CodexGatewayOptions {
   bin: string;
-  /** Test seam; production derives it from the platform. */
+  /** Test seam; production OMP binds the Headroom port. */
   transport?: 'uds' | 'tcp';
+  /** Fixed TCP port; absent keeps the random port. */
+  port?: number;
   readyTimeoutMs?: number;
-  /** Test seam for the Windows four-tuple check. */
+  /** Test seam for the TCP four-tuple check. */
   ownershipCheck?: (info: PortTuple) => Promise<ConnectionOwnership>;
 }
 
@@ -225,6 +227,112 @@ export async function windowsOwnershipCheck(
   }
 }
 
+function procAddress(address: string, port: number): string | null {
+  const ipv4 = address.replace(/^::ffff:/i, '').split('.');
+  if (ipv4.length !== 4 || ipv4.some((part) => !/^\d+$/.test(part) || Number(part) > 255)) return null;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const bytes = ipv4.map((part) => Number(part).toString(16).padStart(2, '0')).reverse().join('').toUpperCase();
+  return `${bytes}:${port.toString(16).padStart(4, '0').toUpperCase()}`;
+}
+
+export async function linuxOwnershipCheck(
+  info: PortTuple,
+  childPid: number,
+  readProc: (relPath: string) => string = (relPath) => readFileSync(`/proc/${relPath}`, 'utf8'),
+): Promise<ConnectionOwnership> {
+  const local = procAddress(info.localAddress, info.localPort);
+  const remote = procAddress(info.remoteAddress, info.remotePort);
+  if (!local || !remote || !Number.isSafeInteger(childPid) || childPid <= 0) return 'unverifiable';
+  try {
+    const matches = ['net/tcp', 'net/tcp6'].flatMap((file) => readProc(file).split('\n').slice(1).flatMap((line) => {
+      const fields = line.trim().split(/\s+/);
+      const addresses = file.endsWith('tcp6') ? [`0000000000000000FFFF0000${local}`, `0000000000000000FFFF0000${remote}`] : [local, remote];
+      return fields[1] === addresses[0] && fields[2] === addresses[1] && fields[3] === '01' ? [fields[9]] : [];
+    }));
+    if (matches.length !== 1 || !/^\d+$/.test(matches[0])) return 'unverifiable';
+    const inode = `socket:[${matches[0]}]`;
+    const pids = readdirSync('/proc').filter((name) => /^\d+$/.test(name));
+    let found = false;
+    for (const pid of pids) {
+      let descriptors: string[];
+      try { descriptors = readdirSync(`/proc/${pid}/fd`); } catch { continue; }
+      for (const fd of descriptors) {
+        let link: string;
+        try { link = readlinkSync(`/proc/${pid}/fd/${fd}`); } catch { continue; }
+        if (link !== inode) continue;
+        found = true;
+        let current = Number(pid);
+        for (let depth = 0; depth < 32 && current > 0; depth++) {
+          if (current === childPid) return 'owned';
+          const stat = readProc(`${current}/stat`);
+          const parent = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1];
+          current = Number(parent);
+          if (!Number.isSafeInteger(current)) return 'unverifiable';
+        }
+      }
+    }
+    return found ? 'unowned' : 'unverifiable';
+  } catch {
+    return 'unverifiable';
+  }
+}
+
+export async function macOwnershipCheck(
+  info: PortTuple,
+  childPid: number,
+  runLsof: (argv: string[]) => string = (argv) => execFileSync('lsof', argv, { encoding: 'utf8', timeout: 8_000 }),
+  runPs: (pid: number) => string = (pid) => execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8', timeout: 8_000 }),
+): Promise<ConnectionOwnership> {
+  if (!IP_LITERAL.test(info.localAddress) || !IP_LITERAL.test(info.remoteAddress) ||
+    !Number.isSafeInteger(childPid) || childPid <= 0 ||
+    !Number.isInteger(info.localPort) || info.localPort < 1 || info.localPort > 65535 ||
+    !Number.isInteger(info.remotePort) || info.remotePort < 1 || info.remotePort > 65535) return 'unverifiable';
+  try {
+    const output = runLsof(['-nP', `-iTCP@${info.localAddress}:${info.localPort}`, '-sTCP:ESTABLISHED', '-F', 'pn']);
+    const endpoint = `${info.localAddress}:${info.localPort}->${info.remoteAddress}:${info.remotePort}`;
+    const owners: number[] = [];
+    let pid = 0;
+    for (const line of output.split('\n')) {
+      if (/^p\d+$/.test(line)) pid = Number(line.slice(1));
+      if (line === `n${endpoint}` && pid > 0) owners.push(pid);
+    }
+    if (owners.length !== 1) return 'unverifiable';
+    pid = owners[0];
+    for (let depth = 0; depth < 32 && pid > 0; depth++) {
+      if (pid === childPid) return 'owned';
+      const parent = runPs(pid).trim();
+      if (!/^\d+$/.test(parent)) return 'unverifiable';
+      pid = Number(parent);
+    }
+    return 'unowned';
+  } catch {
+    return 'unverifiable';
+  }
+}
+
+async function defaultOwnershipCheck(info: PortTuple, childPid: number): Promise<ConnectionOwnership> {
+  if (process.platform === 'linux') {
+    // The TCP handshake can finish before the server accepts the socket into its fd table.
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const result = await linuxOwnershipCheck(info, childPid);
+      if (result !== 'unverifiable') return result;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return 'unverifiable';
+  }
+  if (process.platform === 'darwin') return macOwnershipCheck(info, childPid);
+  if (process.platform === 'win32') return windowsOwnershipCheck(info, childPid);
+  return 'unverifiable';
+}
+
+function checkPortAvailable(port: number): Promise<NodeJS.ErrnoException | null> {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once('error', resolve);
+    server.listen(port, '127.0.0.1', () => server.close(() => resolve(null)));
+  });
+}
+
 function copyResponseHeaders(response: IncomingMessage): http.OutgoingHttpHeaders {
   const headers: http.OutgoingHttpHeaders = {};
   for (const [key, value] of Object.entries(response.headers)) {
@@ -237,10 +345,7 @@ function copyResponseHeaders(response: IncomingMessage): http.OutgoingHttpHeader
 
 
 export async function startCodexGateway(options: CodexGatewayOptions): Promise<CodexGatewayResult> {
-  const transport = options.transport ?? (process.platform === 'win32' ? 'tcp' : 'uds');
-  if (transport === 'tcp' && process.platform !== 'win32' && !options.ownershipCheck) {
-    return { ok: false, detail: 'a TCP Headroom gateway cannot be verified on this platform; use a Unix socket' };
-  }
+  const transport = options.transport ?? (options.port !== undefined || process.platform === 'win32' ? 'tcp' : 'uds');
   let dir = '';
   let socketPath = '';
   let port = 0;
@@ -250,10 +355,21 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
       socketPath = path.join(dir, 'headroom.sock');
       if (statSync(dir).mode & 0o077) throw new Error(`the socket directory ${dir} is not private`);
     } else {
-      port = 40_000 + Math.floor(Math.random() * 20_000);
+      port = options.port ?? 40_000 + Math.floor(Math.random() * 20_000);
     }
   } catch (e) {
     return { ok: false, detail: (e as Error).message };
+  }
+  if (transport === 'tcp' && options.port !== undefined) {
+    try {
+      const error = await checkPortAvailable(port);
+      if (error?.code === 'EADDRINUSE') {
+        return { ok: false, detail: `the Headroom gateway port ${port} is already in use; stop the other proxy or set TERSIO_HEADROOM_PROXY_URL` };
+      }
+      if (error) return { ok: false, detail: `the Headroom gateway port ${port} is unavailable: ${error.message}` };
+    } catch (error) {
+      return { ok: false, detail: `the Headroom gateway port ${port} is unavailable: ${(error as Error).message}` };
+    }
   }
 
   const target = transport === 'uds' ? socketPath : String(port);
@@ -325,7 +441,7 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
   const verify: (info: PortTuple) => Promise<ConnectionOwnership> =
     transport === 'uds'
       ? async () => 'owned'
-      : (options.ownershipCheck ?? ((info: PortTuple) => windowsOwnershipCheck(info, child.pid ?? 0)));
+      : (options.ownershipCheck ?? ((info: PortTuple) => defaultOwnershipCheck(info, child.pid ?? 0)));
 
   const connectChild = async (): Promise<{ socket: Socket } | { error: string }> => {
     if (child.exitCode !== null || child.signalCode !== null) return { error: 'the Headroom child has exited' };
@@ -362,7 +478,7 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
       error:
         ownership === 'unowned'
           ? 'the listener on the child port is not the Headroom child; refusing to send credentials'
-          : 'child listener ownership could not be verified; refusing to send credentials',
+          : `child listener ownership could not be verified; refusing to send credentials${process.platform === 'darwin' ? '; verify that lsof is installed and available' : ''}`,
     };
   };
 

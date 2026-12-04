@@ -20,7 +20,7 @@ import { readHeadroomDefault, saveModeState } from '../shared/plugin-settings.ts
 import { resolveHeadroomBinary, setOmpHostPaths } from '../shared/utils.ts';
 import { startCodexGateway } from '../shared/headroom-codex-gateway.ts';
 import type { CodexGateway, CodexStream } from '../shared/headroom-codex-gateway.ts';
-import { headroomHostSupported, headroomProxyUrl, ompRoutedModelsFiles } from '../shared/headroom-proxy.ts';
+import { headroomHostSupported, headroomProxyPort, headroomProxyUrl, ompRoutedModelsFiles } from '../shared/headroom-proxy.ts';
 import type { HeadroomUpstreams } from '../shared/headroom-proxy.ts';
 import type { HeadroomRoute } from '../shared/headroom-routing.ts';
 import { describeHeadroomRoute, readHeadroomRoute, sameProxyEndpoint } from '../shared/headroom-routing.ts';
@@ -214,7 +214,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
     ompGatewayStarting = (async () => {
       try {
         if (!ompGateway) {
-          const started = await startCodexGateway({ bin });
+          const started = await startCodexGateway({ bin, port: headroomProxyPort() });
           if (!started.ok || !started.gateway) {
             restoreCodexWebsocket();
             return { ok: false, detail: started.detail };
