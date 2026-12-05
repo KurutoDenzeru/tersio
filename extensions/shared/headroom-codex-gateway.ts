@@ -11,6 +11,7 @@ import type { Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { withResolvers } from './utils.ts';
+import { headroomProxyPortClaimed } from './headroom-proxy.ts';
 
 export interface CodexGateway {
   childPid: number;
@@ -48,6 +49,10 @@ export interface CodexGatewayOptions {
   port?: number;
   /** Optional read-only dashboard listener, separate from the private child. */
   dashboardPort?: number;
+  /** Port the dashboard moves to when a durable proxy start claims the dashboard port. */
+  dashboardYieldPort?: number;
+  /** Called with the new dashboard URL after that move. */
+  onDashboardMoved?: (url: string) => void;
   /** Test seam for launching a script with an interpreter. */
   argsPrefix?: string[];
   readyTimeoutMs?: number;
@@ -543,12 +548,14 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
 
   let dashboard: http.Server | undefined;
   let dashboardClosing: Promise<void> = Promise.resolve();
-  const dashboardPort = options.dashboardPort;
+  const sharedDashboardPort = options.dashboardPort;
+  let dashboardPort = options.dashboardPort;
   const openDashboard = async (): Promise<string | undefined> => {
     await dashboardClosing;
     if (dashboard || dashboardPort === undefined) return undefined;
     const server = http.createServer((request, response) => {
       response.setHeader('connection', 'close');
+      response.setHeader('x-tersio-omp-dashboard', '1');
       let url: URL;
       try {
         url = new URL(request.url ?? '/', 'http://localhost');
@@ -619,6 +626,31 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
   };
   const warning = await openDashboard();
 
+  // The durable proxy owns the shared port: step aside when its start claims it.
+  let yieldTimer: NodeJS.Timeout | undefined;
+  const yieldDashboardPort = async (): Promise<void> => {
+    const target = options.dashboardYieldPort;
+    if (target === undefined || target === dashboardPort || dashboard === undefined) return;
+    const from = dashboardPort;
+    dashboardPort = target;
+    await closeDashboard();
+    if (await openDashboard()) {
+      dashboardPort = from;
+      await openDashboard();
+      return;
+    }
+    options.onDashboardMoved?.(`http://127.0.0.1:${target}/dashboard/`);
+  };
+  if (options.dashboardYieldPort !== undefined && options.dashboardYieldPort !== sharedDashboardPort) {
+    yieldTimer = setInterval(() => {
+      if (!headroomProxyPortClaimed()) return;
+      if (yieldTimer) clearInterval(yieldTimer);
+      yieldTimer = undefined;
+      void yieldDashboardPort();
+    }, 1_000);
+    yieldTimer.unref();
+  }
+
   child.unref();
   // The diagnostic pipe must not keep an otherwise finished OMP process alive.
   (child.stderr as (typeof child.stderr & { unref?: () => void }))?.unref?.();
@@ -630,6 +662,8 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
     openDashboard,
     closeDashboard,
     close: async () => {
+      if (yieldTimer) clearInterval(yieldTimer);
+      yieldTimer = undefined;
       await closeDashboard();
       await stopChild();
       if (dir) {

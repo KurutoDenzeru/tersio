@@ -11,6 +11,8 @@ import {
   headroomProxyPort,
   ompRoutedModelsFiles,
   headroomProxyUrl,
+  claimHeadroomProxyPort,
+  releaseHeadroomProxyPort,
   UPSTREAM_DIALECTS,
   upstreamEntries,
   upstreamMismatches,
@@ -764,6 +766,31 @@ function startupRouteBlock(): HeadroomRuntimeResult | null {
 }
 
 /** Start headroom's runtime once, or report why it could not answer. Concurrent starts use the same lock. */
+/** True while a Tersio OMP session bridge answers on this port. */
+async function tersioBridgeOn(port: number): Promise<boolean> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/dashboard/`, { signal: AbortSignal.timeout(700) });
+    const ours = res.headers.get('x-tersio-omp-dashboard') === '1';
+    await res.body?.cancel();
+    return ours;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A session bridge (OMP dashboard) on the shared port steps aside when a start claims it. Wait only
+ * for that bridge; a foreign listener is left to the existing failure path.
+ */
+export async function waitForSharedPortRelease(port: number, budgetMs = 8_000): Promise<void> {
+  if (!await tersioBridgeOn(port)) return;
+  const deadline = Date.now() + budgetMs;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (!await tersioBridgeOn(port)) return;
+  }
+}
+
 export async function ensureHeadroomRuntime(
   bin: string,
   upstreams: HeadroomUpstreams = {},
@@ -815,7 +842,16 @@ export async function ensureHeadroomRuntime(
         ? readyRuntime(upstreams, 'headroom proxy was already starting on this port')
         : { ok: false, detail: `a headroom proxy on ${headroomProxyUrl()} never answered` };
     }
-    const result = await startRuntime(bin, upstreams);
+    const result = await (async () => {
+      // A session bridge on the shared port yields it; the claim stays until this start settles.
+      claimHeadroomProxyPort();
+      try {
+        await waitForSharedPortRelease(port);
+        return await startRuntime(bin, upstreams);
+      } finally {
+        releaseHeadroomProxyPort();
+      }
+    })();
     return result.ok ? readyRuntime(upstreams, result.detail) : result;
   } finally {
     releaseStartLock(startLockOwner);

@@ -21,7 +21,7 @@ import { readHeadroomDefault, saveModeState } from '../shared/plugin-settings.ts
 import { isRecord, resolveHeadroomBinary, setOmpHostPaths } from '../shared/utils.ts';
 import { startCodexGateway } from '../shared/headroom-codex-gateway.ts';
 import type { CodexGateway } from '../shared/headroom-codex-gateway.ts';
-import { headroomHostSupported, headroomProxyPort, headroomProxyUrl, ompRoutedModelsFiles } from '../shared/headroom-proxy.ts';
+import { headroomHostSupported, headroomProxyPort, headroomProxyUrl, ompDashboardPort, ompRoutedModelsFiles } from '../shared/headroom-proxy.ts';
 import type { HeadroomUpstreams } from '../shared/headroom-proxy.ts';
 import type { HeadroomRoute } from '../shared/headroom-routing.ts';
 import { describeHeadroomRoute, readHeadroomRoute, sameProxyEndpoint } from '../shared/headroom-routing.ts';
@@ -159,7 +159,14 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     ompGatewayStarting = (async () => {
       try {
         if (!ompGateway) {
-          const started = await startCodexGateway({ bin, dashboardPort: headroomProxyPort() });
+          const started = await startCodexGateway({
+            bin,
+            dashboardPort: headroomProxyPort(),
+            dashboardYieldPort: ompDashboardPort(),
+            onDashboardMoved: (url) => {
+              warnRoute(`Headroom dashboard moved to ${url} so the shared proxy on ${headroomProxyUrl()} can start.`, ompContext);
+            },
+          });
           if (!started.ok || !started.gateway) {
             restoreCodexWebsocket();
             return { ok: false, detail: started.detail };

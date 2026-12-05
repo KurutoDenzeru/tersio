@@ -2,12 +2,55 @@
 // Nothing here starts a proxy; headroom's own install does that.
 import fs from 'node:fs';
 import path from 'node:path';
-import { homeDir, ompAgentDataDir, ompAgentDir as resolveOmpAgentDir, ompHostModelsDb } from './utils.ts';
+import { homeDir, ompAgentDataDir, ompAgentDir as resolveOmpAgentDir, ompHostModelsDb, tersioHome } from './utils.ts';
 import { hostCap, opencodeConfigDir } from './host-caps.ts';
 import { sqliteRead } from './sqlite.ts';
 
 /** Headroom's default proxy port, written into the durable config of the tools its init omits. */
 export const HEADROOM_PORT = 8787;
+
+/** Port a session bridge yields to when the durable proxy claims the shared one. */
+export const OMP_DASHBOARD_PORT = 8790;
+
+export function ompDashboardPort(): number {
+  const raw = process.env.TERSIO_OMP_HEADROOM_DASHBOARD_PORT;
+  const port = raw === undefined ? Number.NaN : Number(raw);
+  return Number.isInteger(port) && port > 0 && port < 65_536 ? port : OMP_DASHBOARD_PORT;
+}
+
+/** A proxy start leaves this claim so a session bridge on the shared port steps aside. */
+export function headroomProxyClaimFile(): string {
+  return path.join(tersioHome(), 'headroom-proxy-request');
+}
+
+export function claimHeadroomProxyPort(): void {
+  try {
+    fs.mkdirSync(path.dirname(headroomProxyClaimFile()), { recursive: true });
+    fs.writeFileSync(headroomProxyClaimFile(), `${process.pid}:${Date.now()}`);
+  } catch {
+    /* a claim that will not write only leaves the bridge where it is */
+  }
+}
+
+export function releaseHeadroomProxyPort(): void {
+  try {
+    fs.rmSync(headroomProxyClaimFile(), { force: true });
+  } catch {
+    /* best effort */
+  }
+}
+
+/** True while the claiming process is alive; a crashed start leaves a stale claim that cannot demote the bridge. */
+export function headroomProxyPortClaimed(): boolean {
+  try {
+    const pid = Number(fs.readFileSync(headroomProxyClaimFile(), 'utf8').split(':', 1)[0]);
+    if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** The URL every reader and writer uses; the override keeps tests and alternate installs off the default port. */
 export function headroomProxyUrl(): string {
