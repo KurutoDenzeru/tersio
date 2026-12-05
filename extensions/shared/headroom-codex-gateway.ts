@@ -1,5 +1,5 @@
-// Session-only Codex gateway. A dedicated Headroom child serves one private transport; this process
-// owns it, and the OMP provider override points at this gate. No models.yml route, no backups.
+// Session-only Headroom compressor. A dedicated child serves one private transport; this process
+// owns it, and the OMP payload hook calls it without replacing providers. No models.yml route, no backups.
 import { execFile, execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { spawn } from 'node:child_process';
@@ -10,15 +10,16 @@ import net from 'node:net';
 import type { Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { Readable } from 'node:stream';
-import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
+import { withResolvers } from './utils.ts';
 
 export interface CodexGateway {
   childPid: number;
-  /** Fetch through the owned child, without an externally reachable adapter listener. */
-  fetch(input: RequestInfo | URL, init: RequestInit | undefined, upstream?: string, api?: string): Promise<Response>;
+  /** Compress through the owned child without exposing inference forwarding. */
+  compress(payload: Record<string, unknown>, model: string, signal?: AbortSignal, sessionId?: string): Promise<Record<string, unknown>>;
   /** False once the child exited; requests already fail closed, and the caller may start a new gate. */
   alive?: () => boolean;
+  openDashboard?(): Promise<string | undefined>;
+  closeDashboard?(): Promise<void>;
   /** Close the gate and its child. Production leaves it open for the life of the process. */
   close(): Promise<void>;
 }
@@ -26,6 +27,7 @@ export interface CodexGateway {
 export interface CodexGatewayResult {
   ok: boolean;
   detail: string;
+  warning?: string;
   gateway?: CodexGateway;
 }
 
@@ -40,74 +42,19 @@ export interface PortTuple {
 
 export interface CodexGatewayOptions {
   bin: string;
-  /** Test seam; production OMP binds the Headroom port. */
+  /** Test seam; production OMP uses a private child transport. */
   transport?: 'uds' | 'tcp';
   /** Fixed TCP port; absent keeps the random port. */
   port?: number;
+  /** Optional read-only dashboard listener, separate from the private child. */
+  dashboardPort?: number;
+  /** Test seam for launching a script with an interpreter. */
+  argsPrefix?: string[];
   readyTimeoutMs?: number;
   /** Test seam for the TCP four-tuple check. */
   ownershipCheck?: (info: PortTuple) => Promise<ConnectionOwnership>;
 }
 
-const ALLOWED_PATHS = [/^\/v1\/models\/?[^/]*$/, /^\/v1\/codex\/responses(\/.*)?$/];
-
-/** The gate forwards Codex Responses and ChatGPT model discovery, and nothing else. */
-export function codexRouteDecision(
-  method: string,
-  url: string,
-  headers: Record<string, string | string[] | undefined>,
-): { ok: true; path: string } | { ok: false; reason: string } {
-  for (const name of Object.keys(headers)) {
-    if (name.toLowerCase().startsWith('x-headroom-')) {
-      return { ok: false, reason: `refusing the ${name} header; this gate accepts no upstream override` };
-    }
-  }
-  if (!chatGptAuthMarker(headers)) {
-    return { ok: false, reason: 'refusing an OpenAI request without a ChatGPT account marker; it would not stay on ChatGPT' };
-  }
-  const pathname = url.split('?')[0] ?? '';
-  if (method === 'GET' && pathname === '/v1/codex/models') return { ok: true, path: '/v1/models' };
-  if (!ALLOWED_PATHS.some((pattern) => pattern.test(pathname))) {
-    return { ok: false, reason: `refusing ${method} ${pathname}; only Codex Responses and model discovery reach Headroom` };
-  }
-  if (method !== 'GET' && method !== 'POST') return { ok: false, reason: `refusing ${method} ${pathname}` };
-  return { ok: true, path: pathname };
-}
-
-function headerValue(headers: Record<string, string | string[] | undefined>, name: string): string {
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() !== name) continue;
-    return Array.isArray(value) ? (value[0] ?? '') : (value ?? '');
-  }
-  return '';
-}
-
-/**
- * A ChatGPT account header, or an unverified JWT claim that makes Headroom choose ChatGPT. The claim
- * is only a routing hint; a forged one sends the request to ChatGPT, which rejects the token, never
- * to another upstream.
- */
-export function chatGptAccountId(headers: Record<string, string | string[] | undefined>): string {
-  const declared = headerValue(headers, 'chatgpt-account-id').trim();
-  if (declared) return declared;
-  const authorization = headerValue(headers, 'authorization');
-  const match = /^Bearer\s+([^\s.]+)\.([^\s.]+)\./.exec(authorization);
-  if (!match) return '';
-  try {
-    const payload = JSON.parse(Buffer.from(match[2]!, 'base64url').toString('utf8')) as Record<string, unknown>;
-    if (typeof payload.chatgpt_account_id === 'string') return payload.chatgpt_account_id;
-    const auth = payload['https://api.openai.com/auth'];
-    if (!auth || typeof auth !== 'object') return '';
-    const id = (auth as Record<string, unknown>).chatgpt_account_id;
-    return typeof id === 'string' ? id : '';
-  } catch {
-    return '';
-  }
-}
-
-export function chatGptAuthMarker(headers: Record<string, string | string[] | undefined>): boolean {
-  return chatGptAccountId(headers) !== '';
-}
 
 function childArgv(transport: 'uds' | 'tcp', target: string): string[] {
   const args = ['proxy', '--no-telemetry'];
@@ -117,7 +64,7 @@ function childArgv(transport: 'uds' | 'tcp', target: string): string[] {
 }
 
 /** A deterministic child: only the environment it needs, and none of Headroom's upstream overrides. */
-function childEnv(): NodeJS.ProcessEnv {
+function childEnv(transport: 'uds' | 'tcp'): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
@@ -133,6 +80,8 @@ function childEnv(): NodeJS.ProcessEnv {
   env.HEADROOM_SKIP_UPSTREAM_CHECK = '1';
   env.HEADROOM_COMPRESSION_CACHE_MB = '16';
   env.HEADROOM_COMPRESSION_CACHE_MAX_SESSIONS = '50';
+  // Headroom treats Unix sockets as non-loopback; the 0700 socket directory is the access boundary.
+  if (transport === 'uds') env.HEADROOM_COMPRESS_ALLOW_REMOTE = '1';
   return env;
 }
 
@@ -146,7 +95,7 @@ function shortSocketDir(): string {
 }
 
 function requestReady(target: { socketPath: string } | { port: number }, timeoutMs = 1_000): Promise<boolean> {
-  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const { promise, resolve } = withResolvers<boolean>();
   {
     const req =
       'socketPath' in target
@@ -244,11 +193,20 @@ export async function linuxOwnershipCheck(
   const remote = procAddress(info.remoteAddress, info.remotePort);
   if (!local || !remote || !Number.isSafeInteger(childPid) || childPid <= 0) return 'unverifiable';
   try {
-    const matches = ['net/tcp', 'net/tcp6'].flatMap((file) => readProc(file).split('\n').slice(1).flatMap((line) => {
-      const fields = line.trim().split(/\s+/);
-      const addresses = file.endsWith('tcp6') ? [`0000000000000000FFFF0000${local}`, `0000000000000000FFFF0000${remote}`] : [local, remote];
-      return fields[1] === addresses[0] && fields[2] === addresses[1] && fields[3] === '01' ? [fields[9]] : [];
-    }));
+    const matches = ['net/tcp', 'net/tcp6'].flatMap((file) => {
+      let table: string;
+      try {
+        table = readProc(file);
+      } catch (error) {
+        if (file === 'net/tcp6' && (error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw error;
+      }
+      return table.split('\n').slice(1).flatMap((line) => {
+        const fields = line.trim().split(/\s+/);
+        const addresses = file.endsWith('tcp6') ? [`0000000000000000FFFF0000${local}`, `0000000000000000FFFF0000${remote}`] : [local, remote];
+        return fields[1] === addresses[0] && fields[2] === addresses[1] && fields[3] === '01' ? [fields[9]] : [];
+      });
+    });
     if (matches.length !== 1 || !/^\d+$/.test(matches[0])) return 'unverifiable';
     const inode = `socket:[${matches[0]}]`;
     const pids = readdirSync('/proc').filter((name) => /^\d+$/.test(name));
@@ -375,8 +333,8 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
   const target = transport === 'uds' ? socketPath : String(port);
   let child: ChildProcess;
   try {
-    child = spawn(options.bin, childArgv(transport, target), {
-      env: childEnv(),
+    child = spawn(options.bin, [...(options.argsPrefix ?? []), ...childArgv(transport, target)], {
+      env: childEnv(transport),
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
     });
@@ -402,7 +360,7 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
       process.removeListener('exit', killChildOnExit);
       return Promise.resolve();
     }
-    const { promise, resolve } = Promise.withResolvers<void>();
+    const { promise, resolve } = withResolvers<void>();
     const onExit = (): void => resolve();
     child.once('exit', onExit);
     killChild();
@@ -482,82 +440,76 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
     };
   };
 
-  const ownedFetch = async (input: RequestInfo | URL, init: RequestInit | undefined, upstream?: string, api?: string): Promise<Response> => {
-    const request = new Request(input, init);
-    if (request.headers.has('upgrade')) throw new Error('Headroom: websocket upgrades are not supported by the session transport');
-    const url = new URL(request.url);
-    const originalPath = url.pathname;
-    if (upstream) {
-      const base = new URL(upstream);
-      if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password ||
-        ['localhost', '127.0.0.1', '[::1]', '::1'].includes(base.hostname) || url.origin !== base.origin) {
-        throw new Error('Headroom: refusing an untrusted provider endpoint');
-      }
-      if (api === 'openrouter' && request.method === 'GET') {
-        // Native OpenRouter Responses asks for the generation record after an empty terminal stop.
-        const generation = `${base.pathname.replace(/\/$/, '')}/generation`;
-        if (url.pathname !== generation || url.searchParams.size !== 1 || !url.searchParams.get('id')) {
-          throw new Error('Headroom: unsupported OpenRouter lookup path');
-        }
-      } else {
-        if (request.method !== 'POST') throw new Error('Headroom: unsupported provider request method');
-        if (api === 'openai-completions' && originalPath.endsWith('/chat/completions')) url.pathname = '/v1/chat/completions';
-        else if (api === 'openrouter' && originalPath.endsWith('/chat/completions')) url.pathname = '/v1/chat/completions';
-        else if (api === 'openai-responses' && originalPath.endsWith('/responses')) url.pathname = '/v1/responses';
-        else if (api === 'openrouter' && originalPath.endsWith('/responses')) url.pathname = '/v1/responses';
-        else if (api === 'anthropic-messages' && originalPath.endsWith('/v1/messages')) url.pathname = '/v1/messages';
-        else if (api === 'google-generative-ai' && /\/v1beta\/models\/[^/]+:streamGenerateContent$/.test(originalPath))
-          url.pathname = originalPath.slice(originalPath.lastIndexOf('/v1beta/models/'));
-        else throw new Error('Headroom: unsupported provider inference path');
-      }
-    } else {
-      const decision = codexRouteDecision(request.method, `${url.pathname}${url.search}`, Object.fromEntries(request.headers));
-      if (!decision.ok) throw new Error(`Headroom: ${decision.reason}`);
-      url.pathname = decision.path;
-    }
+
+  const compress: CodexGateway['compress'] = async (payload, model, signal, sessionId) => {
+    signal?.throwIfAborted();
+    const deadline = AbortSignal.timeout(15_000);
+    const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const shapes = (['messages', 'input', 'contents'] as const).filter((key) => key in payload);
+    if (shapes.length !== 1) throw new Error('Headroom: unsupported or ambiguous compression request shape');
+    const key = shapes[0];
+    const wireShape = key === 'input' ? 'openai_responses' : key === 'contents' ? 'gemini' : 'messages';
+    const requestModel = typeof payload.model === 'string' ? payload.model : model;
+    const body = JSON.stringify({
+      ...payload,
+      model: requestModel,
+      config: sessionId ? { session_id: sessionId } : {},
+      gateway: { can_redrive: false, can_relay_response: false },
+    });
     const connected = await connectChild();
     if ('error' in connected) throw new Error(`Headroom: ${connected.error}`);
-    const headers: http.OutgoingHttpHeaders = {};
-    request.headers.forEach((value, name) => {
-      if (!['host', 'connection', 'content-length', 'transfer-encoding'].includes(name) &&
-        !name.startsWith('x-headroom-')) headers[name] = value;
-    });
-    if (upstream) {
-      const base = new URL(upstream);
-      if (api === 'openai-completions' || api === 'openai-responses' || api === 'openrouter') {
-        headers['x-headroom-base-url'] = base.origin;
-        if (api !== 'openrouter' || request.method === 'POST') headers['x-headroom-original-path'] = originalPath;
-      } else {
-        headers['x-headroom-base-url'] = `${base.origin}${originalPath.slice(0, originalPath.length - url.pathname.length)}`;
-      }
-    } else {
-      const account = chatGptAccountId(Object.fromEntries(request.headers));
-      if (account) headers['chatgpt-account-id'] = account;
+    if (requestSignal.aborted) {
+      connected.socket.destroy();
+      requestSignal.throwIfAborted();
     }
     const agent = new http.Agent({ keepAlive: false });
     agent.createConnection = () => connected.socket;
-    const { promise, resolve, reject } = Promise.withResolvers<Response>();
-    const outbound = http.request({
-      ...connectOptions(`${url.pathname}${url.search}`, request.method),
+    const { promise, resolve, reject } = withResolvers<unknown>();
+    const request = http.request({
+      ...connectOptions('/v1/compress', 'POST'),
       agent,
-      headers,
-      signal: request.signal,
+      headers: { 'content-type': 'application/json' },
+      signal: requestSignal,
     }, (response) => {
-      const resultHeaders = new Headers();
-      for (const [name, value] of Object.entries(copyResponseHeaders(response))) {
-        if (Array.isArray(value)) for (const item of value) resultHeaders.append(name, String(item));
-        else if (value !== undefined) resultHeaders.set(name, String(value));
+      if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
+        response.resume();
+        reject(new Error(`Headroom: compression returned HTTP ${response.statusCode ?? 502}`));
+        return;
       }
-      const status = response.statusCode ?? 502;
-      const body = request.method === 'HEAD' || [204, 205, 304].includes(status)
-        ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>;
-      resolve(new Response(body, { status, statusText: response.statusMessage, headers: resultHeaders }));
+      const chunks: Buffer[] = [];
+      response.on('data', (chunk: Buffer) => chunks.push(chunk));
+      response.on('error', reject);
+      response.on('aborted', () => reject(new Error('Headroom: compression response aborted')));
+      response.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+        catch { reject(new Error('Headroom: compression returned malformed JSON')); }
+      });
     });
-    outbound.on('error', reject);
+    request.on('error', reject);
     connected.socket.resume();
-    if (request.body) Readable.fromWeb(request.body as NodeReadableStream).pipe(outbound);
-    else outbound.end();
-    return promise;
+    request.end(body);
+    const result = await promise;
+    requestSignal.throwIfAborted();
+    if (!result || typeof result !== 'object' || Array.isArray(result)) {
+      throw new Error('Headroom: invalid compression response');
+    }
+    const response = result as Record<string, unknown>;
+    if (response.wire_shape !== wireShape || !Array.isArray(response.obligations) || response.obligations.length !== 0 ||
+      !response.headers || typeof response.headers !== 'object' || Array.isArray(response.headers) ||
+      Object.keys(response.headers).length !== 0 || !response.body || typeof response.body !== 'object' ||
+      Array.isArray(response.body) || !(key in response.body) ||
+      (response.body as Record<string, unknown>).model !== requestModel) {
+      throw new Error('Headroom: unsupported compression response');
+    }
+    const { config: _config, gateway: _gateway, ...providerBody } = response.body as Record<string, unknown>;
+    if (!Array.isArray(providerBody[key]) && !(key === 'input' && typeof providerBody[key] === 'string')) {
+      throw new Error('Headroom: invalid compression response body');
+    }
+    if ('config' in payload) providerBody.config = payload.config;
+    if ('gateway' in payload) providerBody.gateway = payload.gateway;
+    if ('model' in payload) providerBody.model = payload.model;
+    else delete providerBody.model;
+    return providerBody;
   };
 
   const ready = await waitUntilReady(transport === 'uds' ? { socketPath } : { port }, child, options.readyTimeoutMs ?? 20_000);
@@ -583,15 +535,78 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
     probe.socket.destroy();
   }
 
+  let dashboard: http.Server | undefined;
+  let dashboardClosing: Promise<void> = Promise.resolve();
+  const dashboardPort = options.dashboardPort;
+  const openDashboard = async (): Promise<string | undefined> => {
+    await dashboardClosing;
+    if (dashboard || dashboardPort === undefined) return undefined;
+    const server = http.createServer((request, response) => {
+      response.setHeader('connection', 'close');
+      let url: URL;
+      try {
+        url = new URL(request.url ?? '/', 'http://localhost');
+      } catch {
+        response.writeHead(400).end();
+        return;
+      }
+      const allowed = url.pathname === '/dashboard' || url.pathname.startsWith('/dashboard/') ||
+        ['/health', '/stats', '/stats-lifetime', '/stats-history'].includes(url.pathname);
+      if (request.method !== 'GET' || !allowed || url.pathname.includes('%')) {
+        response.writeHead(403).end();
+        return;
+      }
+      void connectChild().then((connected) => {
+        if ('error' in connected) {
+          response.writeHead(502).end();
+          return;
+        }
+        const agent = new http.Agent({ keepAlive: false });
+        agent.createConnection = () => connected.socket;
+        const outgoing = http.get({ ...connectOptions(`${url.pathname}${url.search}`, 'GET'), agent }, (incoming) => {
+          response.writeHead(incoming.statusCode ?? 502, copyResponseHeaders(incoming));
+          incoming.pipe(response);
+        });
+        outgoing.on('error', () => {
+          if (!response.headersSent) response.writeHead(502);
+          response.end();
+        });
+        connected.socket.resume();
+      }).catch(() => response.writeHead(502).end());
+    });
+    const error = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
+      server.once('error', resolve);
+      server.listen(dashboardPort, '127.0.0.1', () => resolve(null));
+    });
+    if (error) {
+      return `Headroom dashboard port ${dashboardPort} is unavailable; this session uses its private proxy and the dashboard may show another session`;
+    }
+    dashboard = server;
+    server.unref();
+    return undefined;
+  };
+  const closeDashboard = (): Promise<void> => {
+    if (!dashboard) return dashboardClosing;
+    const server = dashboard;
+    dashboard = undefined;
+    server.closeAllConnections();
+    dashboardClosing = new Promise((resolve) => server.close(() => resolve()));
+    return dashboardClosing;
+  };
+  const warning = await openDashboard();
+
   child.unref();
   // The diagnostic pipe must not keep an otherwise finished OMP process alive.
   (child.stderr as (typeof child.stderr & { unref?: () => void }))?.unref?.();
 
   const gateway: CodexGateway = {
     childPid: child.pid ?? 0,
-    fetch: ownedFetch,
+    compress,
     alive: () => child.exitCode === null && child.signalCode === null,
+    openDashboard,
+    closeDashboard,
     close: async () => {
+      await closeDashboard();
       await stopChild();
       if (dir) {
         try {
@@ -602,9 +617,7 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
       }
     },
   };
-  return { ok: true, detail: `dedicated Headroom child ${gateway.childPid} on ${transport}`, gateway };
+  return { ok: true, detail: `dedicated Headroom child ${gateway.childPid} on ${transport}`, gateway, warning };
 }
 
-
-export type CodexStream = (model: Record<string, unknown>, context: unknown, options: unknown) => unknown;
 

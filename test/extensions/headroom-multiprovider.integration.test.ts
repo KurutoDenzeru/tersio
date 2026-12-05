@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
+import { withResolvers } from '../../extensions/shared/utils.ts';
 
 const bwrap = process.env.TERSIO_TEST_BWRAP_BIN;
 const omp = process.env.TERSIO_TEST_OMP_BIN;
@@ -23,6 +24,9 @@ const [omp, extension, home, scenario, node, realHeadroom] = process.argv.slice(
 const gateLog = path.join(home, 'gate.jsonl');
 const bin = path.join(home, 'headroom');
 const gateScript = path.join(home, 'headroom.cjs');
+const ownerFile = path.join(home, 'owner-extension.mjs');
+const ownerLog = path.join(home, 'owner.log');
+if (scenario === 'owner') fs.writeFileSync(ownerFile, "import { appendFileSync } from 'node:fs';\nimport { streamOpenAICompletions } from '@oh-my-pi/pi-ai/providers/openai-completions';\nexport default function(pi) { pi.registerProvider('fixturealpha', { stream(model, context, options) { appendFileSync(process.env.FIXTURE_OWNER_LOG, 'called\\n'); return streamOpenAICompletions(model, context, options); } }); }\n");
 fs.writeFileSync(gateScript, ` + JSON.stringify(String.raw`
 const http = require('node:http');
 const fs = require('node:fs');
@@ -32,27 +36,18 @@ const portIndex = args.indexOf('--port');
 const log = (entry) => fs.appendFileSync(process.env.FIXTURE_GATE_LOG, JSON.stringify(entry) + '\n');
 const server = http.createServer((req, res) => {
   if (req.url === '/readyz') { req.resume(); res.writeHead(200).end('ok'); return; }
-  const base = req.headers['x-headroom-base-url'];
-  const original = req.headers['x-headroom-original-path'];
-  log({ pid: process.pid, method: req.method, url: req.url, base, original, auth: req.headers.authorization, apiKey: req.headers['x-api-key'], googleKey: req.headers['x-goog-api-key'] });
-  if (typeof base !== 'string') { req.resume(); res.writeHead(400).end('missing upstream'); return; }
-  const generation = /^\/api\/v1\/generation\?id=[^&]+$/.test(req.url);
-  if (!generation &&
-      !/^\/(?:api\/)?v1\/(?:chat\/completions|responses|messages)(?:\?|$)/.test(req.url) &&
-      !/^\/v1beta\/models\/[^/]+:streamGenerateContent(?:\?|$)/.test(req.url)) {
-    req.resume(); res.writeHead(404).end('not a dedicated Headroom route'); return;
-  }
-  const destination = new URL(base.replace(/\/$/, '') + (typeof original === 'string' ? original : req.url));
-  if (destination.hostname !== '127.0.0.2') { req.resume(); res.writeHead(403).end('not fixture upstream'); return; }
-  const headers = { ...req.headers, host: destination.host };
-  delete headers['x-headroom-base-url'];
-  delete headers['x-headroom-original-path'];
-  const upstream = http.request(destination, { method: req.method, headers }, reply => {
-    res.writeHead(reply.statusCode, reply.headers);
-    reply.pipe(res);
+  let body = '';
+  req.on('data', chunk => { body += chunk; });
+  req.on('end', () => {
+    log({ pid: process.pid, method: req.method, url: req.url, auth: req.headers.authorization, apiKey: req.headers['x-api-key'], googleKey: req.headers['x-goog-api-key'], body });
+    if (req.method !== 'POST' || req.url !== '/v1/compress') { res.writeHead(404).end(); return; }
+    const request = JSON.parse(body);
+    const { gateway, ...payload } = request;
+    const wireShape = 'contents' in payload ? 'gemini' : 'input' in payload ? 'openai_responses' : 'messages';
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      body: JSON.parse(JSON.stringify(payload).replace('Reply with one word.', 'Reply with one word. FIXTURE_COMPRESSED')), wire_shape: wireShape, obligations: [], headers: {},
+    }));
   });
-  upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
-  req.pipe(upstream);
 });
 server.on('upgrade', (req, socket) => {
   log({ kind: 'upgrade', method: req.method, url: req.url, auth: req.headers.authorization });
@@ -67,12 +62,19 @@ const requests = [];
 let openrouterAttempts = 0;
 const foreignRequests = [];
 const upgrades = [];
-const { promise: secondReady, resolve: secondArrived } = Promise.withResolvers();
-const { promise: secondRelease, resolve: releaseSecond } = Promise.withResolvers();
+let realStats = null;
+let secondArrived;
+let releaseSecond;
+const secondReady = new Promise(resolve => { secondArrived = resolve; });
+const secondRelease = new Promise(resolve => { releaseSecond = resolve; });
 const upstream = http.createServer(async (req, res) => {
   let body = '';
   for await (const chunk of req) body += chunk;
   requests.push({ method: req.method, url: req.url, auth: req.headers.authorization, apiKey: req.headers['x-api-key'], googleKey: req.headers['x-goog-api-key'], body });
+  if (scenario === 'real' && req.method === 'POST' && body.includes('Reply with one word.')) {
+    try { realStats = await (await fetch('http://127.0.0.1:18787/stats')).json(); }
+    catch (error) { realStats = { error: String(error) }; }
+  }
   if (req.url === '/api/v1/models') {
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'fixture/flint-v1.1:free', name: 'Fixture Flint', context_length: 32768, architecture: { modality: 'text->text', input_modalities: ['text'], output_modalities: ['text'] }, pricing: { prompt: '0', completion: '0' }, top_provider: { max_completion_tokens: 1024 }, supported_parameters: ['tools'] }] }));
     return;
@@ -150,9 +152,10 @@ upstream.on('upgrade', (req, socket) => {
   upgrades.push({ method: req.method, url: req.url, auth: req.headers.authorization });
   socket.destroy();
 });
-const foreign = http.createServer((req, res) => {
-  foreignRequests.push({ method: req.method, url: req.url, auth: req.headers.authorization });
-  req.resume();
+const foreign = http.createServer(async (req, res) => {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  foreignRequests.push({ method: req.method, url: req.url, auth: req.headers.authorization, apiKey: req.headers['x-api-key'], googleKey: req.headers['x-goog-api-key'], body });
   // Deliberately impersonate the old router's health endpoint.
   res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ router: 'tersio-headroom-router', providers: ['fixturealpha', 'fixturebeta'] }));
 });
@@ -161,7 +164,7 @@ function listen(server, host, port = 0) {
   return once(server, 'listening').then(() => server.address().port);
 }
 function start(model, env) {
-  const child = spawn(omp, ['--no-lsp', '--no-skills', '--no-rules', '--no-context-files', '--no-session', '--no-title', '--no-prewalk', '--no-judge', '--no-spotlight', '--no-extensions', '--extension', extension, '--model', model, '--max-time', '25', '--print', 'Reply with one word.'], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(omp, ['--no-lsp', '--no-skills', '--no-rules', '--no-context-files', '--no-session', '--no-title', '--no-prewalk', '--no-judge', '--no-spotlight', '--no-extensions', ...(scenario === 'owner' ? ['--extension', ownerFile] : []), '--extension', extension, '--model', model, '--max-time', '25', '--print', 'Reply with one word.'], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.on('data', chunk => { output += chunk; });
   child.stderr.on('data', chunk => { output += chunk; });
@@ -170,7 +173,8 @@ function start(model, env) {
 }
 (async () => {
   const upstreamPort = await listen(upstream, '127.0.0.2');
-  const foreignPort = scenario === 'collision' ? await listen(foreign, '127.0.0.1') : 0;
+  const gatewayPorts = [18787, 18788];
+  const foreignPort = scenario === 'collision' ? await listen(foreign, '127.0.0.1', gatewayPorts[0]) : 0;
   const agents = [path.join(home, 'agent-alpha'), path.join(home, 'agent-beta')];
   for (const agent of agents) fs.mkdirSync(agent, { recursive: true });
   const tersio = path.join(home, '.tersio');
@@ -195,23 +199,20 @@ function start(model, env) {
   if (scenario === 'websocket') fs.writeFileSync(path.join(agents[0], 'config.yml'), config);
   if (scenario === 'openrouter') fs.writeFileSync(path.join(agents[0], 'config.yml'), openrouterConfig);
   const env = { PATH: [path.dirname(omp), path.dirname(node), '/usr/bin', '/bin'].join(':'), HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache'), XDG_DATA_HOME: path.join(home, '.local/share'), TERSIO_HOME: tersio, TMPDIR: home, TMP: home, TERSIO_HEADROOM_BIN: bin, FIXTURE_GATE_LOG: gateLog, FIXTURE_ALPHA_KEY: 'fixture-alpha-secret', FIXTURE_BETA_KEY: 'fixture-beta-secret', FIXTURE_ANTHROPIC_KEY: 'fixture-anthropic-secret', FIXTURE_GOOGLE_KEY: 'fixture-google-secret', DO_NOT_TRACK: '1' };
+  env.FIXTURE_OWNER_LOG = ownerLog;
   env.FIXTURE_RESPONSES_KEY = 'fixture-responses-secret';
   env.OPENROUTER_API_KEY = 'fixture-openrouter-secret';
   if (scenario === 'real') {
     env.TERSIO_HEADROOM_BIN = realHeadroom;
-    env.PYTHONPATH = home;
-    env.PYTHONDONTWRITEBYTECODE = '1';
     env.NO_PROXY = '*';
     env.no_proxy = '*';
-    env.HEADROOM_ALLOWED_BASE_URLS = 'http://127.0.0.2:' + upstreamPort;
-    env.FIXTURE_ROUTE_LOG = path.join(home, 'real-route.jsonl');
   }
-  if (foreignPort) env.TERSIO_HEADROOM_ROUTER_PORT = String(foreignPort);
+  env.TERSIO_HEADROOM_PROXY_URL = 'http://127.0.0.1:' + gatewayPorts[0];
   const selectedModel = scenario === 'openrouter' ? 'openrouter/fixture/flint-v1.1:free' : scenario === 'websocket' ? 'openai/gpt-5.2' : scenario === 'anthropic' ? 'fixtureanthropic/model-anthropic' : scenario === 'google' ? 'fixturegoogle/model-google' : 'fixturealpha/model-alpha';
   const alpha = start(selectedModel, { ...env, PI_CODING_AGENT_DIR: agents[0] });
   let results;
   if (scenario === 'concurrent') {
-    const beta = start('fixturebeta/model-beta', { ...env, PI_CODING_AGENT_DIR: agents[1] });
+    const beta = start('fixturebeta/model-beta', { ...env, PI_CODING_AGENT_DIR: agents[1], TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:' + gatewayPorts[1] });
     await secondReady;
     const first = await alpha.closed;
     releaseSecond();
@@ -220,9 +221,6 @@ function start(model, env) {
     results = [await alpha.closed];
   }
   const gate = fs.existsSync(gateLog) ? fs.readFileSync(gateLog, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
-  const realLog = scenario === 'real' && fs.existsSync(env.FIXTURE_ROUTE_LOG)
-    ? fs.readFileSync(env.FIXTURE_ROUTE_LOG, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
-    : [];
   const unchanged = agents.every(agent => fs.readFileSync(path.join(agent, 'models.yml'), 'utf8') === configuredModels) &&
     fs.readFileSync(path.join(tersio, 'settings.json'), 'utf8') === settings &&
     !fs.existsSync(path.join(tersio, 'headroom-omp-routes.json')) &&
@@ -231,7 +229,7 @@ function start(model, env) {
   upstream.closeAllConnections();
   await new Promise(resolve => upstream.close(resolve));
   if (foreignPort) { foreign.closeAllConnections(); await new Promise(resolve => foreign.close(resolve)); }
-  process.stdout.write(JSON.stringify({ results, requests, upgrades, foreignRequests, gate, realLog, unchanged, upstreamPort }));
+  process.stdout.write(JSON.stringify({ results, requests, upgrades, foreignRequests, gate, realStats, ownerCalls: fs.existsSync(ownerLog) ? fs.readFileSync(ownerLog, 'utf8') : '', unchanged, upstreamPort }));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `;
 
@@ -253,7 +251,8 @@ interface FixtureResult {
   upgrades: RequestRecord[];
   foreignRequests: RequestRecord[];
   gate: RequestRecord[];
-  realLog: Array<{ path: string; status: number; compressionFailed?: string }>;
+  realStats: { summary?: { api_requests?: number }; error?: string } | null;
+  ownerCalls: string;
   unchanged: boolean;
   upstreamPort: number;
 }
@@ -262,22 +261,6 @@ async function runFixture(scenario: string): Promise<FixtureResult> {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-multi-'));
   const script = path.join(home, 'fixture.cjs');
   writeFileSync(script, fixture);
-  if (scenario === 'real') {
-    // Observe the actual dedicated handler without altering its requests or responses.
-    writeFileSync(path.join(home, 'sitecustomize.py'), String.raw`
-import json
-import os
-from headroom.proxy.handlers.openai import OpenAIHandlerMixin
-original_handler = OpenAIHandlerMixin.handle_openai_chat
-async def observed_handler(self, request):
-    response = await original_handler(self, request)
-    with open(os.environ["FIXTURE_ROUTE_LOG"], "a") as log:
-        log.write(json.dumps({"path": request.url.path, "status": response.status_code,
-                              "compressionFailed": response.headers.get("x-headroom-compression-failed")}) + "\n")
-    return response
-OpenAIHandlerMixin.handle_openai_chat = observed_handler
-`);
-  }
   let child: ChildProcess | undefined;
   try {
     child = spawn(bwrap!, [
@@ -290,7 +273,7 @@ OpenAIHandlerMixin.handle_openai_chat = observed_handler
     child.stderr!.on('data', chunk => { stderr += chunk; });
     const closed = once(child, 'close') as Promise<[number | null]>;
     // A real subprocess needs a wall-clock watchdog; fake timers cannot stop a hung OMP process.
-    const { promise: timeout, reject } = Promise.withResolvers<never>();
+    const { promise: timeout, reject } = withResolvers<never>();
     setTimeout(() => reject(new Error(`OMP fixture timed out: ${stderr}\n${stdout}`)), scenario === 'real' ? 100_000 : 35_000).unref();
     const [code] = await Promise.race([closed, timeout]);
     expect(code, stderr).toBe(0);
@@ -307,38 +290,48 @@ OpenAIHandlerMixin.handle_openai_chat = observed_handler
 const isolatedTest = test.skipIf(!bwrap || !omp || process.platform !== 'linux');
 
 test.skipIf(!bwrap || !omp || !headroom || process.platform !== 'linux')(
-  'real Headroom reaches its dedicated OpenAI handler with a synthetic upstream',
+  'real Headroom leaves synthetic inference working',
   async () => {
     const result = await runFixture('real');
     expect(result.results[0]!.code, result.results[0]!.output).toBe(0);
     expect(result.results[0]!.output).toContain('ALPHA_FIXTURE_OK');
+    expect(result.results[0]!.output).not.toContain('payload compression failed');
     expect(result.requests).toContainEqual(expect.objectContaining({
       method: 'POST', url: '/alpha/v1/chat/completions', auth: 'Bearer fixture-alpha-secret',
     }));
-    expect(result.realLog, JSON.stringify(result)).toContainEqual(expect.objectContaining({
-      path: '/v1/chat/completions', status: 200, compressionFailed: null,
-    }));
+    expect(result.requests.some(request => request.method === 'POST' && request.body?.includes('Reply with one word.'))).toBe(true);
+    expect(result.realStats?.summary?.api_requests, JSON.stringify(result.realStats)).toBeGreaterThan(0);
     expect(result.unchanged).toBe(true);
   },
   110_000,
 );
 
-isolatedTest('keeps opt-in Responses WebSockets on the private HTTP transport', async () => {
+isolatedTest('preserves an existing extension provider while compressing its payload', async () => {
+  const result = await runFixture('owner');
+  expect(result.results[0]!.code, result.results[0]!.output).toBe(0);
+  expect(result.results[0]!.output).toContain('ALPHA_FIXTURE_OK');
+  expect(result.ownerCalls).toContain('called');
+  expect(result.gate).toContainEqual(expect.objectContaining({ method: 'POST', url: '/v1/compress' }));
+  expect(result.requests).toContainEqual(expect.objectContaining({
+    method: 'POST', url: '/alpha/v1/chat/completions', auth: 'Bearer fixture-alpha-secret',
+    body: expect.stringContaining('Reply with one word. FIXTURE_COMPRESSED'),
+  }));
+  expect(result.unchanged).toBe(true);
+}, 45_000);
+
+isolatedTest('keeps opt-in Responses inference on its original transport', async () => {
   const result = await runFixture('websocket');
   expect(result.results[0]!.code, result.results[0]!.output).toBe(0);
   expect(result.results[0]!.output).toContain('RESPONSES_FIXTURE_OK');
-  expect(result.upgrades).toEqual([]);
-  expect(result.gate.filter(request => request.kind === 'upgrade')).toEqual([]);
   const posts = result.requests.filter(request => request.method === 'POST');
   expect(posts.some(request => request.body?.includes('Reply with one word.')), JSON.stringify(result)).toBe(true);
   for (const request of posts) {
     expect(request).toMatchObject({ url: '/responses-fixture/v1/responses', auth: 'Bearer fixture-responses-secret' });
   }
-  const forwarded = result.gate.filter(request => request.method === 'POST');
-  expect(forwarded).toHaveLength(posts.length);
-  for (const request of forwarded) {
-    expect(request).toMatchObject({ url: '/v1/responses', original: '/responses-fixture/v1/responses', base: `http://127.0.0.2:${result.upstreamPort}`, auth: 'Bearer fixture-responses-secret' });
-  }
+  const compressed = result.gate.filter(request => request.method === 'POST');
+  expect(compressed.length).toBeGreaterThan(0);
+  expect(compressed.every(request => request.url === '/v1/compress' && !request.auth)).toBe(true);
+  expect(posts.some(request => request.body?.includes('Reply with one word. FIXTURE_COMPRESSED'))).toBe(true);
   expect(result.unchanged).toBe(true);
 }, 45_000);
 
@@ -349,31 +342,20 @@ isolatedTest('isolates concurrent provider sessions when one owner exits', async
   expect(result.results[0]!.output).toContain('ALPHA_FIXTURE_OK');
   expect(result.results[1]!.output).toContain('BETA_FIXTURE_OK');
   expect(result.requests.filter(request => request.method === 'POST')).toEqual(expect.arrayContaining([
-    expect.objectContaining({ url: '/alpha/v1/chat/completions', auth: 'Bearer fixture-alpha-secret' }),
-    expect.objectContaining({ url: '/beta/v1/chat/completions', auth: 'Bearer fixture-beta-secret' }),
+    expect.objectContaining({ url: '/alpha/v1/chat/completions', auth: 'Bearer fixture-alpha-secret', body: expect.stringContaining('Reply with one word. FIXTURE_COMPRESSED') }),
+    expect.objectContaining({ url: '/beta/v1/chat/completions', auth: 'Bearer fixture-beta-secret', body: expect.stringContaining('Reply with one word. FIXTURE_COMPRESSED') }),
   ]));
-  const posts = result.gate.filter(request => request.method === 'POST');
-  expect(posts).toEqual(expect.arrayContaining([
-    expect.objectContaining({ url: '/v1/chat/completions', original: '/alpha/v1/chat/completions', base: `http://127.0.0.2:${result.upstreamPort}`, auth: 'Bearer fixture-alpha-secret' }),
-    expect.objectContaining({ url: '/v1/chat/completions', original: '/beta/v1/chat/completions', base: `http://127.0.0.2:${result.upstreamPort}`, auth: 'Bearer fixture-beta-secret' }),
-  ]));
-  expect(posts).toHaveLength(result.requests.filter(request => request.method === 'POST').length);
-  for (const request of posts) {
-    expect(request.url).toBe('/v1/chat/completions');
-    expect(request.base).toBe(`http://127.0.0.2:${result.upstreamPort}`);
-    expect([
-      ['/alpha/v1/chat/completions', 'Bearer fixture-alpha-secret'],
-      ['/beta/v1/chat/completions', 'Bearer fixture-beta-secret'],
-    ]).toContainEqual([request.original, request.auth]);
-  }
-  expect(new Set(posts.map(request => request.pid)).size).toBe(2);
+  const compressed = result.gate.filter(request => request.method === 'POST');
+  expect(compressed.length).toBeGreaterThanOrEqual(2);
+  expect(compressed.every(request => request.url === '/v1/compress' && !request.auth)).toBe(true);
+  expect(new Set(compressed.map(request => request.pid)).size).toBe(2);
   expect(result.unchanged).toBe(true);
 }, 45_000);
 
 isolatedTest.each([
-  ['anthropic', 'ANTHROPIC_FIXTURE_OK', '/anthropic/v1/messages', 'auth', 'Bearer fixture-anthropic-secret', '/anthropic'],
-  ['google', 'GOOGLE_FIXTURE_OK', '/google/v1beta/models/model-google:streamGenerateContent', 'googleKey', 'fixture-google-secret', '/google'],
-] as const)('routes %s protocol and credentials only to its intended upstream', async (scenario, text, requestPath, credential, token, basePath) => {
+  ['anthropic', 'ANTHROPIC_FIXTURE_OK', '/anthropic/v1/messages', 'auth', 'Bearer fixture-anthropic-secret'],
+  ['google', 'GOOGLE_FIXTURE_OK', '/google/v1beta/models/model-google:streamGenerateContent', 'googleKey', 'fixture-google-secret'],
+] as const)('routes %s protocol and credentials only to its intended upstream', async (scenario, text, requestPath, credential, token) => {
   const result = await runFixture(scenario);
   expect(result.results[0]!.code, result.results[0]!.output).toBe(0);
   expect(result.results[0]!.output).toContain(text);
@@ -383,13 +365,10 @@ isolatedTest.each([
     expect(request.url.split('?')[0]).toBe(requestPath);
     expect(request[credential]).toBe(token);
   }
-  const forwarded = result.gate.filter(request => request.method === 'POST');
-  expect(forwarded).toHaveLength(posts.length);
-  for (const request of forwarded) {
-    expect(request.url.split('?')[0]).toBe(requestPath.slice(basePath.length));
-    expect(request.base).toBe(`http://127.0.0.2:${result.upstreamPort}${basePath}`);
-    expect(request[credential]).toBe(token);
-  }
+  const compressed = result.gate.filter(request => request.method === 'POST');
+  expect(compressed.length).toBeGreaterThan(0);
+  expect(compressed.every(request => request.url === '/v1/compress' && !request.auth && !request.apiKey && !request.googleKey)).toBe(true);
+  expect(posts.some(request => request.body?.includes('Reply with one word. FIXTURE_COMPRESSED'))).toBe(true);
   expect(result.unchanged).toBe(true);
 }, 45_000);
 
@@ -397,8 +376,7 @@ isolatedTest('keeps the native OpenRouter transport on its own endpoint and cred
   const result = await runFixture('openrouter');
   expect(result.results[0]!.code, JSON.stringify(result)).toBe(0);
   expect(result.results[0]!.output).toContain('OPENROUTER_FIXTURE_OK');
-  // Native OpenRouter dispatch uses the Responses wire under its /api/v1 root: inference must pass
-  // through the dedicated Headroom route, and no request may reach another provider.
+  // Native OpenRouter dispatch keeps its own Responses endpoint and catalog resolver.
   const posts = result.requests.filter(request => request.method === 'POST');
   expect(posts.length).toBeGreaterThan(0);
   for (const request of posts) {
@@ -411,40 +389,33 @@ isolatedTest('keeps the native OpenRouter transport on its own endpoint and cred
   const discovery = result.requests.filter(request => request.method === 'GET' && request.url === '/api/v1/models');
   expect(discovery.length).toBeGreaterThan(0);
   for (const request of discovery) expect(request.auth).toBe('Bearer fixture-openrouter-secret');
-  const forwarded = result.gate.filter(request => request.method === 'POST');
-  expect(forwarded).toHaveLength(posts.length);
-  for (const request of forwarded) {
-    expect(request).toMatchObject({ url: '/v1/responses', original: '/api/v1/responses', base: `http://127.0.0.2:${result.upstreamPort}`, auth: 'Bearer fixture-openrouter-secret' });
-  }
+  const compressed = result.gate.filter(request => request.method === 'POST');
+  expect(compressed.length).toBeGreaterThan(0);
+  expect(posts.some(request => request.body?.includes('Reply with one word. FIXTURE_COMPRESSED'))).toBe(true);
+  expect(compressed.every(request => request.url === '/v1/compress' && !request.auth)).toBe(true);
   const generations = result.requests.filter(request => request.method === 'GET' && request.url.startsWith('/api/v1/generation?id='));
   expect(generations.length).toBeGreaterThan(0);
   for (const request of generations) expect(request.auth).toBe('Bearer fixture-openrouter-secret');
-  const gateGenerations = result.gate.filter(request => request.method === 'GET' && request.url.startsWith('/api/v1/generation?id='));
-  expect(gateGenerations).toHaveLength(generations.length);
-  for (const request of gateGenerations) {
-    expect(request).toMatchObject({ base: `http://127.0.0.2:${result.upstreamPort}`, auth: 'Bearer fixture-openrouter-secret' });
-    expect(request.original).toBeUndefined();
-  }
+  expect(result.gate.filter(request => request.method === 'GET' && request.url.startsWith('/api/v1/generation'))).toEqual([]);
   expect(result.foreignRequests).toEqual([]);
   expect(result.unchanged).toBe(true);
 }, 45_000);
 
-isolatedTest('does not send credentials to a foreign router impersonating its health response', async () => {
+isolatedTest('does not send credentials to a foreign server occupying the gateway port', async () => {
   const result = await runFixture('collision');
   expect(result.results[0]!.code, result.results[0]!.output).toBe(0);
   expect(result.results[0]!.output).toContain('ALPHA_FIXTURE_OK');
   expect(result.foreignRequests.filter(request => request.auth || request.apiKey || request.googleKey)).toEqual([]);
+  expect(JSON.stringify(result.foreignRequests)).not.toContain('fixture-alpha-secret');
   const posts = result.requests.filter(request => request.method === 'POST');
   expect(posts.some(request => request.body?.includes('Reply with one word.')), JSON.stringify(result)).toBe(true);
   for (const request of posts) {
     expect(request).toMatchObject({ url: '/alpha/v1/chat/completions', auth: 'Bearer fixture-alpha-secret' });
   }
-  const forwarded = result.gate.filter(request => request.method === 'POST');
-  expect(forwarded).toHaveLength(posts.length);
-  for (const request of forwarded) {
-    expect(request).toMatchObject({ url: '/v1/chat/completions', original: '/alpha/v1/chat/completions', base: `http://127.0.0.2:${result.upstreamPort}`, auth: 'Bearer fixture-alpha-secret' });
-  }
-  // OMP discovery runs before the session override and can reach the original endpoints directly.
+  const compressed = result.gate.filter(request => request.method === 'POST');
+  expect(compressed.length).toBeGreaterThan(0);
+  expect(compressed.every(request => request.url === '/v1/compress' && !request.auth)).toBe(true);
+  expect(posts.some(request => request.body?.includes('Reply with one word. FIXTURE_COMPRESSED'))).toBe(true);
   for (const request of result.requests.filter(request => request.method === 'GET')) {
     const expected = request.url.startsWith('/alpha/') ? 'Bearer fixture-alpha-secret' : 'Bearer fixture-beta-secret';
     expect(request.url).toMatch(/^\/(alpha|beta)\//);

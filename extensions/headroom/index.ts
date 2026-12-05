@@ -1,4 +1,5 @@
 // /headroom session mode: tracks the user's Headroom (headroomlabs-ai) install. Opt-in, so no preset turns it on.
+import { createHash } from 'node:crypto';
 
 import {
   getSharedComboState,
@@ -17,9 +18,9 @@ import { hostIdOf, injectPromptText, onHostEvent, sessionChangeEvents, setExtens
 import { announceStatus } from '../shared/status.ts';
 import type { HostScope } from '../shared/plugin-settings.ts';
 import { readHeadroomDefault, saveModeState } from '../shared/plugin-settings.ts';
-import { resolveHeadroomBinary, setOmpHostPaths } from '../shared/utils.ts';
+import { isRecord, resolveHeadroomBinary, setOmpHostPaths } from '../shared/utils.ts';
 import { startCodexGateway } from '../shared/headroom-codex-gateway.ts';
-import type { CodexGateway, CodexStream } from '../shared/headroom-codex-gateway.ts';
+import type { CodexGateway } from '../shared/headroom-codex-gateway.ts';
 import { headroomHostSupported, headroomProxyPort, headroomProxyUrl, ompRoutedModelsFiles } from '../shared/headroom-proxy.ts';
 import type { HeadroomUpstreams } from '../shared/headroom-proxy.ts';
 import type { HeadroomRoute } from '../shared/headroom-routing.ts';
@@ -45,12 +46,9 @@ import type {
 } from '../shared/types.ts';
 
 const DEFAULT_MODE = 'off';
-const OMP_JUDGMENT_APIS: Record<string, true> = {
-  typesafe: true,
-  'openrouter-decisions': true,
-  'openai-decisions': true,
-  'google-decisions': true,
-  'workers-ai-systemone': true,
+const OMP_PAYLOAD_APIS: Record<string, true> = {
+  'openai-completions': true, 'openai-responses': true, 'openai-codex-responses': true,
+  'anthropic-messages': true, 'google-generative-ai': true, openrouter: true,
 };
 const OMP_EXISTING_ROUTE = 'Headroom: an existing OMP proxy route may send prompts and credentials to the wrong upstream. Restore the original endpoint manually before continuing; requests are not blocked. Fallbacks such as commandcode may bypass Headroom.';
 
@@ -110,13 +108,7 @@ function isOffCommand(text: unknown): boolean {
 }
 
 
-/** OMP supplies these at its extension entry: the only place a static pi-ai import resolves. */
-export interface HeadroomHostHooks {
-  codexStream?: CodexStream;
-  streams?: Record<string, CodexStream>;
-}
-
-export default async function headroomSessionExtension(pi: ExtensionApi, hooks: HeadroomHostHooks = {}): Promise<void> {
+export default async function headroomSessionExtension(pi: ExtensionApi): Promise<void> {
   const host = hostIdOf(pi);
   const agentDir =
     host === 'omp' ? (pi as ExtensionApi & { pi?: { getAgentDir?: () => string } }).pi?.getAgentDir?.() : undefined;
@@ -127,65 +119,12 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
   let lastInjected: string | undefined = undefined;
   let unroutedNotified = false;
   let lastRepairedModel = '';
-  // OMP gets a session-only gate: a dedicated Headroom child, and a provider override that dies with
-  // this process. No models.yml route, no backup, and nothing for a fallback provider to inherit.
+  // OMP gets a session-only Headroom child; provider ownership remains untouched.
   let ompGateway: CodexGateway | null = null;
-  let ompProviderInstalled = false;
   let ompGatewayStarting: Promise<{ ok: boolean; detail: string }> | undefined;
   let previousCodexWebsocket: { at: string | undefined } | null = null;
-  const ompProviders = new Set<string>();
   let ompContext: ExtensionCtx | undefined;
 
-  function uninstallOmpProviders(): void {
-    const api = pi as ExtensionApi & { unregisterProvider?: (id: string) => void };
-    for (const id of ompProviders) api.unregisterProvider?.(id);
-    ompProviders.clear();
-    ompProviderInstalled = false;
-  }
-
-  function installOmpProviders(ctx?: ExtensionCtx): void {
-    if (!ompGateway) return;
-    const api = pi as ExtensionApi & { registerProvider?: (id: string, config: Record<string, unknown>) => void };
-    if (!api.registerProvider) throw new Error('OMP does not expose registerProvider');
-    const models = (ctx?.models as { list?: () => Array<{ provider?: string; api?: string }> } | undefined)?.list?.() ?? [];
-    const supported = new Set<string>();
-    const unsupported = new Set<string>();
-    for (const model of models) {
-      if (!model.provider || (model.api && OMP_JUDGMENT_APIS[model.api] === true)) continue;
-      const stream = model.api === 'openai-codex-responses' ? hooks.codexStream : hooks.streams?.[model.api ?? ''];
-      (stream ? supported : unsupported).add(model.provider);
-    }
-    if (hooks.codexStream && !models.some((model) => model.provider === 'openai-codex')) supported.add('openai-codex');
-    const providers = new Set([...supported].filter((provider) => !unsupported.has(provider)));
-    for (const provider of ompProviders) {
-      if (!unsupported.has(provider)) continue;
-      (pi as ExtensionApi & { unregisterProvider?: (id: string) => void }).unregisterProvider?.(provider);
-      ompProviders.delete(provider);
-    }
-    for (const provider of providers) {
-      if (ompProviders.has(provider)) continue;
-      api.registerProvider(provider, {
-        stream: (model: Record<string, unknown>, context: unknown, options: unknown) => {
-          const gateway = ompGateway;
-          if (!gateway || gateway.alive?.() === false) throw new Error('Headroom: session gateway is unavailable');
-          const apiName = String(model.api ?? '');
-          const codex = apiName === 'openai-codex-responses';
-          const stream = codex ? hooks.codexStream : hooks.streams?.[apiName];
-          if (!stream) throw new Error(`Headroom: unsupported provider API ${apiName}`);
-          const upstream = String(model.baseUrl ?? '');
-          const fetch = (input: RequestInfo | URL, init?: RequestInit) =>
-            gateway.fetch(input, init, codex ? undefined : upstream, codex ? undefined : apiName);
-          const forceHttp = codex || apiName === 'openai-responses' || apiName === 'openrouter';
-          const routedModel = forceHttp
-            ? { ...model, ...(codex ? { baseUrl: 'http://headroom.invalid/v1' } : {}), preferWebsockets: false }
-            : model;
-          return stream(routedModel, context, { ...(options as object), ...(forceHttp ? { preferWebsockets: false } : {}), fetch });
-        },
-      });
-      ompProviders.add(provider);
-    }
-    ompProviderInstalled = ompProviders.size > 0;
-  }
 
   function restoreCodexWebsocket(): void {
     if (!previousCodexWebsocket) return;
@@ -196,12 +135,18 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
 
   async function ensureOmpGateway(): Promise<{ ok: boolean; detail: string }> {
     if (ompGateway && ompGateway.alive?.() === false) {
-      uninstallOmpProviders();
       await ompGateway.close().catch(() => { });
       ompGateway = null;
     }
-    if (ompGateway && ompProviderInstalled) return { ok: true, detail: 'private session transport active' };
     if (ompGatewayStarting) return ompGatewayStarting;
+    try {
+      const model = ompContext?.models?.current() ?? ompContext?.model;
+      if ((model && sameProxyEndpoint(model.baseUrl, headroomProxyUrl())) || ompRoutedModelsFiles().length > 0) {
+        return { ok: false, detail: 'existing OMP routes point at the Headroom gateway port; restore them before starting the session gateway' };
+      }
+    } catch {
+      return { ok: false, detail: 'existing OMP routes could not be inspected; refusing to start the session gateway' };
+    }
     if (previousCodexWebsocket === null) {
       previousCodexWebsocket = { at: process.env.PI_CODEX_WEBSOCKET };
       process.env.PI_CODEX_WEBSOCKET = '0';
@@ -214,23 +159,19 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
     ompGatewayStarting = (async () => {
       try {
         if (!ompGateway) {
-          const started = await startCodexGateway({ bin, port: headroomProxyPort() });
+          const started = await startCodexGateway({ bin, dashboardPort: headroomProxyPort() });
           if (!started.ok || !started.gateway) {
             restoreCodexWebsocket();
             return { ok: false, detail: started.detail };
           }
+          if (started.warning) warnRoute(started.warning, ompContext);
           ompGateway = started.gateway;
+        } else {
+          const warning = await ompGateway.openDashboard?.();
+          if (warning) warnRoute(warning, ompContext);
         }
-        installOmpProviders(ompContext);
-        if (!ompProviderInstalled) {
-          await ompGateway.close();
-          ompGateway = null;
-          restoreCodexWebsocket();
-          return { ok: false, detail: 'OMP streaming adapters are unavailable' };
-        }
-        return { ok: true, detail: `private session transport (Headroom child ${ompGateway.childPid})` };
+        return { ok: true, detail: `private session compression (Headroom child ${ompGateway.childPid})` };
       } catch (error) {
-        uninstallOmpProviders();
         const gateway = ompGateway;
         ompGateway = null;
         if (gateway) {
@@ -248,10 +189,10 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
     const normalized = normalizeMode('headroom', mode);
     if (!normalized) return false;
     if (host === 'omp' && normalized === 'on') void ensureOmpGateway().then((ready) => {
-      if (ready.ok && currentMode === 'on') installOmpProviders(ctx);
+      if (!ready.ok && currentMode === 'on') warnRoute(`Headroom: ${ready.detail}; requests are not compressed.`, ctx);
     });
     if (host === 'omp' && normalized === 'off') {
-      uninstallOmpProviders();
+      void ompGateway?.closeDashboard?.();
       restoreCodexWebsocket();
     }
     currentMode = normalized;
@@ -283,10 +224,12 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
   function syncFromShared(state: { headroom: string }): void {
     const mode = normalizeMode('headroom', state.headroom);
     if (host === 'omp' && mode === 'on') {
-      // The provider override cannot exist before the gate does; on stays off until it answers.
+      // Session compression stays off until the private child answers.
       void ensureOmpGateway().then((ready) => {
         if (ready.ok && getSharedComboState().headroom === 'on') currentMode = 'on';
-        else if (ready.ok) uninstallOmpProviders();
+        else if (ready.ok) {
+          void ompGateway?.closeDashboard?.();
+        }
         else if (getSharedComboState().headroom === 'on') setSharedComboMode('headroom', DEFAULT_MODE);
       });
       return;
@@ -294,7 +237,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
     if (mode) {
       currentMode = mode;
       if (host === 'omp' && mode === 'off') {
-        uninstallOmpProviders();
+        void ompGateway?.closeDashboard?.();
         restoreCodexWebsocket();
       }
     }
@@ -323,7 +266,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
             return;
           }
           ctx?.ui?.notify?.(
-            `Headroom: ${ready.detail}. Requests before activation and unsupported providers bypass Headroom.`,
+            `Headroom: ${ready.detail}. Requests before activation and providers without payload events bypass compression.`,
             'warning',
           );
         }
@@ -340,9 +283,9 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
         announceStatus(ctx);
         if (host === 'omp') {
           ctx?.ui?.notify?.(
-            ompProviderInstalled && ompGateway
-              ? 'Headroom: supported OMP providers use the private session transport; unsupported providers bypass it.'
-              : 'Headroom: the OMP session gateway is not active; every provider, including commandcode, bypasses Headroom.',
+            ompGateway && ompGateway.alive?.() !== false
+              ? 'Headroom: supported OMP payload events are compressed; providers that do not emit them bypass Headroom.'
+              : 'Headroom: session compression is not active; requests bypass Headroom.',
             'info',
           );
         }
@@ -376,7 +319,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
     currentMode =
       persisted || (alreadyChosen ? currentMode : normalizeMode('headroom', readHeadroomDefault(host))) || DEFAULT_MODE;
     if (host === 'omp' && currentMode !== 'on') {
-      if (ompProviderInstalled) uninstallOmpProviders();
+      void ompGateway?.closeDashboard?.();
       restoreCodexWebsocket();
     }
     announceStatus(ctx);
@@ -449,10 +392,9 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
         warnRoute('Headroom: existing OMP routes could not be inspected; requests are not blocked.', ctx);
       }
       if (currentMode === 'on') {
-        warnRoute('Headroom: provider discovery before session start may bypass the session gateway.', ctx);
+        warnRoute('Headroom: provider discovery and custom transports without payload events may bypass compression.', ctx);
         const ready = await ensureOmpGateway();
         if (!ready.ok) warnRoute(`Headroom OMP gateway unavailable: ${ready.detail}. Requests may bypass Headroom.`, ctx);
-        else installOmpProviders(ctx);
       }
       return;
     }
@@ -466,20 +408,33 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
     });
   }
 
-  pi.on('before_provider_request', async (_event, ctx) => {
+  pi.on('before_provider_request', async (event, ctx) => {
     const model = ctx.model ?? ctx.models?.current();
     const routed = model ? sameProxyEndpoint(model.baseUrl, headroomProxyUrl()) : false;
     if (host === 'omp') {
-      if (ompProviderInstalled && ompGateway?.alive?.() === false) {
-        warnRoute(
-          'Headroom: the dedicated Headroom child exited; Codex requests fail closed until /headroom on starts a new gate.',
-          ctx,
-        );
-      } else if (routed) warnRoute(OMP_EXISTING_ROUTE, ctx);
-      else if (currentMode === 'on' && model && !ompProviders.has(model.provider)) {
-        warnRoute('Headroom: this provider is not supported by the session transport and bypasses Headroom.', ctx);
+      if (routed) {
+        warnRoute(OMP_EXISTING_ROUTE, ctx);
+        return;
       }
-      return;
+      if (currentMode !== 'on') return;
+      if (!model || !Object.hasOwn(OMP_PAYLOAD_APIS, model.api) || !isRecord(event) || !isRecord(event.payload)) {
+        warnRoute('Headroom: this request has no supported payload event and bypasses compression.', ctx);
+        return;
+      }
+      const gateway = ompGateway;
+      if (!gateway || gateway.alive?.() === false) {
+        warnRoute('Headroom: the session compressor is unavailable; this request is not compressed.', ctx);
+        return;
+      }
+      try {
+        const id = ctx.sessionManager?.getSessionId?.();
+        const sessionId = id ? createHash('sha256').update(`${id}\0${model.provider}\0${model.api}\0${model.id}`).digest('hex') : undefined;
+        const payload = await gateway.compress(event.payload, model.id, ctx.signal, sessionId);
+        return currentMode === 'on' && ompGateway === gateway ? payload : undefined;
+      } catch {
+        warnRoute('Headroom: payload compression failed; this request continues uncompressed.', ctx);
+        return;
+      }
     }
     if (!routed) return;
     try {
@@ -502,7 +457,6 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
   pi.on('session_shutdown', async (event) => {
     if (host === 'omp') {
       if (ompGatewayStarting) await ompGatewayStarting;
-      uninstallOmpProviders();
       const gateway = ompGateway;
       ompGateway = null;
       if (gateway) await gateway.close();
@@ -524,8 +478,8 @@ export default async function headroomSessionExtension(pi: ExtensionApi, hooks: 
 
   pi.on<SystemPromptEvent>('before_agent_start', async (event: SystemPromptEvent, ctx?: ExtensionCtx) => {
     if (host === 'omp') {
-      if (currentMode !== 'on' || !ompProviderInstalled) return;
-      const instruction = `${headroomInstruction()}\nSupported OMP chat providers use the session transport; unsupported providers bypass it. Native judgment requests bypass Headroom.`;
+      if (currentMode !== 'on' || !ompGateway || ompGateway.alive?.() === false) return;
+      const instruction = `${headroomInstruction()}\nSupported OMP payload events are compressed before the original provider sends them. Providers that do not emit payload events bypass compression; native judgment requests also bypass it.`;
       if (systemPromptIncludes(event.systemPrompt, instruction)) return;
       const stale = lastInjected;
       lastInjected = instruction;

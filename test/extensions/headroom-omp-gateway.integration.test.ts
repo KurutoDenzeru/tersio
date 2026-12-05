@@ -16,6 +16,7 @@ interface GateRequest {
   url: string;
   account?: string;
   auth?: string;
+  body?: string;
 }
 
 function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -27,10 +28,7 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
-/**
- * The settings default starts the gateway at session start. Discovery before that point can reach
- * the original endpoint, but inference must go through the gate and websocket prewarm stays disabled.
- */
+/** Discovery and inference use the original endpoint; only payload compression uses the gate. */
 const fixture = String.raw`
 const http = require('node:http');
 const fs = require('node:fs');
@@ -39,7 +37,6 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const [omp, entry, home] = process.argv.slice(2);
 const original = [];
-let gateRequests = 0;
 const token = 'synthetic.' + Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'synthetic-account' } })).toString('base64url') + '.signature';
 const events = [
   { type: 'response.created', response: { id: 'r1' } },
@@ -49,10 +46,16 @@ const events = [
   { type: 'response.output_item.done', output_index: 0, item: { id: 'm1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'FIXTURE_OK' }] } },
   { type: 'response.completed', response: { id: 'r1', status: 'completed', output: [], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
 ];
-const originalServer = http.createServer((req, res) => {
-  original.push({ kind: 'http', method: req.method, url: req.url });
-  req.resume();
-  res.writeHead(404).end();
+const originalServer = http.createServer(async (req, res) => {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  original.push({ kind: 'http', method: req.method, url: req.url, account: req.headers['chatgpt-account-id'], auth: req.headers.authorization, body });
+  if (req.method === 'POST' && req.url.startsWith('/v1/codex/responses')) {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+    return;
+  }
+  res.writeHead(200, { 'content-type': 'application/json' }).end('{"data":[]}');
 });
 originalServer.on('upgrade', (req, socket) => {
   socket.on('error', () => {});
@@ -75,7 +78,6 @@ const uds = at >= 0 ? args[at + 1] : null;
 const portAt = args.indexOf('--port');
 const port = portAt >= 0 ? Number(args[portAt + 1]) : 0;
 const logFile = process.env.FIXTURE_GATE_LOG;
-const events = [{"type":"response.created","response":{"id":"r1"}},{"type":"response.output_item.added","output_index":0,"item":{"id":"m1","type":"message","role":"assistant","content":[]}},{"type":"response.content_part.added","item_id":"m1","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}},{"type":"response.output_text.delta","item_id":"m1","output_index":0,"content_index":0,"delta":"FIXTURE_OK"},{"type":"response.output_item.done","output_index":0,"item":{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"FIXTURE_OK"}]}},{"type":"response.completed","response":{"id":"r1","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}];
 const log = (entry) => fs.appendFileSync(logFile, JSON.stringify(entry) + '\\n');
 const server = http.createServer((req, res) => {
   let body = '';
@@ -83,13 +85,11 @@ const server = http.createServer((req, res) => {
   req.on('end', () => {
     log({ kind: 'http', method: req.method, url: req.url, account: req.headers['chatgpt-account-id'], auth: req.headers.authorization });
     if (req.url === '/readyz') { res.writeHead(200).end('ok'); return; }
-    if (req.url.startsWith('/v1/models')) {
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'gpt-5.6-terra', object: 'model' }] }));
-      return;
-    }
-    if (req.method === 'POST' && req.url.startsWith('/v1/codex/responses')) {
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end(events.map((event) => 'data: ' + JSON.stringify(event) + '\\n\\n').join(''));
+    if (req.method === 'POST' && req.url === '/v1/compress') {
+      const request = JSON.parse(body);
+      const { gateway, ...payload } = request;
+      const compressed = JSON.parse(JSON.stringify(payload).replace('Reply with one word.', 'Reply with one word. FIXTURE_COMPRESSED'));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ body: compressed, wire_shape: 'openai_responses', obligations: [], headers: {} }));
       return;
     }
     res.writeHead(404).end();
@@ -138,7 +138,7 @@ if (uds) server.listen(uds); else server.listen(port, '127.0.0.1');
 `;
 
 test.skipIf(!bwrap || !omp || process.platform !== 'linux')(
-  'the OMP settings default allows early discovery but sends inference to the gate without prewarming the original endpoint',
+  'compresses OMP requests without changing the original inference endpoint or credentials',
   async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-gateway-'));
     const script = path.join(home, 'fixture.cjs');
@@ -190,10 +190,16 @@ test.skipIf(!bwrap || !omp || process.platform !== 'linux')(
         gate: GateRequest[];
       };
       expect(result.output).toContain('FIXTURE_OK');
-      expect(result.gate).toContainEqual(expect.objectContaining({ kind: 'http', method: 'POST', url: '/v1/codex/responses' }));
-      expect(result.original).toContainEqual(expect.objectContaining({ kind: 'http', method: 'GET', url: expect.stringMatching(/\/models(?:\?|$)/) }));
-      expect(result.original.filter((request) => request.method === 'POST' || request.kind === 'upgrade')).toEqual([]);
+      const compression = result.gate.find((request) => request.method === 'POST' && request.url === '/v1/compress');
+      expect(compression).toBeDefined();
+      expect(compression?.auth).toBeUndefined();
+      const inference = result.original.find((request) => request.method === 'POST');
+      expect(inference).toMatchObject({ url: '/v1/codex/responses', account: 'synthetic-account' });
+      expect(inference?.auth).toMatch(/^Bearer synthetic\./);
+      expect(inference!.body).toContain('Reply with one word. FIXTURE_COMPRESSED');
+      expect(result.original.filter((request) => request.kind === 'upgrade')).toEqual([]);
       expect(result.gate.filter((request) => request.kind === 'upgrade')).toEqual([]);
+      expect(result.gate.filter((request) => request.method === 'POST').every((request) => request.url === '/v1/compress')).toBe(true);
     } finally {
       if (child) {
         signalGroup(child, 'SIGKILL');

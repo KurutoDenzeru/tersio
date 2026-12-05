@@ -50,7 +50,7 @@ async function fixture(run: (dir: string) => Promise<void>): Promise<void> {
   });
 }
 
-async function harness(model: AgentModel = direct, mode: 'on' | 'off' = 'off', failRegistration = false, models: AgentModel[] = [model]) {
+async function harness(model: AgentModel = direct, mode: 'on' | 'off' = 'off') {
   const on = vi.fn<ExtensionApi['on']>();
   const registerCommand = vi.fn<NonNullable<ExtensionApi['registerCommand']>>();
   const setModel = vi.fn<NonNullable<ExtensionApi['setModel']>>(async () => true);
@@ -59,42 +59,24 @@ async function harness(model: AgentModel = direct, mode: 'on' | 'off' = 'off', f
   const abort = vi.fn();
   type StreamConfig = { stream: (model: AgentModel, context: unknown, options: unknown) => Promise<string> };
   const providers = new Map<string, StreamConfig>();
-  const registerProvider = vi.fn((id: string, config: StreamConfig) => {
-    if (failRegistration) throw new Error('registerProvider failed');
-    providers.set(id, config);
-  });
+  const registerProvider = vi.fn((id: string, config: StreamConfig) => { providers.set(id, config); });
   const unregisterProvider = vi.fn((id: string) => { providers.delete(id); });
   const ctx: ExtensionCtx & { abort: () => void } = {
-    model, models: { current: () => model, list: () => models } as ExtensionCtx['models'], ui: { notify }, abort,
+    model, models: { current: () => model, list: () => [model] } as ExtensionCtx['models'], ui: { notify }, abort,
     sessionManager: { getBranch: () => [{ type: 'custom', customType: 'headroom-mode', data: { mode } }] },
   };
-  const codexStream = vi.fn(async (target: Record<string, unknown>, _context: unknown, options: unknown) =>
-    (await (options as { fetch: typeof fetch }).fetch(`${target.baseUrl}/codex/responses`, { method: 'POST' })).text());
-  const responsesStream = vi.fn(async (target: Record<string, unknown>, _context: unknown, options: unknown) =>
-    (await (options as { fetch: typeof fetch }).fetch(`${target.baseUrl}/responses`, { method: 'POST' })).text());
-  const chatStream = async (target: Record<string, unknown>, _context: unknown, options: unknown) =>
-    (await (options as { fetch: typeof fetch }).fetch(`${target.baseUrl}/chat/completions`, { method: 'POST' })).text();
-  // The native OpenRouter adapter, including its generation lookup after an empty terminal stop.
-  const openRouterStream = vi.fn(async (target: Record<string, unknown>, _context: unknown, options: unknown) => {
-    const request = (options as { fetch: typeof fetch }).fetch;
-    await request(`${target.baseUrl}/responses`, { method: 'POST' });
-    await request(`${target.baseUrl}/generation?id=gen-1`, { method: 'GET' });
-    return 'openrouter-ok';
-  });
+  // The native OpenRouter adapter retains its own transport and generation lookup.
   await headroomExtension(
     { hostId: 'omp', on, setModel, appendEntry, registerCommand, registerProvider, unregisterProvider } as ExtensionApi,
-    {
-      codexStream,
-      streams: { 'openai-completions': chatStream, 'openai-responses': responsesStream, openrouter: openRouterStream },
-    },
   );
   return {
-    setModel, appendEntry, notify, abort, ctx, providers, unregisterProvider, codexStream, responsesStream,
-    openRouterStream,
+    setModel, appendEntry, notify, abort, ctx, providers, registerProvider, unregisterProvider,
     command: (arg: string) => registerCommand.mock.calls.find(([name]) => name === 'headroom')![1].handler(arg, ctx),
     emit: (event: string, requestModel?: AgentModel) => on.mock.calls.find(([name]) => name === event)![1](
       { systemPrompt: ['base'] }, requestModel ? { ...ctx, model: requestModel, models: { current: () => requestModel } } : ctx,
     ),
+    emitPayload: (payload: unknown, requestModel: AgentModel = model) =>
+      on.mock.calls.find(([name]) => name === 'before_provider_request')![1]({ payload }, { ...ctx, model: requestModel }),
   };
 }
 
@@ -114,180 +96,128 @@ test('reports an unavailable OMP session gateway without persisting, routing mod
   });
 });
 
-test('a persisted OMP on mode starts the session gateway without rewriting models.yml or claiming full coverage', async () => {
+test('a persisted OMP on mode starts compression without replacing providers or rewriting models.yml', async () => {
   await fixture(async (dir) => {
-    const fetch = vi.fn().mockResolvedValue(new Response('ok'));
+    const compress = vi.fn(async (payload: Record<string, unknown>) => ({ ...payload, compressed: true }));
     gateway.startCodexGateway.mockResolvedValue({
-      ok: true,
-      detail: 'gateway started',
-      gateway: { baseUrl: 'http://127.0.0.1:4567', childPid: 42, close: vi.fn(), fetch },
+      ok: true, detail: 'gateway started', gateway: { childPid: 42, close: vi.fn(), compress },
     });
     const before = readFileSync(path.join(dir, 'models.yml'), 'utf8');
     const h = await harness(direct, 'on');
+    const original = { stream: vi.fn(async () => 'original') };
+    h.providers.set('commandcode', original);
     await h.emit('session_start');
-    expect(gateway.startCodexGateway).toHaveBeenCalledWith(expect.objectContaining({ port: 8787 }));
-    const result = await h.providers.get('commandcode')!.stream(direct, {}, {});
-    expect(result).toBe('ok');
-    expect(fetch).toHaveBeenCalledWith('https://provider.example/v1/chat/completions', expect.anything(), direct.baseUrl, 'openai-completions');
-    expect(JSON.stringify(await h.emit('before_agent_start'))).toContain('unsupported providers bypass it');
+    expect(gateway.startCodexGateway).toHaveBeenCalledWith(expect.objectContaining({ dashboardPort: 8787 }));
+    const payload = { model: direct.id, messages: [{ role: 'user', content: 'hello' }] };
+    expect(await h.emitPayload(payload)).toEqual({ ...payload, compressed: true });
+    expect(compress).toHaveBeenCalledWith(payload, direct.id, undefined, undefined);
+    expect(h.providers.get('commandcode')).toBe(original);
+    expect(h.registerProvider).not.toHaveBeenCalled();
+    expect(h.unregisterProvider).not.toHaveBeenCalled();
+    expect(JSON.stringify(await h.emit('before_agent_start'))).toContain('do not emit payload events bypass');
     expect(h.setModel).not.toHaveBeenCalled();
     expect(h.appendEntry).not.toHaveBeenCalled();
     expect(h.abort).not.toHaveBeenCalled();
     expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(before);
     expect(readFileSync(path.join(dir, 'config.yml'), 'utf8')).toBe('modelRoles:\n  default: commandcode/demo\n');
+    await h.emit('session_shutdown');
+    expect(h.providers.get('commandcode')).toBe(original);
   });
 });
 
 test('repeated session starts reuse one session gateway and close it once', async () => {
   await fixture(async () => {
-    const fetch = vi.fn().mockResolvedValue(new Response('ok'));
     const close = vi.fn();
     gateway.startCodexGateway.mockResolvedValue({
-      ok: true, detail: 'gateway started',
-      gateway: { childPid: 42, close, fetch },
+      ok: true, detail: 'gateway started', gateway: { childPid: 42, close, compress: vi.fn() },
     });
     const h = await harness(direct, 'on');
     await h.emit('session_start');
     await h.emit('session_start');
-    expect(h.providers.size).toBeGreaterThan(0);
     await h.emit('session_shutdown');
-    expect(h.providers.size).toBe(0);
     expect(gateway.startCodexGateway).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
+    expect(h.registerProvider).not.toHaveBeenCalled();
+    expect(h.unregisterProvider).not.toHaveBeenCalled();
   });
 });
 
-test('Responses websocket opt-in is narrowed to HTTP without changing caller options or the model', async () => {
+test.each([
+  ['openai-completions', { model: 'demo', messages: [{ role: 'user', content: 'hello' }] }],
+  ['openai-responses', { model: 'demo', input: [{ role: 'user', content: 'hello' }] }],
+  ['openai-codex-responses', { model: 'demo', input: [{ role: 'user', content: 'hello' }] }],
+  ['anthropic-messages', { model: 'demo', messages: [{ role: 'user', content: 'hello' }] }],
+  ['google-generative-ai', { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] }],
+  ['openrouter', { model: 'demo', messages: [{ role: 'user', content: 'hello' }] }],
+] as const)('compresses %s payloads without changing provider transport', async (api, payload) => {
   await fixture(async () => {
-    const fetch = vi.fn().mockResolvedValue(new Response('ok'));
-    gateway.startCodexGateway.mockResolvedValue({
-      ok: true, detail: 'gateway started',
-      gateway: { childPid: 42, close: vi.fn(), fetch },
-    });
-    const model = { ...direct, api: 'openai-responses', preferWebsockets: true };
-    const options = { preferWebsockets: true, sessionId: 'kept' };
+    const compressed = { ...payload, compressed: true };
+    const compress = vi.fn().mockResolvedValue(compressed);
+    gateway.startCodexGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress } });
+    const model = { ...direct, api };
     const h = await harness(model, 'on');
     await h.emit('session_start');
-    expect(await h.providers.get(model.provider)!.stream(model, {}, options)).toBe('ok');
-    expect(h.responsesStream).toHaveBeenCalledWith(
-      expect.objectContaining({ baseUrl: model.baseUrl, preferWebsockets: false }),
-      {},
-      expect.objectContaining({ preferWebsockets: false, sessionId: 'kept', fetch: expect.any(Function) }),
-    );
-    expect(fetch).toHaveBeenCalledWith(`${model.baseUrl}/responses`, expect.anything(), model.baseUrl, 'openai-responses');
-    expect(model.preferWebsockets).toBe(true);
-    expect(options.preferWebsockets).toBe(true);
+    expect(await h.emitPayload(payload)).toEqual(compressed);
+    expect(compress).toHaveBeenCalledWith(payload, model.id, undefined, undefined);
+    expect(h.registerProvider).not.toHaveBeenCalled();
   });
 });
 
-test('the native openrouter API keeps Responses and its generation lookup on the private transport', async () => {
+test('compression keeps a stable cache key per session and provider', async () => {
   await fixture(async () => {
-    const fetch = vi.fn().mockResolvedValue(new Response('ok'));
-    gateway.startCodexGateway.mockResolvedValue({
-      ok: true, detail: 'gateway started',
-      gateway: { childPid: 42, close: vi.fn(), fetch },
-    });
-    const model = {
-      ...direct, provider: 'openrouter', api: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', preferWebsockets: true,
-    };
-    const options = { preferWebsockets: true, sessionId: 'kept' };
-    const h = await harness(model, 'on');
+    const compress = vi.fn(async (payload: Record<string, unknown>, _model: string, _signal?: AbortSignal, _sessionId?: string) => payload);
+    gateway.startCodexGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress } });
+    const h = await harness(direct, 'on');
+    h.ctx.sessionManager!.getSessionId = () => 'session-a';
     await h.emit('session_start');
-    expect(await h.providers.get('openrouter')!.stream(model, {}, options)).toBe('openrouter-ok');
-    expect(h.openRouterStream).toHaveBeenCalledWith(
-      expect.objectContaining({ api: 'openrouter', baseUrl: model.baseUrl, preferWebsockets: false }),
-      {},
-      expect.objectContaining({ preferWebsockets: false, sessionId: 'kept', fetch: expect.any(Function) }),
-    );
-    expect(fetch).toHaveBeenNthCalledWith(1, `${model.baseUrl}/responses`, expect.anything(), model.baseUrl, 'openrouter');
-    expect(fetch).toHaveBeenNthCalledWith(2, `${model.baseUrl}/generation?id=gen-1`, { method: 'GET' }, model.baseUrl, 'openrouter');
-    expect(model.preferWebsockets).toBe(true);
-    expect(options.preferWebsockets).toBe(true);
+    const payload = { messages: [] };
+    await h.emitPayload(payload);
+    await h.emitPayload(payload);
+    await h.emitPayload(payload, { ...direct, provider: 'another' });
+    const first = compress.mock.calls[0][3];
+    expect(first).toMatch(/^[a-f0-9]{64}$/);
+    expect(compress.mock.calls[1][3]).toBe(first);
+    expect(compress.mock.calls[2][3]).not.toBe(first);
   });
 });
 
-test.each(['typesafe', 'openrouter-decisions', 'openai-decisions', 'google-decisions', 'workers-ai-systemone'])(
-  'a native %s judge does not disable its provider’s chat transport',
-  async (api) => {
-    await fixture(async () => {
-      const fetch = vi.fn().mockResolvedValue(new Response('ok'));
-      gateway.startCodexGateway.mockResolvedValue({
-        ok: true, detail: 'gateway started',
-        gateway: { childPid: 42, close: vi.fn(), fetch },
-      });
-      const judge = { ...direct, id: 'judge', api };
-      const h = await harness(direct, 'on', false, [direct, judge]);
-      await h.emit('session_start');
-      expect(await h.providers.get(direct.provider)!.stream(direct, {}, {})).toBe('ok');
-      expect(fetch).toHaveBeenCalledWith(
-        `${direct.baseUrl}/chat/completions`, expect.anything(), direct.baseUrl, 'openai-completions',
-      );
-      expect(JSON.stringify(await h.emit('before_agent_start'))).toContain('Native judgment requests bypass Headroom');
-    });
-  },
-);
-
-test('a provider with an unsupported API keeps its normal transport and reports the bypass', async () => {
+test('unsupported and native judgment payloads bypass compression', async () => {
   await fixture(async () => {
-    gateway.startCodexGateway.mockResolvedValue({
-      ok: true, detail: 'gateway started',
-      gateway: { baseUrl: 'http://127.0.0.1:4567', childPid: 42, close: vi.fn() },
-    });
-    const imageModel = { ...direct, id: 'image', api: 'openai-images' };
-    const h = await harness(direct, 'on', false, [direct, imageModel]);
+    const compress = vi.fn();
+    gateway.startCodexGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress } });
+    const h = await harness(direct, 'on');
     await h.emit('session_start');
-    expect(h.providers.has('commandcode')).toBe(false);
-    await h.emit('before_provider_request');
-    expect(h.notify).toHaveBeenCalledWith(expect.stringContaining('bypasses Headroom'), 'warning');
+    expect(await h.emitPayload({ messages: [] }, { ...direct, api: 'openai-images' })).toBeUndefined();
+    expect(await h.emitPayload({ messages: [] }, { ...direct, api: 'typesafe' })).toBeUndefined();
+    expect(compress).not.toHaveBeenCalled();
+    expect(h.notify).toHaveBeenCalledWith(expect.stringContaining('bypasses compression'), 'warning');
   });
 });
 
-test('the configured OMP default starts the Codex gateway only when the session starts', async () => {
+test('compression errors leave the original provider request untouched and warn', async () => {
+  await fixture(async () => {
+    const compress = vi.fn().mockRejectedValue(new Error('unavailable'));
+    gateway.startCodexGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress } });
+    const h = await harness(direct, 'on');
+    await h.emit('session_start');
+    const payload = { messages: [{ role: 'user', content: 'hello' }] };
+    expect(await h.emitPayload(payload)).toBeUndefined();
+    expect(payload.messages[0].content).toBe('hello');
+    expect(h.notify).toHaveBeenCalledWith(expect.stringContaining('continues uncompressed'), 'warning');
+  });
+});
+
+test('the configured OMP default starts the gateway only when the session starts', async () => {
   await fixture(async () => {
     const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
-    const fetch = vi.fn().mockResolvedValue(new Response('ok'));
-    gateway.startCodexGateway.mockResolvedValue({
-      ok: true,
-      detail: 'gateway started',
-      gateway: { baseUrl: 'http://127.0.0.1:4568', childPid: 43, close: vi.fn(), fetch },
-    });
+    gateway.startCodexGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress: vi.fn() } });
     const h = await harness(direct, 'on');
     expect(gateway.startCodexGateway).not.toHaveBeenCalled();
-    expect(h.providers.size).toBe(0);
     await h.emit('session_start');
     expect(gateway.startCodexGateway).toHaveBeenCalledTimes(1);
-    const config = h.providers.get('openai-codex')!;
-    const model = { ...direct, provider: 'openai-codex', api: 'openai-codex-responses', preferWebsockets: true };
-    const options = { preferWebsockets: true, sessionId: 'original' };
-    const result = await config.stream(model, {}, options);
-    expect(h.codexStream).toHaveBeenCalledWith(
-      expect.objectContaining({ preferWebsockets: false, baseUrl: 'http://headroom.invalid/v1' }),
-      {},
-      expect.objectContaining({ preferWebsockets: false, sessionId: 'original', fetch: expect.any(Function) }),
-    );
-    expect(model.preferWebsockets).toBe(true);
-    expect(options.preferWebsockets).toBe(true);
-    expect(result).toBe('ok');
-    expect(fetch).toHaveBeenCalledWith('http://headroom.invalid/v1/codex/responses', expect.anything(), undefined, undefined);
-    expect(JSON.stringify(await h.emit('before_agent_start'))).toContain('unsupported providers bypass it');
-  });
-});
-
-test('an OMP provider install failure is an explicit error and keeps the mode off', async () => {
-  await fixture(async () => {
-    gateway.startCodexGateway.mockResolvedValue({
-      ok: true,
-      detail: 'gateway started',
-      gateway: { baseUrl: 'http://127.0.0.1:4570', childPid: 45, close: vi.fn() },
-    });
-    const h = await harness(direct, 'off', true);
-    await h.command('on');
-    expect(h.notify).toHaveBeenCalledWith(expect.stringContaining('registerProvider failed'), 'warning');
-    expect(h.appendEntry).not.toHaveBeenCalled();
-    expect(getSharedComboState().headroom).toBe('off');
-    expect(process.env.PI_CODEX_WEBSOCKET).toBeUndefined();
+    expect(h.registerProvider).not.toHaveBeenCalled();
   });
 });
 
@@ -309,21 +239,22 @@ test('the OMP gateway disables Codex websocket prewarm before session creation a
   });
 });
 
-test('turning OMP off unregisters the provider but leaves the child for in-flight requests', async () => {
+test('turning OMP off closes the dashboard but leaves the child for in-flight requests', async () => {
   await fixture(async () => {
     const close = vi.fn();
+    const closeDashboard = vi.fn(async () => { });
     const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
     gateway.startCodexGateway.mockResolvedValue({
       ok: true,
       detail: 'gateway started',
-      gateway: { baseUrl: 'http://127.0.0.1:4571', childPid: 46, close },
+      gateway: { baseUrl: 'http://127.0.0.1:4571', childPid: 46, close, closeDashboard },
     });
     const h = await harness(direct, 'on');
     await h.emit('session_start');
     await h.command('off');
-    expect(h.unregisterProvider).toHaveBeenCalledWith('openai-codex');
+    expect(closeDashboard).toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
     expect(getSharedComboState().headroom).toBe('off');
   });
@@ -338,6 +269,19 @@ test('shared mode updates cannot mark OMP Headroom on before its gateway answers
   });
 });
 
+test('session shutdown closes the dashboard and the child after in-flight work', async () => {
+  await fixture(async () => {
+    const close = vi.fn();
+    gateway.startCodexGateway.mockResolvedValue({
+      ok: true, detail: 'started', gateway: { childPid: 46, close, compress: vi.fn() },
+    });
+    const h = await harness(direct, 'on');
+    await h.emit('session_start');
+    await h.emit('session_shutdown');
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+});
+
 test.each(['on', 'off'] as const)('warns about an existing fallback route without claiming it was blocked, mode %s', async (mode) => {
   await fixture(async (dir) => {
     const models = 'providers:\n  commandcode:\n    # tersio-headroom-upstream: https://provider.example/v1\n    baseUrl: http://127.0.0.1:8787/v1\n';
@@ -349,6 +293,16 @@ test.each(['on', 'off'] as const)('warns about an existing fallback route withou
     expect(h.abort).not.toHaveBeenCalled();
     expect(h.setModel).not.toHaveBeenCalled();
     expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(models);
+  });
+});
+
+test('an existing OMP route prevents the session gateway from binding its port', async () => {
+  await fixture(async (dir) => {
+    writeFileSync(path.join(dir, 'models.yml'), 'providers:\n  fallback:\n    baseUrl: http://127.0.0.1:8787/v1\n');
+    const h = await harness(direct, 'on');
+    await h.emit('session_start');
+    expect(gateway.startCodexGateway).not.toHaveBeenCalled();
+    expect(h.notify).toHaveBeenCalledWith(expect.stringContaining('restore them before starting'), 'warning');
   });
 });
 

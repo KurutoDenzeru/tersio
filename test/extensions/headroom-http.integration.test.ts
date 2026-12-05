@@ -676,16 +676,16 @@ const mock = http.createServer((req, res) => {
       res.end(JSON.stringify({ data: [{ id: 'gpt-5', object: 'model' }], models: [{ id: 'gpt-5' }] }));
       return;
     }
-    if (rejectPrimary && marker) {
+    if (rejectPrimary && (marker || req.url.startsWith('/codex/'))) {
       res.writeHead(401, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'fixture rejection', type: 'authentication_error', code: 'invalid_api_key' } }));
       return;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.end(events(marker ? 'FIXTURE_OK' : 'FIXTURE_FALLBACK'));
+    res.end(events(marker || req.url.startsWith('/codex/') ? 'FIXTURE_OK' : 'FIXTURE_FALLBACK'));
   });
 });
-// Any direct Codex request lands here instead of the gate; a bypass must fail the test, not hide.
+// The canary endpoint no model references: any request here means a stray route bypassed its provider.
 const originalServer = http.createServer((req, res) => {
   original.push({ method: req.method, path: req.url });
   req.resume();
@@ -721,7 +721,7 @@ function descendants(pid, found) {
   fs.mkdirSync(path.join(home, 'tmp'), { recursive: true });
   fs.mkdirSync(path.join(home, '.tersio'), { recursive: true });
   fs.writeFileSync(path.join(home, '.tersio', 'settings.json'), JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
-  fs.writeFileSync(path.join(agent, 'models.yml'), 'providers:\n  openai-codex:\n    api: openai-codex-responses\n    apiKey: synthetic\n    baseUrl: http://127.0.0.1:' + originalPort + '/v1\n    models:\n      - id: gpt-5.6-terra\n        contextWindow: 128000\n        maxTokens: 1024\n  fixtureopenai:\n    api: openai-responses\n    apiKey: FIXTURE_OPENAI_KEY\n    baseUrl: http://127.0.0.1:' + mockPort + '/fallback/v1\n    models:\n      - id: fixture-model\n        contextWindow: 32768\n        maxTokens: 1024\n');
+  fs.writeFileSync(path.join(agent, 'models.yml'), 'providers:\n  openai-codex:\n    api: openai-codex-responses\n    apiKey: synthetic\n    baseUrl: http://127.0.0.1:' + mockPort + '/codex/v1\n    models:\n      - id: gpt-5.6-terra\n        contextWindow: 128000\n        maxTokens: 1024\n  fixtureopenai:\n    api: openai-responses\n    apiKey: FIXTURE_OPENAI_KEY\n    baseUrl: http://127.0.0.1:' + mockPort + '/fallback/v1\n    models:\n      - id: fixture-model\n        contextWindow: 32768\n        maxTokens: 1024\n');
   const directConfig = 'modelRoles:\n  default: openai-codex/gpt-5.6-terra\n';
   const fallbackConfig = directConfig + 'retry:\n  enabled: true\n  modelFallback: true\n  fallbackOn: any\n  fallbackRevertPolicy: never\n  maxRetries: 1\n  baseDelayMs: 1\n  fallbackChains:\n    openai-codex/gpt-5.6-terra:\n      - fixtureopenai/fixture-model\n';
   fs.writeFileSync(path.join(agent, 'config.yml'), directConfig);
@@ -812,22 +812,22 @@ function descendants(pid, found) {
         gatewayChildren: Array<{ pid: number; argv: string; socket: string; inUnix: boolean }>;
         original: Array<{ method: string; path: string; upgrade?: boolean }>; logs: string; token: string;
       };
-      // The Codex provider in models.yml points here; any entry means OMP bypassed the gate.
+      // Nothing references the old endpoint any more: any entry there is a stray route.
       expect(result.original, JSON.stringify({
         runA: result.runA.output, runB: result.runB.output, gatewayChildren: result.gatewayChildren,
       })).toEqual([]);
       expect(result.runA.code, result.runA.output).toBe(0);
       expect(result.runA.output).toContain('FIXTURE_OK');
       expect(result.runA.output).not.toContain('gateway unavailable');
-      // A late install is the prewarm bypass this test must expose, not hide.
-      expect(result.runA.output).not.toContain('installed after session start');
+      expect(result.runA.output).not.toContain('continues uncompressed');
       const runARequests = result.requests.slice(0, result.afterA);
       expect(runARequests).toContainEqual(expect.objectContaining({
-        method: 'POST', marker: 'https://chatgpt.com/backend-api/codex/responses',
+        method: 'POST', path: '/codex/v1/codex/responses',
         account: 'synthetic-account', auth: `Bearer ${result.token}`, store: false, stream: true,
       }));
-      expect(runARequests.some(request => request.method === 'GET' && request.marker)).toBe(true);
-      expect(runARequests.filter(request => request.method === 'POST').every(request => request.marker)).toBe(true);
+      expect(runARequests.some(request => request.method === 'GET' && request.path.startsWith('/codex/'))).toBe(true);
+      // The Codex credential never reaches the fallback provider's server.
+      expect(runARequests.filter(request => request.path.startsWith('/fallback/'))).toEqual([]);
       // One gate child per OMP process: session_start must requalify the live gateway, not spawn another.
       expect(result.childrenAfterA).toBe(1);
       expect(result.gatewayChildren.every(gateway => gateway.argv.includes('--uds') && gateway.socket)).toBe(true);
@@ -838,7 +838,7 @@ function descendants(pid, found) {
       // The fallback is not covered; the warning must say so instead of implying protection.
       expect(`${result.runB.output}\n${result.logs}`, 'fallback warning missing').toContain('bypass');
       expect(result.requests.slice(result.afterA)).toContainEqual(expect.objectContaining({
-        method: 'POST', path: '/fallback/v1/responses', marker: null,
+        method: 'POST', path: '/fallback/v1/responses', auth: 'Bearer synthetic-openai-key',
       }));
     } finally {
       if (child) await stop(child);

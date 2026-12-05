@@ -1,22 +1,23 @@
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import {
-  chatGptAuthMarker,
-  codexRouteDecision,
   linuxOwnershipCheck,
   macOwnershipCheck,
-  startCodexGateway,
+  startCodexGateway as startGateway,
   windowsOwnershipCheck,
 } from '../../extensions/shared/headroom-codex-gateway.ts';
 import type { CodexGateway } from '../../extensions/shared/headroom-codex-gateway.ts';
 
-const account = { authorization: 'Bearer token', 'chatgpt-account-id': 'acct_1' };
-const jwt = `Bearer x.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'acct_2' } })).toString('base64url')}.y`;
 
 const cleanup: Array<() => Promise<void> | void> = [];
+const startCodexGateway: typeof startGateway = (options) =>
+  process.platform === 'win32' && options.bin.endsWith('.mjs')
+    ? startGateway({ ...options, bin: process.execPath, argsPrefix: [options.bin] })
+    : startGateway(options);
 afterEach(async () => {
   for (const fn of cleanup.splice(0)) await fn();
 });
@@ -28,7 +29,7 @@ function fakeHeadroom(dir: string, ignoreTerm = false): string {
   writeFileSync(
     script,
     `import http from 'node:http';
-import net from 'node:net';
+import fs from 'node:fs';
 const args = process.argv.slice(2);
 if (${ignoreTerm}) process.on('SIGTERM', () => {});
 const udsAt = args.indexOf('--uds');
@@ -43,16 +44,30 @@ const server = http.createServer((req, res) => {
   req.on('end', () => {
     requests += 1;
     res.setHeader('content-type', 'application/json');
+    if (req.url === '/v1/compress') {
+      const input = JSON.parse(body);
+      fs.writeFileSync(${JSON.stringify(path.join(dir, 'compress-request.json'))}, JSON.stringify({ method: req.method, headers: req.headers, body: input, remoteOptIn: process.env.HEADROOM_COMPRESS_ALLOW_REMOTE ?? null }));
+      if (input.model === 'http-error') { res.writeHead(503).end(); return; }
+      if (input.model === 'invalid-json') { res.end('{'); return; }
+      if (input.model === 'wait') { fs.writeFileSync(${JSON.stringify(path.join(dir, 'wait-started'))}, ''); return; }
+      const shape = 'input' in input ? 'openai_responses' : 'contents' in input ? 'gemini' : 'messages';
+      const result = { body: input, wire_shape: shape, obligations: [], headers: {} };
+      if (input.model === 'wrong-shape') result.wire_shape = 'wrong';
+      if (input.model === 'obligation') result.obligations = ['redrive'];
+      if (input.model === 'headers') result.headers = { 'x-required': 'yes' };
+      if (input.model === 'wrong-model') result.body.model = 'other';
+      if (input.model === 'invalid-body') result.body = [];
+      if (input.model === 'invalid-messages') result.body.messages = null;
+      res.end(JSON.stringify(result));
+      return;
+    }
     res.end(JSON.stringify({ method: req.method, url: req.url, headers: req.headers, body, requests }));
   });
-});
-server.on('upgrade', (req, socket) => {
-  socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n');
-  socket.write('upgraded');
 });
 if (uds) server.listen(uds); else server.listen(port, '127.0.0.1');
 `,
   );
+  if (process.platform === 'win32') return script;
   writeFileSync(bin, `#!/bin/sh\nexec node "${script}" "$@"\n`);
   chmodSync(bin, 0o755);
   return bin;
@@ -76,102 +91,61 @@ test('a missing Headroom binary is an explicit startup error', async () => {
   expect(started.detail).toContain('did not start');
 });
 
-test('the route decision accepts Codex Responses and discovery only with a ChatGPT marker', () => {
-  expect(codexRouteDecision('POST', '/v1/codex/responses', account)).toEqual({ ok: true, path: '/v1/codex/responses' });
-  expect(codexRouteDecision('GET', '/v1/codex/models', account)).toEqual({ ok: true, path: '/v1/models' });
-  expect(codexRouteDecision('POST', '/v1/codex/responses', { authorization: jwt })).toEqual({
-    ok: true,
-    path: '/v1/codex/responses',
-  });
-  expect(codexRouteDecision('POST', '/v1/chat/completions', account)).toMatchObject({ ok: false });
-  expect(codexRouteDecision('POST', '/v1/codex/responses', { authorization: 'Bearer token' })).toMatchObject({ ok: false });
-  expect(
-    codexRouteDecision('POST', '/v1/codex/responses', { ...account, 'x-headroom-base-url': 'https://evil.example' }),
-  ).toMatchObject({ ok: false });
-  expect(codexRouteDecision('DELETE', '/v1/codex/responses', account)).toMatchObject({ ok: false });
-});
 
-test('an account header or an unverified JWT claim is the only accepted routing marker', () => {
-  expect(chatGptAuthMarker(account)).toBe(true);
-  expect(chatGptAuthMarker({ authorization: jwt })).toBe(true);
-  expect(chatGptAuthMarker({ authorization: 'Bearer opaque' })).toBe(false);
-  expect(chatGptAuthMarker({ authorization: 'Bearer x.not-json.y' })).toBe(false);
-});
-
-test('the transport forwards Codex traffic to its own Headroom child and rejects overrides', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-test-'));
+test('compression preserves provider shape and fields without forwarding credentials', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-compress-'));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const gate = await gateway(fakeHeadroom(dir));
-  const url = 'http://headroom.invalid/v1/codex/responses';
-  const response = await gate.fetch(url, {
-    method: 'POST',
-    headers: { ...account, 'content-type': 'application/json', 'x-request-note': 'kept' },
-    body: '{"input":"hello"}',
-  });
-  expect(response.status).toBe(200);
-  const echoed = (await response.json()) as { url: string; headers: Record<string, string>; body: string };
-  expect(echoed.url).toBe('/v1/codex/responses');
-  expect(echoed.body).toBe('{"input":"hello"}');
-  expect(echoed.headers['chatgpt-account-id']).toBe('acct_1');
-  await expect(gate.fetch(url, {
-    method: 'POST', headers: { ...account, 'x-headroom-base-url': 'https://evil.example' },
-  })).rejects.toThrow('refusing the x-headroom-base-url');
-  await expect(gate.fetch('http://headroom.invalid/v1/chat/completions', {
-    method: 'POST', headers: account,
-  })).rejects.toThrow('only Codex Responses');
-  await expect(gate.fetch(url, { method: 'POST', headers: { authorization: 'Bearer opaque' } }))
-    .rejects.toThrow('without a ChatGPT account marker');
-  const jwtOnly = await gate.fetch(url, {
-    method: 'POST', headers: { authorization: jwt, 'content-type': 'application/json' }, body: '{}',
-  });
-  expect(((await jwtOnly.json()) as { headers: Record<string, string> }).headers['chatgpt-account-id']).toBe('acct_2');
-  const discovery = await gate.fetch('http://headroom.invalid/v1/codex/models', { headers: account });
-  expect(((await discovery.json()) as { url: string }).url).toBe('/v1/models');
-});
-
-test('OpenRouter keeps Responses, Completions and the generation lookup on the private child', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-openrouter-'));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const gate = await gateway(fakeHeadroom(dir));
-  const upstream = 'https://openrouter.ai/api/v1';
-  const headers = { authorization: 'Bearer synthetic-openrouter' };
-  const send = async (path: string) =>
-    (await gate.fetch(`${upstream}${path}`, { method: 'POST', headers, body: '{}' }, upstream, 'openrouter')).json();
-  expect(await send('/responses')).toMatchObject({
-    url: '/v1/responses',
-    headers: {
-      authorization: 'Bearer synthetic-openrouter',
-      'x-headroom-base-url': 'https://openrouter.ai',
-      'x-headroom-original-path': '/api/v1/responses',
-    },
-  });
-  expect(await send('/chat/completions')).toMatchObject({
-    url: '/v1/chat/completions',
-    headers: { 'x-headroom-original-path': '/api/v1/chat/completions' },
-  });
-  const lookup: { method: string; url: string; headers: Record<string, string> } =
-    await (await gate.fetch(`${upstream}/generation?id=gen-1`, { headers }, upstream, 'openrouter')).json();
-  expect(lookup).toMatchObject({
-    method: 'GET',
-    url: '/api/v1/generation?id=gen-1',
-    headers: { authorization: 'Bearer synthetic-openrouter', 'x-headroom-base-url': 'https://openrouter.ai' },
-  });
-  expect(lookup.headers['x-headroom-original-path']).toBeUndefined();
-  for (const path of ['/generation?id=gen-1&extra=1', '/generation', '/models']) {
-    await expect(gate.fetch(`${upstream}${path}`, { headers }, upstream, 'openrouter'))
-      .rejects.toThrow('unsupported OpenRouter lookup path');
+  for (const payload of [
+    { model: 'actual', messages: [{ role: 'user', content: 'hello' }], temperature: 0.3 },
+    { model: 'actual', input: 'hello', metadata: { kept: true } },
+    { contents: [{ parts: [{ text: 'hello' }] }], generationConfig: { temperature: 0.3 } },
+    { model: 42, messages: [], stream: true },
+    { model: 'actual', messages: [], config: { mode: 'ccr' } },
+  ]) {
+    expect(await gate.compress(payload, 'fallback')).toEqual(payload);
+    const sent = JSON.parse(readFileSync(path.join(dir, 'compress-request.json'), 'utf8'));
+    expect(sent.method).toBe('POST');
+    expect(sent.headers.authorization).toBeUndefined();
+    expect(sent.headers['chatgpt-account-id']).toBeUndefined();
+    expect(sent.remoteOptIn).toBe(process.platform === 'win32' ? null : '1');
+    expect(sent.body).toEqual({
+      ...payload, model: typeof payload.model === 'string' ? payload.model : 'fallback',
+      config: {}, gateway: { can_redrive: false, can_relay_response: false }
+    });
   }
-  await expect(gate.fetch(`${upstream}/responses`, { method: 'GET', headers }, upstream, 'openrouter'))
-    .rejects.toThrow('unsupported OpenRouter lookup path');
+  const payload = { model: 'actual', messages: [] };
+  expect(await gate.compress(payload, 'fallback', undefined, 'session-key')).toEqual(payload);
+  const sent = JSON.parse(readFileSync(path.join(dir, 'compress-request.json'), 'utf8'));
+  expect(sent.body.config).toEqual({ session_id: 'session-key' });
 });
 
-test('the session transport refuses websocket upgrades', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-ws-'));
+test('compression fails closed on unusable results and cancellation', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-compress-'));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const gate = await gateway(fakeHeadroom(dir));
-  await expect(gate.fetch('http://headroom.invalid/v1/codex/responses', {
-    method: 'GET', headers: { ...account, upgrade: 'websocket' },
-  })).rejects.toThrow('websocket upgrades are not supported');
+  for (const model of ['http-error', 'invalid-json', 'wrong-shape', 'obligation', 'headers', 'wrong-model', 'invalid-body', 'invalid-messages']) {
+    await expect(gate.compress({ model, messages: [] }, 'fallback')).rejects.toThrow();
+  }
+  await expect(gate.compress({ messages: [], input: [] }, 'fallback')).rejects.toThrow('ambiguous');
+  const aborted = new AbortController();
+  aborted.abort();
+  await expect(gate.compress({ messages: [] }, 'fallback', aborted.signal)).rejects.toThrow();
+  const pending = new AbortController();
+  const watcher = watch(dir);
+  const started = once(watcher, 'change');
+  const request = gate.compress({ model: 'wait', messages: [] }, 'fallback', pending.signal);
+  await started;
+  watcher.close();
+  pending.abort();
+  await expect(request).rejects.toThrow();
+  const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => nativeTimeout(50));
+  try {
+    await expect(gate.compress({ model: 'wait', messages: [] }, 'fallback')).rejects.toThrow();
+  } finally {
+    timeout.mockRestore();
+  }
 });
 
 test('a TCP gate refuses to forward until the connection is proven owned by the child', async () => {
@@ -180,10 +154,11 @@ test('a TCP gate refuses to forward until the connection is proven owned by the 
   const bin = fakeHeadroom(dir);
   let trusted = true;
   const owned = await gateway(bin, { transport: 'tcp', ownershipCheck: async () => trusted ? 'owned' : 'unowned' });
-  expect((await owned.fetch('http://headroom.invalid/v1/codex/responses', { method: 'POST', headers: account })).status).toBe(200);
+  expect(await owned.compress({ messages: [] }, 'model')).toEqual({ messages: [] });
+  const sent = JSON.parse(readFileSync(path.join(dir, 'compress-request.json'), 'utf8'));
+  expect(sent.remoteOptIn).toBeNull();
   trusted = false;
-  await expect(owned.fetch('http://headroom.invalid/v1/codex/responses', { method: 'POST', headers: account }))
-    .rejects.toThrow('not the Headroom child');
+  await expect(owned.compress({ messages: [] }, 'model')).rejects.toThrow('not the Headroom child');
 
   const unowned = await startCodexGateway({
     bin,
@@ -211,8 +186,8 @@ test('a fixed TCP port starts the owned child and rejects a conflicting listener
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as net.AddressInfo).port;
   const marker = path.join(dir, 'spawned');
-  const bin = path.join(dir, 'marker-headroom');
-  writeFileSync(bin, `#!/bin/sh\ntouch "${marker}"\n`);
+  const bin = path.join(dir, 'marker-headroom.mjs');
+  writeFileSync(bin, `#!/usr/bin/env node\nimport { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'spawned');\n`);
   chmodSync(bin, 0o755);
   const conflict = await startCodexGateway({ bin, port });
   expect(conflict.ok).toBe(false);
@@ -223,7 +198,37 @@ test('a fixed TCP port starts the owned child and rejects a conflicting listener
     port,
     ...(process.platform === 'linux' ? {} : { ownershipCheck: async () => 'owned' as const }),
   });
-  expect((await gate.fetch('http://headroom.invalid/v1/codex/responses', { method: 'POST', headers: account })).status).toBe(200);
+  expect(await gate.compress({ messages: [] }, 'model')).toEqual({ messages: [] });
+});
+
+test('dashboard exposes only read-only routes and a second session keeps its private child', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-dashboard-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const reservation = net.createServer();
+  await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
+  const dashboardPort = (reservation.address() as net.AddressInfo).port;
+  await new Promise<void>((resolve) => reservation.close(() => resolve()));
+  const bin = fakeHeadroom(dir);
+  const first = await startCodexGateway({ bin, dashboardPort, ownershipCheck: async () => 'owned', readyTimeoutMs: 8_000 });
+  expect(first.ok, first.detail).toBe(true);
+  cleanup.push(() => first.gateway!.close());
+  const url = `http://127.0.0.1:${dashboardPort}`;
+  expect((await fetch(`${url}/dashboard/`)).status).toBe(200);
+  expect((await fetch(`${url}/stats`)).status).toBe(200);
+  expect((await fetch(`${url}/health`)).status).toBe(200);
+  expect((await fetch(`${url}/v1/models`)).status).toBe(403);
+  expect((await fetch(`${url}/v1/compress`, { method: 'POST', body: '{}' })).status).toBe(403);
+  expect((await fetch(`${url}/dashboard/settings`, { method: 'POST' })).status).toBe(403);
+  const second = await startCodexGateway({ bin, dashboardPort, ownershipCheck: async () => 'owned', readyTimeoutMs: 8_000 });
+  expect(second.ok, second.detail).toBe(true);
+  cleanup.push(() => second.gateway!.close());
+  expect(second.warning).toContain('dashboard may show another session');
+  expect(await second.gateway!.compress({ messages: [] }, 'model')).toEqual({ messages: [] });
+  await first.gateway!.closeDashboard!();
+  expect(await second.gateway!.openDashboard!()).toBeUndefined();
+  expect((await fetch(`${url}/stats`)).status).toBe(200);
+  await second.gateway!.closeDashboard!();
+  expect(await first.gateway!.openDashboard!()).toBeUndefined();
 });
 
 test('Linux ownership rejects missing and ambiguous tuples', async () => {
@@ -231,6 +236,27 @@ test('Linux ownership rejects missing and ambiguous tuples', async () => {
   const row = '0: 0100007F:2253 0100007F:3039 01 00000000:00000000 00:00000000 00000000 1000 0 12345';
   expect(await linuxOwnershipCheck(info, process.pid, () => 'header\n')).toBe('unverifiable');
   expect(await linuxOwnershipCheck(info, process.pid, (file) => file === 'net/tcp' ? `header\n${row}\n${row}` : 'header\n')).toBe('unverifiable');
+});
+
+test.skipIf(process.platform !== 'linux')('IPv4 ownership works when IPv6 is unavailable', async () => {
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const accepted = new Promise<net.Socket>((resolve) => server.once('connection', resolve));
+  const client = net.connect(port, '127.0.0.1');
+  const socket = await accepted;
+  try {
+    const tuple = { localAddress: '127.0.0.1', localPort: port, remoteAddress: '127.0.0.1', remotePort: client.localPort! };
+    const readProc = (file: string): string => {
+      if (file === 'net/tcp6') throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return readFileSync(`/proc/${file}`, 'utf8');
+    };
+    expect(await linuxOwnershipCheck(tuple, process.pid, readProc)).toBe('owned');
+  } finally {
+    client.destroy();
+    socket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 test('macOS ownership checks the complete tuple and fails closed on ambiguity', async () => {
@@ -264,7 +290,7 @@ test('the Windows four-tuple check fails closed on ambiguity, errors and a forei
   expect(await windowsOwnershipCheck(info, 42, vi.fn(async () => { throw new Error('no powershell'); }), 'win32')).toBe(
     'unverifiable',
   );
-  expect(await windowsOwnershipCheck(info, 42, run('OWNED'))).toBe('unverifiable');
+  expect(await windowsOwnershipCheck(info, 42, run('OWNED'), 'linux')).toBe('unverifiable');
   const runner = run('OWNED');
   expect(await windowsOwnershipCheck({ ...info, localAddress: "x'; rm -rf" }, 42, runner, 'win32')).toBe('unverifiable');
   expect(runner).not.toHaveBeenCalled();
@@ -283,6 +309,5 @@ test('a dead Headroom child makes the gate fail closed instead of falling back',
     }
     throw new Error('child still running');
   });
-  await expect(gate.fetch('http://headroom.invalid/v1/codex/responses', { method: 'POST', headers: account }))
-    .rejects.toThrow('Headroom child has exited');
+  await expect(gate.compress({ messages: [] }, 'model')).rejects.toThrow('Headroom child has exited');
 });
