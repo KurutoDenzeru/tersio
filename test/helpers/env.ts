@@ -1,10 +1,10 @@
 // A temp HOME keeps spawned CLI writes away from the real agent trees.
-import {spawnSync} from 'node:child_process';
-import {chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {sqliteAvailable} from '../../extensions/shared/sqlite.ts';
+import { sqliteAvailable } from '../../extensions/shared/sqlite.ts';
 
 /** The store reads SQLite in process, or falls back to the binary; tests skip when neither exists. */
 export function hasSqlite(): boolean {
@@ -79,10 +79,14 @@ export function withHome<T>(fn: (home: string) => T): T {
     HOME: process.env.HOME,
     USERPROFILE: process.env.USERPROFILE,
     TERSIO_HOME: process.env.TERSIO_HOME,
+    OMP_PROFILE: process.env.OMP_PROFILE,
+    PI_PROFILE: process.env.PI_PROFILE,
   };
   process.env.HOME = home;
   process.env.USERPROFILE = home;
   process.env.TERSIO_HOME = path.join(home, '.tersio');
+  delete process.env.OMP_PROFILE;
+  delete process.env.PI_PROFILE;
   const cleanup = (): void => {
     for (const [name, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[name];
