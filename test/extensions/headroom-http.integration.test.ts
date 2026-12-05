@@ -777,7 +777,7 @@ function descendants(pid, found) {
     const runA = await run();
     await waitFor(() => gatewayChildren.length >= 1);
     const afterA = requests.length;
-    const childrenAfterA = new Set(gatewayChildren.map(gateway => gateway.socket)).size;
+    const childrenAfterA = new Set(gatewayChildren.map(gateway => gateway.pid)).size;
     rejectPrimary = true;
     fs.writeFileSync(path.join(agent, 'config.yml'), fallbackConfig);
     const runB = await run();
