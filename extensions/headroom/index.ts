@@ -166,6 +166,9 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
             onDashboardMoved: (url) => {
               warnRoute(`Headroom dashboard moved to ${url} so the shared proxy on ${headroomProxyUrl()} can start.`, ompContext);
             },
+            onDashboardWarning: (detail) => {
+              warnRoute(`Headroom: ${detail}. Start from another terminal or set TERSIO_OMP_HEADROOM_DASHBOARD_PORT.`, ompContext);
+            },
           });
           if (!started.ok || !started.gateway) {
             restoreCodexWebsocket();

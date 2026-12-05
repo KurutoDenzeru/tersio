@@ -53,6 +53,8 @@ export interface CodexGatewayOptions {
   dashboardYieldPort?: number;
   /** Called with the new dashboard URL after that move. */
   onDashboardMoved?: (url: string) => void;
+  /** Called when the move could not keep a dashboard listener, with the reason. */
+  onDashboardWarning?: (detail: string) => void;
   /** Test seam for launching a script with an interpreter. */
   argsPrefix?: string[];
   readyTimeoutMs?: number;
@@ -364,7 +366,10 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
     try { child.kill('SIGKILL'); } catch { /* already exited */ }
   };
   process.once('exit', killChildOnExit);
-  child.once('exit', () => process.removeListener('exit', killChildOnExit));
+  child.once('exit', () => {
+    process.removeListener('exit', killChildOnExit);
+    unregisterSessionGatewayChild(child.pid ?? 0);
+  });
   if (child.pid) registerSessionGatewayChild(child.pid);
   let stopping: Promise<void> | undefined;
   function stopChild(): Promise<void> {
@@ -649,6 +654,9 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
     if (closing) return;
     if (await openDashboard()) {
       // The fallback is taken too; leave the shared port free for the proxy that claimed it.
+      options.onDashboardWarning?.(
+        `Headroom dashboard stopped: port ${target} is unavailable; the shared proxy now owns ${sharedDashboardPort}`,
+      );
       return;
     }
     options.onDashboardMoved?.(`http://127.0.0.1:${target}/dashboard/`);
