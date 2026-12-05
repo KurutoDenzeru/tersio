@@ -57,7 +57,7 @@ test("shared Headroom default does not promise that OMP sessions or proxy routes
   const banner = screen.getByRole("button")
   expect(banner.textContent).toContain("DEFAULTS")
   expect(banner.textContent).toContain("headroom:ON")
-  expect(banner.title).toContain("OMP Headroom uses a session-only transport")
+  expect(banner.title).toContain("OMP Headroom. A new OMP session uses a session-only transport")
   expect(banner.title).toContain("Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it")
   cleanup()
 
@@ -134,7 +134,7 @@ test.each([false, true])("an older rejected save cannot roll back a newer repeat
   if (savedLast) saved = "lite"
   await act(async () => pending[2](savedLast ? { ok: true } : { ok: false, error: "Rejected" }))
   await waitFor(() => expect(select.textContent).toContain(savedLast ? "Lite" : "Full"))
-  expect(onSaved).toHaveBeenCalled()
+  expect(onSaved).toHaveBeenCalledTimes(savedLast ? 2 : 1)
 })
 
 test.each([false, true])("OMP route switch permits only restoration (routed: %s)", async (routed) => {

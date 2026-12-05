@@ -29,6 +29,7 @@ import { useDevMode } from "@/lib/dev-mode"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { SectionId } from "./nav"
 import { NAV, NAV_ITEMS } from "./nav"
+import { OMP_SESSION_ONLY_DISCLOSURE } from "./pipeline-model"
 import brandLogo from "@/assets/brand.webp"
 
 export const DEFAULT_RANGE: AgentRange = "24h"
@@ -193,7 +194,7 @@ export function ModeBanner({
     <button
       type="button"
       onClick={onOpen}
-      title={`Session-start defaults: ${label} | ${MODE_GLYPHS.map((m) => `${m.label}:${modes ? m.level(modes) : "OFF"}`).join(" | ")}. OMP Headroom uses a session-only transport for payload compression without replacing providers; custom providers without payload events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it. Response-dependent streaming features are limited. Compression is not guaranteed. Permanent routes stay disabled; existing routes may still send traffic. Open the Quick start to change defaults.`}
+      title={`Session-start defaults: ${label} | ${MODE_GLYPHS.map((m) => `${m.label}:${modes ? m.level(modes) : "OFF"}`).join(" | ")}. OMP Headroom. ${OMP_SESSION_ONLY_DISCLOSURE} Open the Quick start to change defaults.`}
       className={cn(
         "mono flex h-8 min-w-0 max-w-[540px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[11px] transition-[background,border-color] duration-200 hover:bg-track",
         full && "w-full max-w-none",

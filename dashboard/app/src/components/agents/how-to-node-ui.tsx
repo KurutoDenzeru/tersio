@@ -42,6 +42,7 @@ import {
   nodeTitle,
   nodeValue,
   OFF_DEFAULTS,
+  OMP_SESSION_ONLY_DISCLOSURE,
   PICKER,
   versionOf,
 } from "./pipeline-model"
@@ -244,7 +245,10 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
         toast(`${label} saved`, shared ? "Applies to every agent" : `Applies to new ${host} sessions`, "check")
       } catch (error) {
         setCurrent((c) => revisions.current[field] === revision ? { ...c, [field]: confirmed.current[field] } : c)
-        toast("Could not save", error instanceof TypeError ? "The dashboard server did not answer." : error instanceof Error ? error.message : "The dashboard server did not answer.", "circle-exclamation-point")
+        const message = error instanceof TypeError || error instanceof SyntaxError
+          ? "The dashboard server did not answer."
+          : error instanceof Error ? error.message : "The dashboard server did not answer."
+        toast("Could not save", message, "circle-exclamation-point")
       } finally {
         pending.current--
         if (!pending.current) load()
@@ -1072,11 +1076,7 @@ export function HeadroomDrawer({
 
             <p className="m-0 text-[13px] font-semibold">Shared session default</p>
             <p className="m-0 text-[10px] leading-relaxed text-dim">
-              This is a default, not the current session state. For OMP it enables a session-only transport
-              for payload compression without replacing providers. Custom providers without payload events, Vertex,
-              unsupported APIs, judgment and discovery or prewarm requests may bypass it; response-dependent
-              streaming features are limited. Compression is not guaranteed.
-              Permanent OMP routes stay disabled. Existing OMP proxy routes may still send traffic.
+              This is a default, not the current session state. {OMP_SESSION_ONLY_DISCLOSURE}
             </p>
             {health === null ? (
               <Skeleton className="h-8 w-full rounded-md" />

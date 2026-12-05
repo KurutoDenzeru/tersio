@@ -82,6 +82,8 @@ export function pipelineGraph(installedHosts: ReadonlyArray<string>): {
 }
 
 export const NODE_W = 224
+/** One wording for the session-only disclosure the defaults UI repeats; the Quick start alert keeps its longer form. */
+export const OMP_SESSION_ONLY_DISCLOSURE = "A new OMP session uses a session-only transport for payload compression without replacing providers. Custom providers without payload events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it. Response-dependent streaming features are limited. Compression is not guaranteed. Permanent OMP routes stay disabled, and existing OMP proxy routes may still send traffic."
 export const NODE_H = 72
 
 /** Everything lands on this grid, so nodes line up with the dot background and with each other. */
@@ -395,7 +397,7 @@ export function agentModeRows(
   // The saved default is what the user opted into, so the row shows it; a missing route is a title, not a different word.
   const headroomTitle =
     host === "omp"
-      ? `Saved default: ${headroom}. When enabled, a new OMP session uses a session-only transport for payload compression without replacing providers; custom providers without payload events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it. Response-dependent streaming features are limited. Compression is not guaranteed. Permanent OMP routes stay disabled, and existing OMP proxy routes may still send traffic.`
+      ? `Saved default: ${headroom}. ${OMP_SESSION_ONLY_DISCLOSURE}`
       : headroom !== "off" && headroomRoute === false
         ? "Saved on; this host has no live Headroom route yet."
         : "Compresses traffic below the shell."
