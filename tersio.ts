@@ -118,8 +118,13 @@ async function main(): Promise<void> {
         () => false,
       ).catch(() => false));
       if (live && dashboardOpen) {
-        const { openBrowser } = await import('./cli/dashboard.ts');
-        openBrowser(url);
+        try {
+          const { openBrowser } = await import('./cli/dashboard.ts');
+          openBrowser(url);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          process.stderr.write(`[warn] could not open the dashboard: ${message.replace(/[\r\n]+/g, ' ')}\n`);
+        }
       }
       if (!live) {
         void import('./cli/dashboard.ts')
