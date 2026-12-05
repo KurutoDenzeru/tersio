@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -20,6 +20,7 @@ const startCodexGateway: typeof startGateway = (options) =>
     : startGateway(options);
 afterEach(async () => {
   for (const fn of cleanup.splice(0)) await fn();
+  vi.unstubAllEnvs();
 });
 
 /** A stand-in for `headroom proxy`: /readyz, and every other path echoes method, URL, headers and body. */
@@ -71,6 +72,14 @@ if (uds) server.listen(uds); else server.listen(port, '127.0.0.1');
   writeFileSync(bin, `#!/bin/sh\nexec node "${script}" "$@"\n`);
   chmodSync(bin, 0o755);
   return bin;
+}
+
+async function freePort(): Promise<number> {
+  const reservation = net.createServer();
+  await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
+  const { port } = reservation.address() as net.AddressInfo;
+  await new Promise<void>((resolve) => reservation.close(() => resolve()));
+  return port;
 }
 
 async function gateway(bin: string, options: Parameters<typeof startCodexGateway>[0] extends infer T ? Omit<T, 'bin'> : never = {}) {
@@ -240,6 +249,57 @@ test('dashboard exposes only read-only routes and a second session keeps its pri
   await second.gateway!.closeDashboard!();
   expect(await first.gateway!.openDashboard!()).toBeUndefined();
 });
+
+test('the dashboard yields the shared port when a proxy start claims it', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-yield-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home');
+  mkdirSync(home, { recursive: true });
+  vi.stubEnv('TERSIO_HOME', home);
+  const shared = await freePort();
+  const dedicated = await freePort();
+  const moves: string[] = [];
+  const started = await startCodexGateway({
+    bin: fakeHeadroom(dir),
+    dashboardPort: shared,
+    dashboardYieldPort: dedicated,
+    onDashboardMoved: (url) => moves.push(url),
+    ownershipCheck: async () => 'owned',
+    readyTimeoutMs: 8_000,
+  });
+  expect(started.ok, started.detail).toBe(true);
+  cleanup.push(() => started.gateway!.close());
+  expect((await fetch(`http://127.0.0.1:${shared}/dashboard/`)).status).toBe(200);
+  writeFileSync(path.join(home, 'headroom-proxy-request'), `${process.pid}:${Date.now()}`);
+  await vi.waitFor(async () => {
+    expect((await fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).status).toBe(200);
+  }, { timeout: 10_000, interval: 200 });
+  expect(moves).toEqual([`http://127.0.0.1:${dedicated}/dashboard/`]);
+  await expect(fetch(`http://127.0.0.1:${shared}/dashboard/`)).rejects.toThrow();
+}, 30_000);
+
+test('a claim from a dead start never moves the dashboard', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-stale-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home');
+  mkdirSync(home, { recursive: true });
+  vi.stubEnv('TERSIO_HOME', home);
+  const shared = await freePort();
+  const dedicated = await freePort();
+  const started = await startCodexGateway({
+    bin: fakeHeadroom(dir),
+    dashboardPort: shared,
+    dashboardYieldPort: dedicated,
+    ownershipCheck: async () => 'owned',
+    readyTimeoutMs: 8_000,
+  });
+  expect(started.ok, started.detail).toBe(true);
+  cleanup.push(() => started.gateway!.close());
+  writeFileSync(path.join(home, 'headroom-proxy-request'), `999999:${Date.now()}`);
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  expect((await fetch(`http://127.0.0.1:${shared}/dashboard/`)).status).toBe(200);
+  await expect(fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).rejects.toThrow();
+}, 30_000);
 
 test('Linux ownership rejects missing and ambiguous tuples', async () => {
   const info = { localAddress: '127.0.0.1', localPort: 8787, remoteAddress: '127.0.0.1', remotePort: 12345 };
