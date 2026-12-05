@@ -2,7 +2,6 @@ import { existsSync, promises as fs } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import {
   dryRun,
   getOmpAgentDir,
@@ -41,7 +40,7 @@ import {
 } from './manifest.ts';
 import { detectHosts, hostExtensionsDir } from './hosts.ts';
 import { opencodeConfigDir } from '../extensions/shared/host-caps.ts';
-import { findTopLevelKey, spliceTopLevelKey } from '../extensions/shared/jsonc-edit.ts';
+import { editOpencodePlugins } from './opencode-config.ts';
 
 type FixTarget = 'extensions' | 'registrations' | 'rtk' | 'ponytail' | 'cli' | 'service' | 'headroom';
 type FixRequest = FixTarget | 'all';
@@ -212,74 +211,12 @@ async function fixOpencodeEntry(): Promise<void> {
     if (error.code === 'ENOENT') return '{}\n';
     throw error;
   });
-  const parse = (text: string): Record<string, unknown> => {
-    const stripped = text.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (part) =>
-      part.startsWith('"') ? part : ' ',
-    ).replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g, (part) => part.startsWith('"') ? part : '');
-    const value: unknown = JSON.parse(stripped);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a config object');
-    return value as Record<string, unknown>;
-  };
-  let config: Record<string, unknown>;
+  let next: string;
   try {
-    config = parse(raw);
+    next = editOpencodePlugins(raw, (entry) =>
+      typeof entry === 'string' && /[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(entry), dir);
   } catch {
-    throw new Error(`Invalid OpenCode config: ${configPath}`);
-  }
-  if (config.plugins !== undefined && (!Array.isArray(config.plugins) || config.plugins.some((p) => typeof p !== 'string'))) {
-    throw new Error(`Invalid OpenCode plugins: ${configPath}`);
-  }
-  const plugins = (config.plugins ?? []) as string[];
-  const isRtk = (p: string): boolean => /[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(p);
-  const kept = plugins.filter((p) => !isRtk(p));
-  if (!kept.includes(dir)) kept.push(dir);
-  let next = raw;
-  if (config.plugins === undefined) {
-    next = spliceTopLevelKey(raw, 'plugins', kept) ?? '';
-  } else if (plugins.some(isRtk) || !plugins.includes(dir)) {
-    const found = findTopLevelKey(raw, 'plugins');
-    if (!found || raw[found.valueStart] !== '[') throw new Error(`Cannot edit OpenCode plugins: ${configPath}`);
-    const tokens = /"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|[^\s]/gy;
-    const entries: { start: number; end: number }[] = [];
-    const commas: number[] = [];
-    let pos = found.valueStart + 1;
-    let closed = false;
-    while (pos < raw.length) {
-      if (/\s/.test(raw[pos]!)) { pos++; continue; }
-      tokens.lastIndex = pos;
-      const token = tokens.exec(raw);
-      if (!token) break;
-      pos = tokens.lastIndex;
-      if (token[0].startsWith('//') || token[0].startsWith('/*')) continue;
-      if (token[0] === ']') { closed = true; break; }
-      if (token[0] === ',') { commas.push(token.index); continue; }
-      if (!token[0].startsWith('"')) throw new Error(`Cannot edit OpenCode plugins: ${configPath}`);
-      entries.push({ start: token.index, end: pos });
-    }
-    if (!closed || entries.length !== plugins.length) throw new Error(`Cannot edit OpenCode plugins: ${configPath}`);
-    const edits: { start: number; end: number; text: string }[] = [];
-    const registered = plugins.includes(dir);
-    const survivors: number[] = [];
-    for (let i = 0; i < plugins.length; i++) {
-      const entry = entries[i]!;
-      if (!isRtk(plugins[i]!)) survivors.push(i);
-      else edits.push({ ...entry, text: '' });
-    }
-    for (const comma of commas) {
-      const needed = survivors.slice(0, -1).some((i) => comma > entries[i]!.end - 1 && comma < entries[i + 1]!.start);
-      if (!needed) edits.push({ start: comma, end: comma + 1, text: '' });
-    }
-    if (!registered) {
-      const last = survivors.length ? entries[survivors.at(-1)!] : undefined;
-      const at = last?.end ?? pos - 1;
-      edits.push({ start: at, end: at, text: `${last ? ', ' : ''}${JSON.stringify(dir)}` });
-    }
-    for (const edit of edits.sort((a, b) => b.start - a.start)) next = next.slice(0, edit.start) + edit.text + next.slice(edit.end);
-  }
-  try {
-    if (!isDeepStrictEqual(parse(next), { ...config, plugins: kept })) throw new Error('mismatch');
-  } catch {
-    throw new Error(`Cannot safely edit OpenCode config: ${configPath}`);
+    throw new Error(`Invalid or uneditable OpenCode config: ${configPath}`);
   }
   // The loader resolves <pluginDir>/server.ts: an entry at the extensions root leaves a shim to a nested copy.
   const nested = path.join(dir, 'opencode');

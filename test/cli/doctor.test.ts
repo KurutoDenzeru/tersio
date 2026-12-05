@@ -135,7 +135,7 @@ test('doctor preserves OpenCode JSONC comments while replacing RTK registration'
     const config = path.join(configDir, 'opencode.jsonc');
     mkdirSync(pluginDir, { recursive: true });
     writeFileSync(rtk, 'rtk');
-    writeFileSync(config, `{\n  // keep config\n  "plugins": [\n    // keep plugin\n    ${JSON.stringify(rtk)},\n    "other", // keep other\n  ],\n}\n`);
+    writeFileSync(config, `{\n  // keep config\n  "plugins": [\n    // keep plugin\n    ${JSON.stringify(rtk)},\n    {"name":"other-plugin","options":{"nested":[1,2]}},\n    "other", // keep other\n  ],\n}\n`);
     const result = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'extensions', '--yes'], {
       cwd: root,
       encoding: 'utf8',
@@ -148,6 +148,7 @@ test('doctor preserves OpenCode JSONC comments while replacing RTK registration'
     expect(text).toContain('// keep plugin');
     expect(text).toContain('// keep other');
     expect(text).toContain(JSON.stringify(pluginDir));
+    expect(text).toContain('{"name":"other-plugin","options":{"nested":[1,2]}}');
     expect(text).toContain('"other"');
     expect(text).not.toContain(JSON.stringify(rtk));
     expect(existsSync(rtk)).toBe(false);
@@ -175,7 +176,7 @@ test('doctor keeps RTK and reports invalid OpenCode configuration', () => {
       env: doctorEnv(home, { PATH: path.join(home, 'empty-bin') }),
     });
     expect(result.status).not.toBe(0);
-    expect(result.stdout).toContain('[fail] extensions: Invalid OpenCode config');
+    expect(result.stdout).toContain('[fail] extensions: Invalid or uneditable OpenCode config');
     expect(readFileSync(config, 'utf8')).toBe(invalid);
     expect(readFileSync(rtk, 'utf8')).toBe('rtk');
   } finally {

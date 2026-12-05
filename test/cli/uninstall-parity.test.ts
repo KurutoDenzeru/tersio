@@ -342,3 +342,27 @@ test.each(['', ' \n\t'])('OpenCode uninstall skips an empty config file: %j', as
     expect(readFileSync(jsonc, 'utf8')).toBe(empty);
   });
 });
+
+test('OpenCode uninstall removes JSONC registrations while preserving other entries and comments', async () => {
+  await withHome(async (home) => {
+    const configHome = path.join(home, 'xdg');
+    vi.stubEnv('XDG_CONFIG_HOME', configHome);
+    const dir = path.join(configHome, 'opencode');
+    const plugin = path.join(dir, 'plugins', 'tersio');
+    const file = path.join(dir, 'opencode.jsonc');
+    mkdirSync(plugin, { recursive: true });
+    writeFileSync(file, `{\n  // config comment\n  "plugins": [\n    ${JSON.stringify(plugin)}, // plugin comment\n    {"name":"other","options":{"nested":[1,2]}},\n    "other",\n  ],\n}\n`);
+    controls.hosts.mockReturnValue([{
+      id: 'opencode', label: 'OpenCode', bin: 'opencode', installCmd: 'install', removeCmd: 'remove',
+      installed: true, declared: null, via: 'tree', version: null, dir: plugin,
+    }]);
+    expect(await runUninstall({ host: 'opencode', yes: true })).toBe(true);
+    const text = readFileSync(file, 'utf8');
+    expect(text).toContain('// config comment');
+    expect(text).toContain('// plugin comment');
+    expect(text).toContain('{"name":"other","options":{"nested":[1,2]}}');
+    expect(text).toContain('"other"');
+    expect(text).not.toContain(JSON.stringify(plugin));
+    expect(existsSync(plugin)).toBe(false);
+  });
+});

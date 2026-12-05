@@ -76,6 +76,7 @@ import {
   restoreOmpGateway,
 } from '../extensions/shared/headroom-proxy.ts';
 import { readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
+import { editOpencodePlugins } from './opencode-config.ts';
 import {
   headroomRuntimeUp,
   inspectHeadroomProxyPids,
@@ -528,7 +529,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
     if (host === 'opencode') {
       const configDir = opencodeConfigDir();
       const dir = path.join(configDir, 'plugins', 'tersio');
-      const configPath = path.join(configDir, 'opencode.json');
+      const configPaths = ['opencode.json', 'opencode.jsonc'].map((name) => path.join(configDir, name));
       if (!selected.installed && !selected.declared) {
         sayTagged(`  [skip] ${selected.label} — nothing installed (${selected.installCmd})`);
         results.push(false);
@@ -539,7 +540,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
       console.log(
         `  ${path.join(configDir, 'plugins', 'rtk.ts')} (rtk auto-wrap; reinstall with: rtk init -g --opencode)`,
       );
-      console.log(`  the tersio entry in ${configPath}`);
+      console.log(`  the tersio entry in ${configPaths.join(' and ')}`);
       if (!confirmed && !(await confirmDestructive('Remove these Tersio files?'))) {
         results.push(false);
         continue;
@@ -550,25 +551,28 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
         results.push(false);
         continue;
       }
-      await removeUninstallTarget(dir, shouldDryRun);
-      await removeUninstallTarget(path.join(configDir, 'plugins', 'rtk.ts'), shouldDryRun, false);
       if (!shouldDryRun) {
         try {
-          const raw = await readTextIfExists(configPath);
-          const config = raw ? (JSON.parse(raw) as { plugins?: unknown[] }) : {};
-          if (Array.isArray(config.plugins)) {
-            // The installer writes the directory without a trailing slash, so compare the resolved paths.
-            const ours = new Set([
-              path.resolve(dir),
-              path.resolve(path.join(configDir, 'plugins', 'rtk.ts')),
-            ]);
-            config.plugins = config.plugins.filter((p) => typeof p !== 'string' || !ours.has(path.resolve(p)));
-            await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+          // The installer writes the directory without a trailing slash, so compare the resolved paths.
+          const ours = new Set([path.resolve(dir), path.resolve(path.join(configDir, 'plugins', 'rtk.ts'))]);
+          const changes: Array<{ file: string; raw: string; next: string }> = [];
+          for (const file of configPaths) {
+            const raw = await readTextIfExists(file);
+            if (raw === null) continue;
+            const next = editOpencodePlugins(raw, (entry) => typeof entry === 'string' && ours.has(path.resolve(entry)));
+            changes.push({ file, raw, next });
+          }
+          for (const { file, raw, next } of changes) {
+            if (next !== raw) await fs.writeFile(file, next, 'utf8');
           }
         } catch {
-          /* config missing or not JSON; nothing to scrub */
+          sayTagged('  [warn] OpenCode plugin entries could not be removed');
+          results.push(false);
+          continue;
         }
       }
+      await removeUninstallTarget(dir, shouldDryRun);
+      await removeUninstallTarget(path.join(configDir, 'plugins', 'rtk.ts'), shouldDryRun, false);
       console.log('\nDone. Restart OpenCode to drop the plugin.');
       results.push(true);
       continue;
