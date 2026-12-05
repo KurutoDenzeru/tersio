@@ -476,12 +476,28 @@ test.skipIf(!bunRuntime() || process.platform !== 'linux')(
     fakeExecutable(bin, 'xdg-open', `printf '%s\\n' "$1" >> "${opened}"`, '');
     const env = { ...serverEnv(home), PATH: `${bin}${path.delimiter}${process.env.PATH}` };
     const program = sourceCli();
-    const launch = (port: number) => spawn(program.runtime, [program.entry, 'mcp', '--dashboard', '--open', '--port', String(port)], { cwd: root, env });
+    const launch = (port: number) => {
+      const child = spawn(program.runtime, [program.entry, 'mcp', '--dashboard', '--open', '--port', String(port)], { cwd: root, env });
+      children.add(child);
+      child.once('close', () => children.delete(child));
+      return child;
+    };
     const stop = async (child: ChildProcess) => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
       child.stdin?.end();
-      await new Promise<void>((resolve) => child.once('close', () => resolve()));
+      const finished = await Promise.race([
+        closed.then(() => true),
+        // Real subprocess: no deterministic signal if it ignores stdin, so bound the hang and SIGKILL.
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000)),
+      ]);
+      if (!finished) {
+        child.kill('SIGKILL');
+        await closed;
+      }
     };
     let existing: ChildProcess | undefined;
+    const children = new Set<ChildProcess>();
     const blocker = http.createServer((_req, res) => res.end('not tersio'));
     try {
       const embedded = launch(0);
@@ -508,6 +524,7 @@ test.skipIf(!bunRuntime() || process.platform !== 'linux')(
         expect(readFileSync(opened, 'utf8')).toBe('');
       } finally { await stop(foreign); }
     } finally {
+      await Promise.all([...children].map((child) => stop(child)));
       if (existing) await stopDashboard(existing);
       if (blocker.listening) await closeBlocker(blocker);
       rmSync(home, { recursive: true, force: true });

@@ -28,6 +28,8 @@ test('only an enabled Tersio MCP entry opts into dashboard startup', () => {
     expect(enabledTersioMcpEntry('omp')).toMatchObject({ args: ['mcp', '--dashboard', '--port', '4567'] });
     writeFileSync(file, '{"mcpServers":{"tersio":{"args":["mcp","--dashboard"]}},"disabledServers":["tersio"]}');
     expect(enabledTersioMcpEntry('omp')).toBeNull();
+    writeFileSync(file, '{"mcpServers":{"tersio":{"args":["mcp","--dashboard"],"enabled":false}}}');
+    expect(enabledTersioMcpEntry('omp')).toBeNull();
     writeFileSync(file, '{"mcpServers":{"other":{"args":["--dashboard"]}}}');
     expect(enabledTersioMcpEntry('omp')).toBeNull();
   });
