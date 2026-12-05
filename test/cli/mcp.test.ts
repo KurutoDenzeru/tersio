@@ -74,7 +74,7 @@ describe('the MCP server protocol', () => {
     ]);
     const modesDescription = answer.result.tools.find((tool) => tool.name === 'tersio_modes')?.description;
     expect(modesDescription).toContain('OMP Headroom uses a session-only transport');
-    expect(modesDescription).toContain('OpenAI Completions and Responses, Anthropic Messages, Google Generative AI, and Codex');
+    expect(modesDescription).toContain('payload compression without replacing providers');
     expect(modesDescription).toContain('permanent OMP routes stay disabled');
     expect(modesDescription).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
   });

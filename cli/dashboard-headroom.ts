@@ -101,6 +101,17 @@ export async function handleHeadroomRoutes(
       ctx.json(res, 400, { ok: false, error: 'unknown agent' });
       return true;
     }
+    if (body.on === false) {
+      const removed = await routeHostOff(name).catch((error: unknown) => ({
+        ok: false,
+        detail: `${name}: Headroom route could not be restored: ${error instanceof Error ? error.message : String(error)}`,
+      }));
+      // Other OMP profiles share this proxy even when the current profile was just restored.
+      ctx.json(res, 200, removed.ok
+        ? { ok: true, detail: `${removed.detail}; the shared proxy was not stopped` }
+        : { ok: false, error: removed.detail });
+      return true;
+    }
     const bin = resolveHeadroomBinary();
     if (!bin) {
       ctx.json(res, 400, { ok: false, error: 'headroom is not installed' });
@@ -133,17 +144,6 @@ export async function handleHeadroomRoutes(
         ctx.json(res, 200, { ok: false, error: `headroom runtime did not start: ${runtime.detail}` });
         return true;
       }
-    }
-    if (body.on === false) {
-      const removed = await routeHostOff(name).catch((error: unknown) => ({
-        ok: false,
-        detail: `${name}: Headroom route could not be restored: ${error instanceof Error ? error.message : String(error)}`,
-      }));
-      // Other OMP profiles share this proxy even when the current profile was just restored.
-      ctx.json(res, 200, removed.ok
-        ? { ok: true, detail: `${removed.detail}; the shared proxy was not stopped` }
-        : { ok: false, error: removed.detail });
-      return true;
     }
     const routed = await routeHostOn(name, headroomProxyUrl());
     ctx.json(

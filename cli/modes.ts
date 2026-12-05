@@ -54,7 +54,7 @@ function booleanMode(value: string): 'on' | 'off' | null {
 
 /** OMP uses a session-only transport, not a durable route; unsupported traffic can bypass it. */
 export const OMP_SESSION_HEADROOM_NOTE =
-  'OMP Headroom uses a session-only transport for OpenAI Completions and Responses, Anthropic Messages, Google Generative AI, and Codex; discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it; permanent OMP routes stay disabled, and existing routes may still send traffic';
+  'OMP Headroom uses a session-only transport for payload compression without replacing providers; custom providers without payload events, discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it; response-dependent streaming features are limited; permanent OMP routes stay disabled, and existing routes may still send traffic';
 
 /** Configured defaults are not evidence that an OMP session enabled Headroom. */
 export function formatModesProfile(profile: Profile, host: HostId | null | undefined): string {

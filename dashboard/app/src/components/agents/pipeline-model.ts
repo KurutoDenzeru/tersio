@@ -395,7 +395,7 @@ export function agentModeRows(
   // The saved default is what the user opted into, so the row shows it; a missing route is a title, not a different word.
   const headroomTitle =
     host === "omp"
-      ? `Saved default: ${headroom}. When enabled, a new OMP session uses a session-only transport for supported OpenAI, Anthropic, Google Generative AI and Codex requests; Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it. Compression is not guaranteed. Permanent OMP routes stay disabled, and existing OMP proxy routes may still send traffic.`
+      ? `Saved default: ${headroom}. When enabled, a new OMP session uses a session-only transport for payload compression without replacing providers; custom providers without payload events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it. Response-dependent streaming features are limited. Compression is not guaranteed. Permanent OMP routes stay disabled, and existing OMP proxy routes may still send traffic.`
       : headroom !== "off" && headroomRoute === false
         ? "Saved on; this host has no live Headroom route yet."
         : "Compresses traffic below the shell."
