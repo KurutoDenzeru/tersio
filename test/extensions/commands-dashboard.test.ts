@@ -65,6 +65,8 @@ test('an existing Tersio dashboard opens only its verified URL', async () => {
 test('a disabled MCP entry never starts the dashboard', async () => {
   await fixture('foreign', true, async (start) => {
     start();
+    // Let the async preflight reach a spawn if the disabled flag ever regresses.
+    await new Promise((resolve) => setTimeout(resolve, 100));
     expect(spawnMock).not.toHaveBeenCalled();
   });
 });
