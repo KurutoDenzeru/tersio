@@ -594,3 +594,8 @@ The entries below are editing and verification discipline. No test, lint rule, o
 **What happened:** push was approved with the suite red on `repo-integrity`, arguing the untracked files would fix it after a commit. The gate was only actually verified later, with a temporary Git index.
 **Root cause:** a plausible mechanism was treated as verification, and the gate was reported green from reasoning instead of from a run.
 **Prevention rule:** before clearing a push, run the project's own gate end to end. When the cause is untracked files, verify with `GIT_INDEX_FILE` or after an authorized staging step; never infer green from `git ls-files` semantics.
+
+## 2026-12-05 — A test asserted how a flat mock is composed, not the contract the handler calls
+**What happened:** the session shutdown test was extended with a `closeDashboard` mock and an assertion that it ran. The handler calls `gateway.close()` only; the production `close` calls `closeDashboard()` internally, but the mock's `close` is a bare `vi.fn()`. The assertion failed in the full suite one cycle later.
+**Root cause:** the review's literal suggestion ("add a closeDashboard mock") was applied without checking which method the caller invokes, so the test asserted an internal composition that a mock cannot reproduce.
+**Prevention rule:** before adding an assertion suggested by a review, trace the call the code under test actually makes and assert that contract; rename the test when its title promises more than the mocked contract can prove.
