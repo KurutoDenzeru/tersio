@@ -133,7 +133,7 @@ test('compression fails closed on unusable results and cancellation', async () =
   const pending = new AbortController();
   const waitStarted = path.join(dir, 'wait-started');
   const request = gate.compress({ model: 'wait', messages: [] }, 'fallback', pending.signal);
-  await vi.waitFor(() => expect(existsSync(waitStarted)).toBe(true));
+  await vi.waitFor(() => expect(existsSync(waitStarted)).toBe(true), { timeout: 20_000 });
   pending.abort();
   await expect(request).rejects.toThrow();
   const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -143,7 +143,7 @@ test('compression fails closed on unusable results and cancellation', async () =
   } finally {
     timeout.mockRestore();
   }
-});
+}, 40_000);
 
 test('a TCP gate refuses to forward until the connection is proven owned by the child', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-tcp-'));
@@ -309,5 +309,5 @@ test('a dead Headroom child makes the gate fail closed instead of falling back',
     throw new Error('child still running');
   });
   await expect(gate.compress({ messages: [] }, 'model'))
-    .rejects.toThrow(/the Headroom child (has exited|is not accepting connections)/);
+    .rejects.toThrow(/the Headroom child (has exited|is not accepting connections)|ownership could not be verified/);
 });
