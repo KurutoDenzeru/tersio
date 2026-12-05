@@ -232,6 +232,8 @@ Active modes reassert after Ponytail's prompt block on every top-level turn, inc
 
 **Headroom installed somewhere unusual:** point Tersio at the binary with `TERSIO_HEADROOM_BIN=/path/to/headroom`; the install and the routing both read it.
 
+**Headroom dashboard port taken:** the durable proxy owns `8787`. When an OMP session starts beside another agent, its dashboard moves to `TERSIO_OMP_HEADROOM_DASHBOARD_PORT` (default `8790`) and the warning names the URL. A proxy started outside Tersio cannot claim the port, so stop it or set `TERSIO_HEADROOM_PROXY_URL` to a free port for the agents you start.
+
 **RTK savings and adoption:** the Gain numbers read rtk's own `history.db` (`%LOCALAPPDATA%\rtk` on Windows), so pi and OpenCode runs are already in them. The adoption row counts executed Bash calls from the omp and pi transcripts and OpenCode's v2 sqlite or pre-v2 JSON tree. The eligible list comes from `rtk rewrite`, cached per binary version. Native tool calls (`read`/`edit`/`eval`) and exact bytes bypass RTK.
 
 **RTK update available:** `tersio update`, `tersio doctor`, and the dashboard report the version rtk upstream ships. Tersio never installs it; update rtk with its own installer.

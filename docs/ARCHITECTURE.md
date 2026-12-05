@@ -128,6 +128,7 @@ flowchart LR
 - **The route record is the undo.** Tersio stores the file, provider, old URL, and written URL. The off switch restores the old URL only while the file still holds the written URL, so a newer edit survives.
 - **Retrieval is Tersio's.** A compression marker carries a hash. When the optional `tersio mcp` server is configured, `tersio_headroom` with `action: retrieve` reads the original from the proxy's store. OMP payload compression does not emit retrieval markers.
 - **The pill states configuration, the counters state traffic.** `/stats` supplies requests, compressed requests, and live tokens saved; the durable ledger supplies lifetime savings.
+- **One port has one owner, and the durable proxy wins.** The proxy port is written into other agents' configs, so it cannot move — but OMP's session dashboard has to listen somewhere too. A proxy start claims `~/.tersio/headroom-proxy-request` (`pid:port`); a session bridge holding that port closes its dashboard, reopens it on `TERSIO_OMP_HEADROOM_DASHBOARD_PORT` (default 8790), and reports the new URL. The claim counts only while its process lives and only for its own port, so a crashed start or another port never demotes the bridge; when the port is already taken at startup, the dashboard goes straight to the fallback.
 
 ## Setup, update, and health
 
