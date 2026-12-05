@@ -564,3 +564,43 @@ The entries below are editing and verification discipline. No test, lint rule, o
 **What happened:** a load test hung until timeout because a helper definition was mis-quoted, so the shell consumed the whole script before running the test. Two probes printed an empty RSS field. One probe exited on `env: illegal option -- d` and never started the proxy.
 **Root cause:** inline shell was built by string concatenation, so a quote or a flag boundary shifted the command. `env` parsed the binary variable as its own option. An empty `ps` capture was reported as a measurement instead of an error.
 **Prevention rule:** write measurement scripts to a file and print the exact argv before a timed run. Pass environment assignments to `env` before the binary, never a variable that holds the binary. Fail a probe when the RSS capture is empty.
+
+## 2026-12-03 — A repository rule was described as a technical restriction
+**What happened:** I said I could not modify an OMP configuration outside the project without distinguishing policy from filesystem permissions.
+**Root cause:** I described an operational restriction as though it were a technical inability.
+**Prevention rule:** State whether a restriction comes from instructions or technical permissions, and identify the applicable source.
+
+## 2026-12-03 — An updated repository rule was treated as requiring a restart
+**What happened:** After removing the project restriction at the user's request, I said a new session was required before restoring the OMP route.
+**Root cause:** I treated the previously loaded rule as a technical session constraint without checking whether the updated instructions permitted the requested action.
+**Prevention rule:** Distinguish an updated project instruction from a real runtime limitation before requiring a new session.
+
+## 2026-12-03 — A restored provider URL omitted the versioned API path
+**What happened:** I restored Command Code's marked upstream as the OMP provider base URL without `/v1`; subsequent model requests returned 404.
+**Root cause:** The stored upstream was restored without checking how OMP's OpenAI adapters append their endpoint paths or comparing the result with the provider's documented URL.
+**Prevention rule:** Before restoring a provider endpoint, verify the host adapter's path composition against the provider's documented API route, including per-model API differences.
+
+## 2026-12-04 — The harness scope was reported as global without checking the caller
+**What happened:** the session-transport and child-shutdown changes were described as applying to all harnesses. `startCodexGateway` has one caller, `extensions/headroom/index.ts`, reached only from `host === 'omp'` branches, so the fix reaches OMP alone.
+**Root cause:** shared file location was read as shared reachability, and the call graph was not checked before the scope was stated.
+**Prevention rule:** before calling a change global, name every caller of the changed function and the host branch each one sits in. If one caller reaches it, the change is scoped to that harness.
+
+## 2026-12-04 — Doctor slowness was blamed on RTK while the OMP binary read dominated
+**What happened:** doctor took ~8 s per invocation and doctor tests timed out under suite load. The first fix stopped reading the 15.8 MB rtk binary as UTF-8 and changed nothing measurable; the real cost was `readFileSync(ompBin, 'utf8')` on the OMP binary, twice per run.
+**Root cause:** the cause was attributed from a timestamp gap next to the RTK row rather than measured per probe; the OMP binary scan sat in the same awaited batch.
+**Prevention rule:** profile per probe (strace exec timeline, isolated timing) before changing code for a performance cause. A fix that does not move the measured number disproves the hypothesis.
+
+## 2026-12-04 — Push was cleared while `bun run verify` was red
+**What happened:** push was approved with the suite red on `repo-integrity`, arguing the untracked files would fix it after a commit. The gate was only actually verified later, with a temporary Git index.
+**Root cause:** a plausible mechanism was treated as verification, and the gate was reported green from reasoning instead of from a run.
+**Prevention rule:** before clearing a push, run the project's own gate end to end. When the cause is untracked files, verify with `GIT_INDEX_FILE` or after an authorized staging step; never infer green from `git ls-files` semantics.
+
+## 2026-12-05 — A test asserted how a flat mock is composed, not the contract the handler calls
+**What happened:** the session shutdown test was extended with a `closeDashboard` mock and an assertion that it ran. The handler calls `gateway.close()` only; the production `close` calls `closeDashboard()` internally, but the mock's `close` is a bare `vi.fn()`. The assertion failed in the full suite one cycle later.
+**Root cause:** the review's literal suggestion ("add a closeDashboard mock") was applied without checking which method the caller invokes, so the test asserted an internal composition that a mock cannot reproduce.
+**Prevention rule:** before adding an assertion suggested by a review, trace the call the code under test actually makes and assert that contract; rename the test when its title promises more than the mocked contract can prove.
+
+## 2026-12-05 — A port handover was described before the code could do it
+**What happened:** the reply promised "proxy already running → OMP dashboard on 8790", but the bridge only warned and left no dashboard, because the fallback listener did not exist and a proxy already up writes no claim. A second gap: the claim file held `pid:timestamp`, so any proxy start moved a bridge that held the port, whatever port it was actually starting on.
+**Root cause:** the scenario table was written from the intended design instead of from the branch that runs, and the claim format was chosen without asking which consumer must tell two ports apart.
+**Prevention rule:** describe behavior only from the code path that executes, and list the states around a shared resource (free, held by us, held by another) with the branch that handles each. When two processes share a key, put the key's discriminator in the record itself.

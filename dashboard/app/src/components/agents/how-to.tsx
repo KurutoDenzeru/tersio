@@ -1,15 +1,15 @@
 // Quick start: the pipeline as one canvas, drawn the way a workflow tool lays it out. Everything here mirrors docs/ARCHITECTURE.md: the hosts, the block order, and the turn it produces.
-import {useEffect, useState} from "react"
-import {Button} from "@/components/ui/button"
-import {Icon} from "@/components/icon"
-import {usePending} from "@/hooks/use-pending"
-import {fetchHealth, fetchRoutes, isFileExport} from "@/lib/data"
-import type {ModeState} from "./shell"
-import {useToast} from "../toaster"
-import {AddAgentDialog} from "./how-to-node-ui"
-import {PipelineCanvas, PipelineSkeleton} from "./how-to-canvas"
-import type {HostAction, HostState, NodeId} from "./pipeline-model"
-import {quickStartLast, readHosts, versionOf} from "./pipeline-model"
+import { useEffect, useState } from "react"
+import { Button } from "@/components/ui/button"
+import { Icon } from "@/components/icon"
+import { usePending } from "@/hooks/use-pending"
+import { fetchHealth, fetchRoutes, isFileExport } from "@/lib/data"
+import type { ModeState } from "./shell"
+import { useToast } from "../toaster"
+import { AddAgentDialog } from "./how-to-node-ui"
+import { PipelineCanvas, PipelineSkeleton } from "./how-to-canvas"
+import type { HostAction, HostState, NodeId } from "./pipeline-model"
+import { quickStartLast, readHosts, versionOf } from "./pipeline-model"
 
 export function HowToPage({
   modes,
@@ -125,11 +125,11 @@ export function HowToPage({
       body: JSON.stringify({ [field]: value, ...(host ? { host } : {}) }),
     })
       .then((r) => r.json())
-      .then((d: { ok?: boolean; error?: string } | null) => {
+      .then((d: { ok?: boolean; error?: string; warning?: string } | null) => {
         if (d?.ok) {
           toast(
             `${node} ${typeof value === "boolean" ? (value ? "on" : "off") : value}`,
-            "Applies to new sessions.",
+            d.warning ?? "Applies to new sessions.",
             "check",
           )
           onModesChanged()

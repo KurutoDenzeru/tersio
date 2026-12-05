@@ -235,14 +235,14 @@ async function writePluginSettings(
   const modes: Record<string, unknown> = opts.keepSharedModes
     ? {}
     : {
-        ...modeSection('comboDefault', profile.comboDefault),
-        ...modeSection('cavemanDefault', profile.cavemanDefault),
-        ...modeSection('rtkDefault', profile.rtkDefault),
-        ...modeSection('ponytailDefault', profile.ponytailDefault),
-        ...modeSection('pstackDefault', profile.pstackDefault),
-        ...modeSection('headroomDefault', profile.headroomDefault),
-        ...modeSection('codegraphDefault', profile.codegraphDefault),
-      };
+      ...modeSection('comboDefault', profile.comboDefault),
+      ...modeSection('cavemanDefault', profile.cavemanDefault),
+      ...modeSection('rtkDefault', profile.rtkDefault),
+      ...modeSection('ponytailDefault', profile.ponytailDefault),
+      ...modeSection('pstackDefault', profile.pstackDefault),
+      ...modeSection('headroomDefault', profile.headroomDefault),
+      ...modeSection('codegraphDefault', profile.codegraphDefault),
+    };
   const values = {
     ...stored,
     ...modes,
@@ -317,9 +317,6 @@ export async function saveHostDefaults(
   for (const field of new Set(fields)) {
     // `inherit` is a removal, and so is a value the shared store already holds: neither is an override.
     if (profile[field] === 'inherit' || flat[field] === profile[field]) delete merged[field];
-  }
-  for (const key of Object.keys(merged)) {
-    if (merged[key] === flat[key]) delete merged[key];
   }
   if (Object.keys(merged).length > 0) hosts[host] = merged;
   else delete hosts[host];

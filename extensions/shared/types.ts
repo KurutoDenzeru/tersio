@@ -56,6 +56,7 @@ export interface ExtensionCtx {
     current(): AgentModel | undefined;
   };
   sessionManager?: {
+    getSessionId?: () => string;
     getBranch?: () => SessionEntry[];
     getEntries?: () => SessionEntry[];
   };

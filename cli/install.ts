@@ -20,13 +20,13 @@ import {
   dryRun,
   ensurePonytailConfigValue,
   execP,
+  getOmpAgentDir,
+  getOmpPluginsDir,
   headroomDefaultFlag,
   HOME,
   IS_WINDOWS,
   NPM_BIN,
-  OMP_AGENT_DIR,
   OMP_BIN,
-  OMP_PLUGINS_DIR,
   PACKAGE_NAME,
   PACKAGE_VERSION,
   parseJsonObject,
@@ -80,15 +80,19 @@ import { headroomHostSupported, headroomProxyUrl } from '../extensions/shared/he
 import { ensureTersioMcp, tersioMcpConfigured, tersioMcpSupported } from '../extensions/shared/mcp-config.ts';
 import { ensureHeadroomRuntime, headroomFitsMachine } from '../extensions/shared/headroom-runtime.ts';
 import { resolveCodeGraphLibrary } from '../extensions/codegraph/shared.ts';
-import { installCodeGraphBundle } from '../extensions/codegraph/install.ts';
-import { headroomRouteUpstreams, routeHostOn } from '../extensions/shared/headroom-routes.ts';
+import { disableCodeGraphTelemetry, installCodeGraphBundle } from '../extensions/codegraph/install.ts';
+import { headroomRoutePreflight, headroomRouteUpstreams, routeHostOn } from '../extensions/shared/headroom-routes.ts';
 import type { HostDefaultField, Profile } from './profile.ts';
 import { formatCliStatus, saveHostDefaults, storedProfile, storedProfileSync, writePluginSettings } from './profile.ts';
+import { OMP_SESSION_HEADROOM_NOTE } from './modes.ts';
 import type { CodegraphSyncMode } from '../extensions/shared/plugin-settings.ts';
-import { codegraphReachable, supportsCodegraph } from '../extensions/shared/plugin-settings.ts';
+import {
+  codegraphReachable,
+  readRtkDefault,
+  supportsCodegraph,
+  tersioSettingsFile
+} from '../extensions/shared/plugin-settings.ts';
 import { linkCodeGraphCli } from './codegraph-bundle.ts';
-import { disableCodeGraphTelemetry } from '../extensions/codegraph/install.ts';
-import { readRtkDefault, tersioSettingsFile } from '../extensions/shared/plugin-settings.ts';
 import {
   EXT_DIR,
   filesUnder,
@@ -119,7 +123,7 @@ import {
   writeDshMcpCommand,
 } from './hosts.ts';
 import type { HostId } from '../extensions/shared/host-caps.ts';
-import { hostCap } from '../extensions/shared/host-caps.ts';
+import { hostCap, opencodeConfigDir } from '../extensions/shared/host-caps.ts';
 import {
   CODEX_MARKETPLACE_NAME,
   CODEX_PLUGIN_ID,
@@ -547,7 +551,8 @@ async function stepPonytailBundle(treeDir: string, options: InstallOptions): Pro
 
 // OpenCode loads imported .ts plugins from the config plugins dir, so a plain tree copy + one config entry is enough.
 async function stepOpencode(options: InstallOptions): Promise<void> {
-  const dir = path.join(HOME, '.config', 'opencode', 'plugins', 'tersio');
+  const configDir = opencodeConfigDir();
+  const dir = path.join(configDir, 'plugins', 'tersio');
   if (!options.quiet) console.log(`  🤖 OpenCode — write the plugin tree${verbose ? ` (${dir})` : ''}`);
   // Retire the `-session`/`-toggle` leftovers first: a rule body found in one still resolves.
   await stepRetireAgentCopies(dir, options);
@@ -564,7 +569,7 @@ async function stepOpencode(options: InstallOptions): Promise<void> {
   await stepPonytailBundle(dir, options);
   await copySources(dir, rootFiles(), 'server.ts', options);
 
-  const configPath = path.join(HOME, '.config', 'opencode', 'opencode.json');
+  const configPath = path.join(configDir, 'opencode.json');
   let config: Record<string, unknown> = {};
   try {
     config = JSON.parse((await readTextIfExists(configPath)) ?? '{}') as Record<string, unknown>;
@@ -573,12 +578,12 @@ async function stepOpencode(options: InstallOptions): Promise<void> {
   }
   const plugins = Array.isArray(config.plugins) ? [...config.plugins] : [];
   // The tree ships the rtk rewrite, so its own plugin entry is redundant.
-  const kept = plugins.filter((p) => typeof p !== 'string' || !p.endsWith('/opencode/plugins/rtk.ts'));
+  const kept = plugins.filter((p) => typeof p !== 'string' || !/[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(p));
   if (!kept.includes(dir)) kept.push(dir);
   config.plugins = kept;
   if (!options.dryRun) {
     await fs.mkdir(path.dirname(configPath), { recursive: true });
-    await fs.rm(path.join(HOME, '.config', 'opencode', 'plugins', 'rtk.ts'), { force: true }).catch(() => {});
+    await fs.rm(path.join(configDir, 'plugins', 'rtk.ts'), { force: true }).catch(() => { });
   }
   // The user's own config, so keep the previous copy beside it.
   await writeIfChanged(configPath, `${JSON.stringify(config, null, 2)}\n`, { ...options, backup: true });
@@ -781,7 +786,7 @@ async function maybeInstallMcp(host: HostId, quiet: boolean): Promise<boolean> {
 async function stepOmpSkills(packageRoot: string, options: InstallOptions): Promise<void> {
   const skillsDir = path.join(packageRoot, 'skills');
   if (!existsSync(skillsDir)) return;
-  const settingsPath = path.join(OMP_AGENT_DIR, 'settings.json');
+  const settingsPath = path.join(getOmpAgentDir(), 'settings.json');
   const before = parseJsonObject<Record<string, unknown>>(await readTextIfExists(settingsPath)) ?? {};
   const skills = { ...(before.skills as Record<string, unknown> | undefined) };
   const dirs = Array.isArray(skills.customDirectories) ? (skills.customDirectories as string[]).slice() : [];
@@ -817,13 +822,21 @@ async function lifecycleHeadroom(host: HostId, enabled: boolean, profile: Profil
       sayTagged(`  [warn] Headroom update failed: ${shortError(e)} — run: headroom update`);
     }
   }
+  if (hostCap(host)?.headroomGateway) {
+    if (!quiet && !dryRun && (enabled || profile.headroomDefault === 'on'))
+      sayTagged(`  🍃 Headroom — ${hostEntry(host).label}: ${OMP_SESSION_HEADROOM_NOTE}`);
+    return;
+  }
   if (dryRun || !headroomHostSupported(host) || (!enabled && profile.headroomDefault !== 'on')) return;
   try {
+    const proxyUrl = headroomProxyUrl();
+    const preflight = headroomRoutePreflight(host);
+    if (preflight && !preflight.ok) throw new Error(preflight.detail);
     // The config points the agent at the proxy, so the runtime starts first, forwarding what the route needs.
     const runtime = await ensureHeadroomRuntime(bin, headroomRouteUpstreams(host));
     if (!runtime.ok) throw new Error(runtime.detail);
     // One writer per agent, all of them Tersio's: the route is written and put back here.
-    const routed = await routeHostOn(host, headroomProxyUrl());
+    const routed = await routeHostOn(host, proxyUrl);
     if (!routed.ok) throw new Error(routed.detail);
     if (!quiet && verbose) sayTagged(`  🍃 Headroom — routed for ${hostEntry(host).label}`);
   } catch (e) {
@@ -860,7 +873,7 @@ async function runCommandMenu(): Promise<void> {
     ? `CLI ${PACKAGE_VERSION} → ${newer}; choose all agents or one`
     : 'choose all agents or one; the CLI refreshes with the update';
   const choice = await askInteractiveChoice(
-    `Tersio — what next?\n${formatCliStatus(storedProfileSync())}`,
+    `Tersio — what next? (shared defaults; OMP: Codex session gateway; routes off; fallback bypass)\n${formatCliStatus(storedProfileSync())}`,
     [
       {
         value: 'install',
@@ -903,12 +916,12 @@ async function runCommandMenu(): Promise<void> {
       const targets: Array<{ value: string; label: string; hint?: string }> = [
         ...(installed.length > 0
           ? [
-              {
-                value: 'agents',
-                label: 'AI agents',
-                hint: `${installed.map((host) => host.label).join(', ')} — pick one next`,
-              },
-            ]
+            {
+              value: 'agents',
+              label: 'AI agents',
+              hint: `${installed.map((host) => host.label).join(', ')} — pick one next`,
+            },
+          ]
           : []),
         { value: 'cli', label: 'Tersio CLI only', hint: 'leave agent extensions as they are' },
       ];
@@ -1290,10 +1303,6 @@ async function linkCodeGraphCliSummary(quiet: boolean): Promise<void> {
 
 async function runInstall(forcedHost?: HostId): Promise<void> {
   let hostChosen = false;
-  if (command === null && tty() && !yes && !updatePromptDone) {
-    await runCommandMenu();
-    return;
-  }
 
   // Ask the host first: it decides the tree, the cleanup, and the defaults file.
   let pinned: HostId | undefined;
@@ -1303,6 +1312,13 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     console.error(`[fail] ${(e as Error).message}`);
     process.exit(1);
   }
+  const ompHeadroomRequest =
+    (forcedHost ?? pinned) === 'omp' && (headroomDefaultFlag === 'on' || headroomDefaultFlag === 'inherit');
+  if (command === null && tty() && !yes && !updatePromptDone && !ompHeadroomRequest) {
+    await runCommandMenu();
+    return;
+  }
+
   if (forcedHost) targetHost = forcedHost;
   else if (pinned) targetHost = pinned;
   else if (tty() && !yes && !dryRun && !applyUpdate && command !== 'uninstall') {
@@ -1311,6 +1327,22 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   }
   // A default the run actually chose (flag, pinned host, or an interactive pick) belongs to that agent; a bare reinstall keeps the shared store.
   const hostExplicit = forcedHost !== undefined || pinned !== undefined || hostChosen;
+  // A gateway host has no durable route to write, so its preflight refusal must not block the saved default.
+  const headroomRefusal = hostCap(targetHost)?.headroomGateway ? null : headroomRoutePreflight(targetHost);
+  if (
+    headroomRefusal && !headroomRefusal.ok &&
+    (headroomDefaultFlag === 'on' ||
+      (hostExplicit && headroomDefaultFlag === 'inherit' && storedProfileSync().headroomDefault === 'on'))
+  ) {
+    console.error(`[fail] Cannot enable Headroom: ${headroomRefusal.detail}`);
+    process.exitCode = 1;
+    closeRL();
+    return;
+  }
+  if (targetHost === 'omp') {
+    getOmpAgentDir();
+    getOmpPluginsDir();
+  }
 
   // apply-update stays silent: the parent printed the plan.
   const quiet = applyUpdate;
@@ -1355,7 +1387,10 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     host: hostExplicit ? targetHost : null,
   });
   // The optional Headroom prompt comes right after the combo preset. With a chosen host the enable rides that agent's own section; a bare install has no section to ride, so the shared default carries it.
-  const headroomEnabled = await maybeInstallHeadroom(profile, quiet, targetHost);
+  if (headroomRefusal && !headroomRefusal.ok && tty() && !quiet)
+    sayTagged(`  [note] Headroom — ${headroomRefusal.detail}`);
+  const headroomEnabled =
+    headroomRefusal && !headroomRefusal.ok ? false : await maybeInstallHeadroom(profile, quiet, targetHost);
   if (headroomEnabled) {
     if (hostExplicit && !chosenFields.includes('headroomDefault')) chosenFields.push('headroomDefault');
     if (!hostExplicit) profile.headroomDefault = 'on';
@@ -1371,8 +1406,6 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   // Asked here, written with the other config below, so the question lands before the final confirm.
   const mcpWanted = await maybeInstallMcp(targetHost, quiet);
 
-  const userDir = OMP_AGENT_DIR;
-  const userExtDir = path.join(userDir, 'extensions');
 
   // apply-update refreshes every add-on like a reinstall.
   const installOptions: InstallOptions = { dryRun, verbose, yes, reinstall: applyUpdate, quiet };
@@ -1393,7 +1426,9 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
                 ? path.join(dshHome(), 'profiles', 'web')
                 : targetHost === 'codex'
                   ? path.join(codexLocalMarketplaceRoot(), 'plugins', 'tersio')
-                  : path.join(OMP_AGENT_DIR, 'extensions');
+                  : targetHost === 'claude'
+                    ? claudeLocalMarketplaceRoot()
+                    : path.join(getOmpAgentDir(), 'extensions');
       console.log(`  target → ${where}`);
     }
     console.log(`\nWill install into ${target.label}:`);
@@ -1550,16 +1585,17 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     finishHost(comboHint('PiG', profile.comboDefault));
     return;
   }
+  const userExtDir = path.join(getOmpAgentDir(), 'extensions');
 
   let selfPlugin = false;
   await capture('self-plugin', async () => {
-    selfPlugin = await stepSelfPlugin(OMP_PLUGINS_DIR, installOptions);
+    selfPlugin = await stepSelfPlugin(getOmpPluginsDir(), installOptions);
   });
-  await capture('ponytail', () => stepPonytail(OMP_PLUGINS_DIR, installOptions));
+  await capture('ponytail', () => stepPonytail(getOmpPluginsDir(), installOptions));
   await capture('rtk', () => stepRtk(installOptions));
 
   // The plugin manifest owns every mode extension; only a failed registration falls back to the agent tree.
-  const pluginExtDir = path.join(OMP_PLUGINS_DIR, 'node_modules', '@krtclcdy', 'tersio', 'extensions');
+  const pluginExtDir = path.join(getOmpPluginsDir(), 'node_modules', '@krtclcdy', 'tersio', 'extensions');
   const ownsTree = selfPlugin || dryRun;
   const extDir = ownsTree ? pluginExtDir : userExtDir;
   // A failed registration is the one case worth a line: the tree it fell back to is not the normal path.

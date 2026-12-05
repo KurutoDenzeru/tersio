@@ -1,497 +1,399 @@
-import {afterEach, expect, test, vi} from 'vitest';
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import headroomExtension from '../../extensions/headroom/index.ts';
-import type {AgentModel, ExtensionApi, ExtensionCtx} from '../../extensions/shared/types.ts';
-import type * as HeadroomRuntime from '../../extensions/shared/headroom-runtime.ts';
-import {sqliteExec} from '../../extensions/shared/sqlite.ts';
-import {fakeExecutable, withHome} from '../helpers/env.ts';
+import { expect, test, vi } from 'vitest';
 
-const runtime = vi.hoisted(() => ({
-  live: { anthropic: 'https://api.anthropic.com', openai: 'https://api.openai.com' },
-  ensure: vi.fn<typeof HeadroomRuntime.ensureHeadroomRuntime>(async () => ({ ok: true, detail: 'ready' })),
-}));
-vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof HeadroomRuntime>()),
-  ensureHeadroomRuntime: runtime.ensure,
-  liveHeadroomUpstreams: () => runtime.live,
-  touchHeadroomLease: vi.fn<typeof HeadroomRuntime.touchHeadroomLease>(),
-}));
+const gateway = vi.hoisted(() => ({ startCodexGateway: vi.fn() }));
+vi.mock('../../extensions/shared/headroom-codex-gateway.ts', () => gateway);
+import headroomExtension, { headroomInstruction } from '../../extensions/headroom/index.ts';
+import comboExtension from '../../extensions/combo/index.ts';
+import * as headroomRuntime from '../../extensions/shared/headroom-runtime.ts';
+import { isHeadroomCompatibleApi } from '../../extensions/shared/headroom-proxy.ts';
+import { getSharedComboState, resetSharedComboState, setSharedComboMode } from '../../extensions/shared/session-state.ts';
+import type { AgentModel, ExtensionApi, ExtensionCtx } from '../../extensions/shared/types.ts';
+import { setOmpHostPaths } from '../../extensions/shared/utils.ts';
+import { fakeExecutable, withHome } from '../helpers/env.ts';
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  runtime.ensure.mockClear();
-});
+const direct: AgentModel = {
+  id: 'demo', provider: 'commandcode', api: 'openai-completions', baseUrl: 'https://provider.example/v1',
+};
+const proxied: AgentModel = { ...direct, baseUrl: 'http://127.0.0.1:8787/v1' };
+const warning = 'Headroom: an existing OMP proxy route may send prompts and credentials to the wrong upstream. Restore the original endpoint manually before continuing; requests are not blocked. Fallbacks such as commandcode may bypass Headroom.';
 
 async function fixture(run: (dir: string) => Promise<void>): Promise<void> {
   await withHome(async (home) => {
     const dir = path.join(home, '.omp', 'agent');
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'config.yml'), 'modelRoles:\n  default: commandcode/demo\n');
-    writeFileSync(
-      path.join(dir, 'models.yml'),
-      'providers:\n  commandcode:\n    tersio-headroom-upstream: https://api.commandcode.ai/provider\n    baseUrl: http://127.0.0.1:8787/v1\n',
-    );
-    const models = [
-      {
-        id: 'demo',
-        provider: 'commandcode',
-        api: 'anthropic-messages',
-        baseUrl: 'https://api.commandcode.ai/provider',
-      },
-      {
-        id: 'fast',
-        provider: 'commandcode',
-        api: 'openai-completions',
-        baseUrl: 'https://api.commandcode.ai/provider/v1',
-      },
-    ];
-    const codex = [
-      {
-        id: 'codex-demo',
-        provider: 'openai-codex',
-        api: 'openai-codex-responses',
-        baseUrl: 'https://chatgpt.com/backend-api',
-      },
-    ];
-    const gemini = [
-      {
-        id: 'gemini-demo',
-        provider: 'google-antigravity',
-        api: 'google-gemini-cli',
-        baseUrl: 'https://daily-cloudcode-pa.googleapis.com',
-      },
-    ];
-    sqliteExec(
-      path.join(dir, 'models.db'),
-      `create table model_cache(provider_id text, models text); insert into model_cache values ('commandcode', '${JSON.stringify(models)}'), ('openai-codex', '${JSON.stringify(codex)}'), ('google-antigravity', '${JSON.stringify(gemini)}');`,
-    );
-    const previous = {
-      agent: process.env.PI_CODING_AGENT_DIR,
-      bin: process.env.TERSIO_HEADROOM_BIN,
-      url: process.env.TERSIO_HEADROOM_PROXY_URL,
-    };
-    process.env.PI_CODING_AGENT_DIR = dir;
-    process.env.TERSIO_HEADROOM_BIN = fakeExecutable(path.join(home, 'bin'), 'headroom', 'exit 0', 'exit /b 0');
-    process.env.TERSIO_HEADROOM_PROXY_URL = 'http://127.0.0.1:8787/';
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ready'));
+    writeFileSync(path.join(dir, 'models.yml'), 'providers:\n  commandcode:\n    api: openai-completions\n    baseUrl: https://provider.example/v1\n');
+    vi.stubEnv('PI_CODING_AGENT_DIR', dir);
+    vi.stubEnv('PI_CODING_AGENT', undefined);
+    vi.stubEnv('PIG_CODING_AGENT', undefined);
+    vi.stubEnv('AI_AGENT', undefined);
+    vi.stubEnv('PI_CONFIG_DIR', '.omp');
+    vi.stubEnv('PI_PROFILE', undefined);
+    vi.stubEnv('OMP_PROFILE', undefined);
+    vi.stubEnv('XDG_CONFIG_HOME', path.join(home, '.config'));
+    vi.stubEnv('XDG_DATA_HOME', path.join(home, '.local', 'share'));
+    vi.stubEnv('TERSIO_HEADROOM_PROXY_URL', 'http://127.0.0.1:8787/');
+    setOmpHostPaths(dir);
+    resetSharedComboState();
+    vi.stubEnv('PI_CODEX_WEBSOCKET', undefined);
+    vi.stubEnv('TERSIO_HEADROOM_BIN', fakeExecutable(path.join(dir, 'bin'), 'headroom', 'exit 0', 'exit /b 0'));
+    gateway.startCodexGateway.mockReset().mockResolvedValue({ ok: false, detail: 'test Headroom child unavailable' });
     try {
       await run(dir);
     } finally {
-      for (const [key, value] of [
-        ['PI_CODING_AGENT_DIR', previous.agent],
-        ['TERSIO_HEADROOM_BIN', previous.bin],
-        ['TERSIO_HEADROOM_PROXY_URL', previous.url],
-      ]) {
-        if (value === undefined) delete process.env[key!];
-        else process.env[key!] = value;
-      }
+      setOmpHostPaths(null);
+      resetSharedComboState();
+      vi.unstubAllEnvs();
     }
   });
 }
 
-function harness(initial: AgentModel | undefined, includeAbort = true) {
-  let current = initial;
+async function harness(model: AgentModel = direct, mode: 'on' | 'off' = 'off') {
   const on = vi.fn<ExtensionApi['on']>();
-  const setModel = vi.fn<NonNullable<ExtensionApi['setModel']>>(async (model) => {
-    current = model;
-    return true;
-  });
+  const registerCommand = vi.fn<NonNullable<ExtensionApi['registerCommand']>>();
+  const setModel = vi.fn<NonNullable<ExtensionApi['setModel']>>(async () => true);
+  const appendEntry = vi.fn<NonNullable<ExtensionApi['appendEntry']>>();
   const notify = vi.fn<(message: string, level?: string) => void>();
-  const setThinkingLevel = vi.fn<(level: string) => void>();
-  const abort = vi.fn<() => void>();
-  const ctx: ExtensionCtx & { abort?: () => void } = {
-    model: initial,
-    models: { current: () => current },
-    ui: { notify },
-    sessionManager: { getBranch: () => [{ type: 'custom', customType: 'headroom-mode', data: { mode: 'on' } }] },
+  const abort = vi.fn();
+  type StreamConfig = { stream: (model: AgentModel, context: unknown, options: unknown) => Promise<string> };
+  const providers = new Map<string, StreamConfig>();
+  const registerProvider = vi.fn((id: string, config: StreamConfig) => { providers.set(id, config); });
+  const unregisterProvider = vi.fn((id: string) => { providers.delete(id); });
+  const ctx: ExtensionCtx & { abort: () => void } = {
+    model, models: { current: () => model, list: () => [model] } as ExtensionCtx['models'], ui: { notify }, abort,
+    sessionManager: { getBranch: () => [{ type: 'custom', customType: 'headroom-mode', data: { mode } }] },
   };
-  if (includeAbort) ctx.abort = abort;
-  headroomExtension({ hostId: 'omp', on, setModel, getThinkingLevel: () => 'high', setThinkingLevel });
+  // The native OpenRouter adapter retains its own transport and generation lookup.
+  await headroomExtension(
+    { hostId: 'omp', on, setModel, appendEntry, registerCommand, registerProvider, unregisterProvider } as ExtensionApi,
+  );
   return {
-    ctx,
-    setModel,
-    notify,
-    setThinkingLevel,
-    abort,
-    select: (model: AgentModel) => {
-      current = model;
-    },
-    emit: (event: string) => on.mock.calls.find(([name]) => name === event)?.[1]({ systemPrompt: ['base'] }, ctx),
+    setModel, appendEntry, notify, abort, ctx, providers, registerProvider, unregisterProvider,
+    command: (arg: string) => registerCommand.mock.calls.find(([name]) => name === 'headroom')![1].handler(arg, ctx),
+    emit: (event: string, requestModel?: AgentModel) => on.mock.calls.find(([name]) => name === event)![1](
+      { systemPrompt: ['base'] }, requestModel ? { ...ctx, model: requestModel, models: { current: () => requestModel } } : ctx,
+    ),
+    emitPayload: (payload: unknown, requestModel: AgentModel = model) =>
+      on.mock.calls.find(([name]) => name === 'before_provider_request')![1]({ payload }, { ...ctx, model: requestModel }),
   };
 }
 
-test('routes the live Codex selection without changing the saved CommandCode default or its upstream', async () => {
+test('reports an unavailable OMP session gateway without persisting, routing models, or registering MCP', async () => {
   await fixture(async (dir) => {
-    const h = harness({
-      id: 'demo',
-      provider: 'commandcode',
-      api: 'anthropic-messages',
-      baseUrl: 'http://127.0.0.1:8787/v1',
+    const before = readFileSync(path.join(dir, 'models.yml'), 'utf8');
+    const h = await harness();
+    await h.command('on');
+    expect(h.notify).toHaveBeenCalledWith(expect.stringContaining('Headroom OMP gateway unavailable'), 'warning');
+    expect(h.notify).toHaveBeenCalledWith(expect.stringContaining('commandcode'), 'warning');
+    expect(h.appendEntry).not.toHaveBeenCalled();
+    expect(h.setModel).not.toHaveBeenCalled();
+    expect(getSharedComboState().headroom).toBe('off');
+    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(before);
+    expect(existsSync(path.join(process.env.TERSIO_HOME!, 'settings.json'))).toBe(false);
+    expect(existsSync(path.join(dir, 'mcp.json'))).toBe(false);
+  });
+});
+
+test('a persisted OMP on mode starts compression without replacing providers or rewriting models.yml', async () => {
+  await fixture(async (dir) => {
+    const compress = vi.fn(async (payload: Record<string, unknown>) => ({ ...payload, compressed: true }));
+    gateway.startCodexGateway.mockResolvedValue({
+      ok: true, detail: 'gateway started', gateway: { childPid: 42, close: vi.fn(), compress },
     });
+    const before = readFileSync(path.join(dir, 'models.yml'), 'utf8');
+    const h = await harness(direct, 'on');
+    const original = { stream: vi.fn(async () => 'original') };
+    h.providers.set('commandcode', original);
     await h.emit('session_start');
-    h.select({
-      id: 'codex-demo',
-      provider: 'openai-codex',
-      api: 'openai-codex-responses',
-      baseUrl: 'https://chatgpt.com/backend-api',
-      reasoning: true,
-    });
-    const result = await h.emit('before_agent_start');
-    expect(h.setModel).toHaveBeenLastCalledWith(
-      expect.objectContaining({ provider: 'openai-codex', baseUrl: 'http://127.0.0.1:8787/v1', reasoning: true }),
-    );
-    expect(h.setThinkingLevel).toHaveBeenLastCalledWith('high');
-    const models = readFileSync(path.join(dir, 'models.yml'), 'utf8');
-    expect(models).toContain('  openai-codex:\n');
-    expect(models).toContain('api: openai-codex-responses');
-    expect(models).not.toContain('# tersio-headroom-upstream: http://127.0.0.1:8787');
+    expect(gateway.startCodexGateway).toHaveBeenCalledWith(expect.objectContaining({ dashboardPort: 8787 }));
+    const payload = { model: direct.id, messages: [{ role: 'user', content: 'hello' }] };
+    expect(await h.emitPayload(payload)).toEqual({ ...payload, compressed: true });
+    expect(compress).toHaveBeenCalledWith(payload, direct.id, undefined, undefined);
+    expect(h.providers.get('commandcode')).toBe(original);
+    expect(h.registerProvider).not.toHaveBeenCalled();
+    expect(h.unregisterProvider).not.toHaveBeenCalled();
+    expect(JSON.stringify(await h.emit('before_agent_start'))).toContain('do not emit payload events bypass');
+    expect(h.setModel).not.toHaveBeenCalled();
+    expect(h.appendEntry).not.toHaveBeenCalled();
+    expect(h.abort).not.toHaveBeenCalled();
+    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(before);
     expect(readFileSync(path.join(dir, 'config.yml'), 'utf8')).toBe('modelRoles:\n  default: commandcode/demo\n');
-    expect(JSON.stringify(result)).toContain('openai-codex/codex-demo');
+    await h.emit('session_shutdown');
+    expect(h.providers.get('commandcode')).toBe(original);
   });
 });
 
-test('routes a legacy Gemini CLI model without writing the removed API into models.yml', async () => {
-  await fixture(async (dir) => {
-    const h = harness({
-      id: 'demo',
-      provider: 'commandcode',
-      api: 'anthropic-messages',
-      baseUrl: 'http://127.0.0.1:8787/v1',
-    });
-    await h.emit('session_start');
-    h.select({
-      id: 'gemini-demo',
-      provider: 'google-antigravity',
-      api: 'google-gemini-cli',
-      baseUrl: 'https://daily-cloudcode-pa.googleapis.com',
-    });
-    h.setModel.mockClear();
-    await h.emit('before_agent_start');
-    expect(h.setModel).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        provider: 'google-antigravity',
-        baseUrl: 'http://127.0.0.1:8787',
-        headers: { 'x-headroom-base-url': 'https://daily-cloudcode-pa.googleapis.com' },
-      }),
-    );
-    const models = readFileSync(path.join(dir, 'models.yml'), 'utf8');
-    expect(models).toContain(
-      '  google-antigravity:\n    # tersio-headroom-upstream: https://daily-cloudcode-pa.googleapis.com\n    baseUrl: http://127.0.0.1:8787\n',
-    );
-    expect(models).not.toContain('api: google-gemini-cli');
-    expect(h.notify).not.toHaveBeenCalledWith(expect.stringContaining('leaving its endpoint unchanged'), 'warning');
-  });
-});
-
-test('routes a native fallback with its own upstream and preserves resolved authentication headers', async () => {
-  await fixture(async (dir) => {
-    writeFileSync(path.join(dir, 'config.yml'), 'modelRoles:\n  default: openai-codex/codex-demo\n');
-    const primary: AgentModel = {
-      id: 'codex-demo',
-      provider: 'openai-codex',
-      api: 'openai-codex-responses',
-      baseUrl: 'https://chatgpt.com/backend-api',
-    };
-    const fallback: AgentModel = {
-      id: 'fast',
-      provider: 'commandcode',
-      api: 'openai-completions',
-      baseUrl: 'http://127.0.0.1:8787/v1',
-      headers: { 'x-team': 'project' },
-      resolveHeaders: async () => ({ authorization: 'fixture-token', 'x-headroom-base-url': 'https://wrong.invalid' }),
-    };
-    const h = harness(primary);
-    await h.emit('session_start');
-    h.select(fallback);
-    await h.emit('retry_fallback_applied');
-    const routed = h.ctx.models?.current();
-    expect(routed?.baseUrl).toBe('http://127.0.0.1:8787/v1');
-    expect(await routed?.resolveHeaders?.()).toEqual({
-      'x-team': 'project',
-      authorization: 'fixture-token',
-      'x-headroom-base-url': 'https://api.commandcode.ai/provider',
-    });
-    const codex = h.setModel.mock.calls.find(([model]) => model.provider === 'openai-codex')?.[0];
-    expect((await codex?.resolveHeaders?.())?.['x-headroom-base-url']).toBeUndefined();
-    expect(readFileSync(path.join(dir, 'config.yml'), 'utf8')).toBe(
-      'modelRoles:\n  default: openai-codex/codex-demo\n',
-    );
-  });
-});
-
-test('aborts a routed provider request when the Headroom executable is unavailable', async () => {
-  await fixture(async (dir) => {
-    const h = harness(undefined);
-    await h.emit('session_start');
-    h.select({
-      id: 'demo',
-      provider: 'commandcode',
-      api: 'anthropic-messages',
-      baseUrl: 'http://127.0.0.1:8787/v1',
-      headers: { 'x-headroom-base-url': 'https://api.commandcode.ai/provider' },
-    });
-    process.env.TERSIO_HEADROOM_BIN = path.join(dir, 'missing-headroom');
-
-    await h.emit('before_provider_request');
-
-    expect(h.abort).toHaveBeenCalledOnce();
-    expect(h.notify).toHaveBeenCalledWith(
-      expect.stringContaining('Headroom executable is unavailable; request aborted.'),
-      'warning',
-    );
-  });
-});
-
-test('aborts a routed provider request when proxy readiness fails', async () => {
+test('repeated session starts reuse one session gateway and close it once', async () => {
   await fixture(async () => {
-    const h = harness(undefined);
-    await h.emit('session_start');
-    h.select({
-      id: 'demo',
-      provider: 'commandcode',
-      api: 'anthropic-messages',
-      baseUrl: 'http://127.0.0.1:8787/v1',
-      headers: { 'x-headroom-base-url': 'https://api.commandcode.ai/provider' },
+    const close = vi.fn();
+    gateway.startCodexGateway.mockResolvedValue({
+      ok: true, detail: 'gateway started', gateway: { childPid: 42, close, compress: vi.fn() },
     });
-    runtime.ensure.mockResolvedValueOnce({ ok: false, detail: 'proxy offline' });
-
-    await h.emit('before_provider_request');
-
-    expect(h.abort).toHaveBeenCalledOnce();
-    expect(h.notify).toHaveBeenCalledWith('Headroom: proxy offline; request aborted.', 'warning');
+    const h = await harness(direct, 'on');
+    await h.emit('session_start');
+    await h.emit('session_start');
+    await h.emit('session_shutdown');
+    expect(gateway.startCodexGateway).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(h.registerProvider).not.toHaveBeenCalled();
+    expect(h.unregisterProvider).not.toHaveBeenCalled();
   });
 });
-
-test('leaves a request alone when its API cannot route through Headroom', async () => {
-  await fixture(async () => {
-    const h = harness(undefined);
-    await h.emit('session_start');
-    h.select({ id: 'fallback', provider: 'custom', api: 'custom-api', baseUrl: 'https://api.example.com' });
-    await h.emit('retry_fallback_applied');
-
-    await h.emit('before_provider_request');
-
-    // No route can exist for this API, so the mode has nothing to enforce; the request must still reach the model.
-    expect(h.abort).not.toHaveBeenCalled();
-    expect(h.notify).toHaveBeenCalledWith(
-      'Headroom: custom uses custom-api; leaving its endpoint unchanged.',
-      'warning',
-    );
-  });
-});
-
-test('routes a compatible provider with no models.yml block, then aborts that one request instead of bypassing', async () => {
-  await fixture(async (dir) => {
-    sqliteExec(
-      path.join(dir, 'models.db'),
-      `insert into model_cache values ('openrouter', '[{"id":"free","provider":"openrouter","api":"openai-completions","baseUrl":"https://openrouter.ai/api/v1"}]');`,
-    );
-    const h = harness(undefined);
-    await h.emit('session_start');
-    h.select({
-      id: 'free',
-      provider: 'openrouter',
-      api: 'openai-completions',
-      baseUrl: 'https://openrouter.ai/api/v1',
-    });
-
-    await h.emit('before_provider_request');
-
-    // This request's endpoint was built before the hook, so it must not be sent direct while the mode says proxied.
-    expect(h.abort).toHaveBeenCalledOnce();
-    expect(h.notify).toHaveBeenCalledWith(
-      expect.stringContaining('openrouter/free (openai-completions) was not routed through the Headroom proxy'),
-      'warning',
-    );
-    expect(h.setModel).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        provider: 'openrouter',
-        baseUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:8787/),
-      }),
-    );
-    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toContain('  openrouter:\n');
-
-    // The abort exists to keep this one request off the wire; the route it wrote must serve the resend.
-    h.abort.mockClear();
-    await h.emit('before_provider_request');
-    expect(h.abort).not.toHaveBeenCalled();
-  });
-});
-
-test('reports when a host lacks the abort API instead of claiming the request was blocked', async () => {
-  await fixture(async (dir) => {
-    const h = harness(undefined, false);
-    await h.emit('session_start');
-    h.select({
-      id: 'demo',
-      provider: 'commandcode',
-      api: 'anthropic-messages',
-      baseUrl: 'http://127.0.0.1:8787/v1',
-      headers: { 'x-headroom-base-url': 'https://api.commandcode.ai/provider' },
-    });
-    process.env.TERSIO_HEADROOM_BIN = path.join(dir, 'missing-headroom');
-
-    await h.emit('before_provider_request');
-
-    expect(h.abort).not.toHaveBeenCalled();
-    expect(h.notify).toHaveBeenCalledWith(
-      expect.stringContaining('this host has no verified active-operation abort API, so the request may continue.'),
-      'warning',
-    );
-  });
-});
-
-test.each(['on', 'off'] as const)(
-  'aborts a pre-routed side model without an upstream header when mode is %s',
-  async (mode) => {
-    await fixture(async () => {
-      const h = harness({
-        id: 'codex-demo',
-        provider: 'openai-codex',
-        api: 'openai-codex-responses',
-        baseUrl: 'http://127.0.0.1:8787/v1',
-      });
-      h.ctx.sessionManager = {
-        getBranch: () => [{ type: 'custom', customType: 'headroom-mode', data: { mode } }],
-      };
-      await h.emit('session_start');
-      const selected = h.ctx.models?.current();
-      h.ctx.model = {
-        id: 'fast',
-        provider: 'commandcode',
-        api: 'openai-completions',
-        baseUrl: 'http://127.0.0.1:8787/v1',
-        resolveHeaders: async () => ({ 'x-headroom-base-url': 'https://api.commandcode.ai/provider' }),
-      };
-      h.setModel.mockClear();
-
-      await h.emit('before_provider_request');
-
-      expect(h.abort).toHaveBeenCalledOnce();
-      expect(h.notify).toHaveBeenCalledWith(
-        'Headroom: commandcode/fast has no valid x-headroom-base-url header; request aborted.',
-        'warning',
-      );
-      expect(h.setModel).not.toHaveBeenCalled();
-      expect(h.ctx.models?.current()).toBe(selected);
-    });
-  },
-);
 
 test.each([
-  ['blank', { 'x-headroom-base-url': '  ' }],
-  ['invalid', { 'x-headroom-base-url': 'not-a-url' }],
-  ['proxy endpoint', { 'x-headroom-base-url': 'http://localhost:8787/v1' }],
-  ['duplicate', { 'x-headroom-base-url': 'https://api.commandcode.ai', 'X-Headroom-Base-Url': 'https://other.test' }],
-] satisfies Array<[string, Record<string, string>]>)(
-  'aborts a proxied model with a %s upstream header',
-  async (_name, headers) => {
-    await fixture(async () => {
-      const h = harness(undefined);
-      await h.emit('session_start');
-      h.select({
-        id: 'fast',
-        provider: 'commandcode',
-        api: 'openai-completions',
-        baseUrl: 'http://127.0.0.1:8787/v1',
-        headers,
-      });
+  ['openai-completions', { model: 'demo', messages: [{ role: 'user', content: 'hello' }] }],
+  ['openai-responses', { model: 'demo', input: [{ role: 'user', content: 'hello' }] }],
+  ['openai-codex-responses', { model: 'demo', input: [{ role: 'user', content: 'hello' }] }],
+  ['anthropic-messages', { model: 'demo', messages: [{ role: 'user', content: 'hello' }] }],
+  ['google-generative-ai', { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] }],
+  ['openrouter', { model: 'demo', messages: [{ role: 'user', content: 'hello' }] }],
+] as const)('compresses %s payloads without changing provider transport', async (api, payload) => {
+  await fixture(async () => {
+    const compressed = { ...payload, compressed: true };
+    const compress = vi.fn().mockResolvedValue(compressed);
+    gateway.startCodexGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress } });
+    const model = { ...direct, api };
+    const h = await harness(model, 'on');
+    await h.emit('session_start');
+    expect(await h.emitPayload(payload)).toEqual(compressed);
+    expect(compress).toHaveBeenCalledWith(payload, model.id, undefined, undefined);
+    expect(h.registerProvider).not.toHaveBeenCalled();
+  });
+});
 
-      await h.emit('before_provider_request');
+test('compression keeps a stable cache key per session and provider', async () => {
+  await fixture(async () => {
+    const compress = vi.fn(async (payload: Record<string, unknown>, _model: string, _signal?: AbortSignal, _sessionId?: string) => payload);
+    gateway.startCodexGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress } });
+    const h = await harness(direct, 'on');
+    h.ctx.sessionManager!.getSessionId = () => 'session-a';
+    await h.emit('session_start');
+    const payload = { messages: [] };
+    await h.emitPayload(payload);
+    await h.emitPayload(payload);
+    await h.emitPayload(payload, { ...direct, provider: 'another' });
+    const first = compress.mock.calls[0][3];
+    expect(first).toMatch(/^[a-f0-9]{64}$/);
+    expect(compress.mock.calls[1][3]).toBe(first);
+    expect(compress.mock.calls[2][3]).not.toBe(first);
+  });
+});
 
-      expect(h.abort).toHaveBeenCalledOnce();
-      expect(h.notify).toHaveBeenCalledWith(
-        'Headroom: commandcode/fast has no valid x-headroom-base-url header; request aborted.',
-        'warning',
-      );
+test('unsupported and native judgment payloads bypass compression', async () => {
+  await fixture(async () => {
+    const compress = vi.fn();
+    gateway.startCodexGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress } });
+    const h = await harness(direct, 'on');
+    await h.emit('session_start');
+    expect(await h.emitPayload({ messages: [] }, { ...direct, api: 'openai-images' })).toBeUndefined();
+    expect(await h.emitPayload({ messages: [] }, { ...direct, api: 'typesafe' })).toBeUndefined();
+    expect(compress).not.toHaveBeenCalled();
+    expect(h.notify).toHaveBeenCalledWith(expect.stringContaining('bypasses compression'), 'warning');
+  });
+});
+
+test('compression errors leave the original provider request untouched and warn', async () => {
+  await fixture(async () => {
+    const compress = vi.fn().mockRejectedValue(new Error('unavailable'));
+    gateway.startCodexGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress } });
+    const h = await harness(direct, 'on');
+    await h.emit('session_start');
+    const payload = { messages: [{ role: 'user', content: 'hello' }] };
+    expect(await h.emitPayload(payload)).toBeUndefined();
+    expect(payload.messages[0].content).toBe('hello');
+    expect(h.notify).toHaveBeenCalledWith(expect.stringContaining('continues uncompressed'), 'warning');
+  });
+});
+
+test('the configured OMP default starts the gateway only when the session starts', async () => {
+  await fixture(async () => {
+    const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
+    gateway.startCodexGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress: vi.fn() } });
+    const h = await harness(direct, 'on');
+    expect(gateway.startCodexGateway).not.toHaveBeenCalled();
+    await h.emit('session_start');
+    expect(gateway.startCodexGateway).toHaveBeenCalledTimes(1);
+    expect(h.registerProvider).not.toHaveBeenCalled();
+  });
+});
+
+test('the OMP gateway disables Codex websocket prewarm before session creation and restores it on off', async () => {
+  await fixture(async () => {
+    const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
+    gateway.startCodexGateway.mockResolvedValue({
+      ok: true,
+      detail: 'gateway started',
+      gateway: { baseUrl: 'http://127.0.0.1:4572', childPid: 47, close: vi.fn() },
+    });
+    vi.stubEnv('PI_CODEX_WEBSOCKET', '1');
+    const h = await harness();
+    expect(process.env.PI_CODEX_WEBSOCKET).toBe('0');
+    await h.command('off');
+    expect(process.env.PI_CODEX_WEBSOCKET).toBe('1');
+  });
+});
+
+test('turning OMP off closes the dashboard but leaves the child for in-flight requests', async () => {
+  await fixture(async () => {
+    const close = vi.fn();
+    const closeDashboard = vi.fn(async () => { });
+    const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
+    gateway.startCodexGateway.mockResolvedValue({
+      ok: true,
+      detail: 'gateway started',
+      gateway: { baseUrl: 'http://127.0.0.1:4571', childPid: 46, close, closeDashboard },
+    });
+    const h = await harness(direct, 'on');
+    await h.emit('session_start');
+    await h.command('off');
+    expect(closeDashboard).toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(getSharedComboState().headroom).toBe('off');
+  });
+});
+
+test('shared mode updates cannot mark OMP Headroom on before its gateway answers', async () => {
+  await fixture(async () => {
+    await harness();
+    setSharedComboMode('headroom', 'on');
+    await vi.waitFor(() => expect(gateway.startCodexGateway).toHaveBeenCalled());
+    await vi.waitFor(() => expect(getSharedComboState().headroom).toBe('off'));
+  });
+});
+
+test('session shutdown closes the gateway child once', async () => {
+  await fixture(async () => {
+    const close = vi.fn();
+    gateway.startCodexGateway.mockResolvedValue({
+      ok: true, detail: 'started', gateway: { childPid: 46, close, compress: vi.fn() },
+    });
+    const h = await harness(direct, 'on');
+    await h.emit('session_start');
+    await h.emit('session_shutdown');
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+});
+
+test.each(['on', 'off'] as const)('warns about an existing fallback route without claiming it was blocked, mode %s', async (mode) => {
+  await fixture(async (dir) => {
+    const models = 'providers:\n  commandcode:\n    # tersio-headroom-upstream: https://provider.example/v1\n    baseUrl: http://127.0.0.1:8787/v1\n';
+    writeFileSync(path.join(dir, 'models.yml'), models);
+    const h = await harness(direct, mode);
+    await h.emit('session_start');
+    await h.emit('before_provider_request', proxied);
+    expect(h.notify).toHaveBeenCalledWith(warning, 'warning');
+    expect(h.abort).not.toHaveBeenCalled();
+    expect(h.setModel).not.toHaveBeenCalled();
+    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(models);
+  });
+});
+
+test('an existing OMP route prevents the session gateway from binding its port', async () => {
+  await fixture(async (dir) => {
+    writeFileSync(path.join(dir, 'models.yml'), 'providers:\n  fallback:\n    baseUrl: http://127.0.0.1:8787/v1\n');
+    const h = await harness(direct, 'on');
+    await h.emit('session_start');
+    expect(gateway.startCodexGateway).not.toHaveBeenCalled();
+    expect(h.notify).toHaveBeenCalledWith(expect.stringContaining('restore them before starting'), 'warning');
+  });
+});
+
+test.each(['session_start', 'before_provider_request'])(
+  'a non-OMP %s never starts a proxy while an OMP fallback is routed',
+  async (event) => {
+    await fixture(async (dir) => {
+      vi.stubEnv('TERSIO_HEADROOM_BIN', fakeExecutable(path.join(dir, 'bin'), 'headroom', 'exit 0', 'exit /b 0'));
+      writeFileSync(path.join(dir, 'models.yml'), 'providers:\n  fallback:\n    baseUrl: http://127.0.0.1:8787/v1\n');
+      const ensure = vi.spyOn(headroomRuntime, 'ensureHeadroomRuntime')
+        .mockResolvedValue({ ok: true, detail: 'started' });
+      const live = vi.spyOn(headroomRuntime, 'liveHeadroomUpstreams').mockReturnValue(null);
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => { });
+      try {
+        const on = vi.fn<ExtensionApi['on']>();
+        await headroomExtension({ hostId: 'pi', on });
+        const ctx: ExtensionCtx = { model: proxied, models: { current: () => proxied } };
+        await on.mock.calls.find(([name]) => name === event)![1]({}, ctx);
+        expect(ensure).not.toHaveBeenCalled();
+        expect(stderr).toHaveBeenCalledWith(expect.stringContaining('existing OMP routes'));
+      } finally {
+        ensure.mockRestore();
+        live.mockRestore();
+        stderr.mockRestore();
+      }
     });
   },
 );
 
-test('allows a proxied model with a valid static upstream header', async () => {
+test('headless OMP sessions receive the existing-route warning on stderr', async () => {
   await fixture(async () => {
-    const h = harness(undefined);
-    await h.emit('session_start');
-    h.select({
-      id: 'fast',
-      provider: 'commandcode',
-      api: 'openai-completions',
-      baseUrl: 'http://127.0.0.1:8787/v1',
-      headers: { 'X-Headroom-Base-Url': 'https://api.commandcode.ai/provider' },
-    });
-
-    await h.emit('before_provider_request');
-
-    expect(h.abort).not.toHaveBeenCalled();
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => { });
+    try {
+      const on = vi.fn<ExtensionApi['on']>();
+      await headroomExtension({ hostId: 'omp', on });
+      await on.mock.calls.find(([name]) => name === 'before_provider_request')![1]({}, { model: proxied });
+      expect(stderr).toHaveBeenCalledWith(warning);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 });
 
-test('allows a proxied Codex model without an upstream header', async () => {
-  await fixture(async () => {
-    const h = harness(undefined);
-    await h.emit('session_start');
-    h.select({
-      id: 'codex-demo',
-      provider: 'openai-codex',
-      api: 'openai-codex-responses',
-      baseUrl: 'http://127.0.0.1:8787/v1',
-    });
-
-    await h.emit('before_provider_request');
-
-    expect(h.abort).not.toHaveBeenCalled();
-  });
+test('only known chat dialects are compatible with Headroom', () => {
+  expect(isHeadroomCompatibleApi('openai-completions')).toBe(true);
+  expect(isHeadroomCompatibleApi('anthropic-messages')).toBe(true);
+  expect(isHeadroomCompatibleApi('openai-decisions')).toBe(false);
+  expect(isHeadroomCompatibleApi('openai-images')).toBe(false);
+  expect(isHeadroomCompatibleApi('azure-openai-responses')).toBe(false);
+  expect(isHeadroomCompatibleApi('google-gemini-cli')).toBe(false);
 });
 
-test('aborts an unrouted side request without changing the selected main model', async () => {
+test('retrieval instructions retain a fallback when MCP is unavailable', () => {
+  expect(headroomInstruction()).toContain('If that tool is not available, re-run the source command or re-read the file.');
+});
+
+test.each([
+  ['absent', undefined],
+  ['on', 'on'],
+  ['inherit', 'inherit'],
+] as const)('unrelated OMP modes preserve the %s Headroom override; explicit off remains scoped', async (_name, value) => {
   await fixture(async () => {
-    const h = harness({
-      id: 'codex-demo',
-      provider: 'openai-codex',
-      api: 'openai-codex-responses',
-      baseUrl: 'https://chatgpt.com/backend-api',
+    const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    const omp = value === undefined ? {} : { headroomDefault: value };
+    writeFileSync(file, JSON.stringify({ headroomDefault: 'on', hosts: { omp, pi: { headroomDefault: 'on' } } }));
+    gateway.startCodexGateway.mockResolvedValue({
+      ok: true,
+      detail: 'gateway started',
+      gateway: { baseUrl: 'http://127.0.0.1:4569', childPid: 44, close: vi.fn() },
     });
-    await h.emit('session_start');
-    const selected = h.ctx.models?.current();
-    h.ctx.model = {
-      id: 'side',
-      provider: 'other',
-      api: 'openai-completions',
-      baseUrl: 'https://other.test/v1',
+    const h = await harness();
+    const on = vi.fn<ExtensionApi['on']>();
+    const registerCommand = vi.fn<NonNullable<ExtensionApi['registerCommand']>>();
+    comboExtension({ hostId: 'omp', on, registerCommand, appendEntry: vi.fn() });
+    for (const [name, arg] of [['combo', 'lite'], ['ponytail', 'full']] as const) {
+      await registerCommand.mock.calls.find(([key]) => key === name)![1].handler(arg, h.ctx);
+    }
+    const unchanged = JSON.parse(readFileSync(file, 'utf8')) as {
+      headroomDefault: string;
+      hosts: { omp: Record<string, unknown>; pi: { headroomDefault: string } };
     };
-    h.setModel.mockClear();
+    expect(unchanged.headroomDefault).toBe('on');
+    expect(unchanged.hosts.pi.headroomDefault).toBe('on');
+    expect(Object.hasOwn(unchanged.hosts.omp, 'headroomDefault')).toBe(value !== undefined);
+    if (value !== undefined) expect(unchanged.hosts.omp.headroomDefault).toBe(value);
 
-    await h.emit('before_provider_request');
-
-    expect(h.abort).toHaveBeenCalledOnce();
-    expect(h.notify).toHaveBeenCalledWith(
-      'Headroom: other/side (openai-completions) is not routed through the Headroom proxy; request aborted.',
-      'warning',
-    );
-    expect(h.setModel).not.toHaveBeenCalled();
-    expect(h.ctx.models?.current()).toBe(selected);
-  });
-});
-
-test('aborts a proxied model whose upstream header belongs to a different provider', async () => {
-  await fixture(async () => {
-    const h = harness(undefined);
-    await h.emit('session_start');
-    h.select({
-      id: 'fast',
-      provider: 'commandcode',
-      api: 'openai-completions',
-      baseUrl: 'http://127.0.0.1:8787/v1',
-      headers: { 'x-headroom-base-url': 'https://other.test' },
-    });
-
-    await h.emit('before_provider_request');
-
-    expect(h.abort).toHaveBeenCalledOnce();
-    expect(h.notify).toHaveBeenCalledWith(
-      'Headroom: commandcode/fast has no valid x-headroom-base-url header; request aborted.',
-      'warning',
-    );
+    await h.command('off');
+    const disabled = JSON.parse(readFileSync(file, 'utf8')) as typeof unchanged;
+    expect(disabled.headroomDefault).toBe('on');
+    expect(disabled.hosts.pi.headroomDefault).toBe('on');
+    expect(disabled.hosts.omp.headroomDefault).toBe('off');
   });
 });

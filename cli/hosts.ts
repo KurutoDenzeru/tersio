@@ -1,20 +1,21 @@
 // cli/hosts.ts — agent hosts Tersio installs into, and what is on disk. One detector shared by doctor and menus.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { HOME, OMP_PLUGINS_DIR, PACKAGE_NAME, PACKAGE_VERSION } from './common.ts';
+import { getOmpAgentDir, getOmpPluginsDir, HOME, PACKAGE_NAME, PACKAGE_VERSION } from './common.ts';
 import { treeFilesFor } from './manifest.ts';
 import {
+  ompAgentDir,
   piAgentDir,
   pigAgentDir,
   resolveCodexBinary,
   resolveHostBinary,
   shimCommand,
 } from '../extensions/shared/utils.ts';
-import { HOST_CAPS } from '../extensions/shared/host-caps.ts';
+import type { HostId } from '../extensions/shared/host-caps.ts';
+import { HOST_CAPS, opencodeConfigDir } from '../extensions/shared/host-caps.ts';
 import { codexHome, installedCodexPlugin } from '../extensions/shared/codex-state.ts';
 import { claudeHome, installedClaudePlugin } from '../extensions/shared/claude-state.ts';
-import type { HostId } from '../extensions/shared/host-caps.ts';
 
 export interface HostEntry {
   id: HostId;
@@ -36,8 +37,8 @@ export interface HostEntry {
 export type DetectedHost = HostEntry;
 
 export function hostExtensionsDir(id: HostId, agentDir = id === 'pig' ? pigAgentDir() : piAgentDir()): string {
-  if (id === 'omp') return path.join(HOME, '.omp', 'agent', 'extensions');
-  if (id === 'opencode') return path.join(HOME, '.config', 'opencode', 'plugins', 'tersio');
+  if (id === 'omp') return path.join(getOmpAgentDir(), 'extensions');
+  if (id === 'opencode') return path.join(opencodeConfigDir(), 'plugins', 'tersio');
   if (id === 'codex')
     return installedCodexPlugin().dir ?? path.join(codexHome(), 'plugins', 'cache', 'tersio', 'tersio');
   if (id === 'claude') return installedClaudePlugin().dir ?? path.join(claudeHome(), 'tersio-marketplace', 'tersio');
@@ -55,7 +56,7 @@ function missingTreeFiles(
 }
 
 export function ompPackageDir(): string {
-  return path.join(OMP_PLUGINS_DIR, 'node_modules', ...PACKAGE_NAME.split('/'));
+  return path.join(getOmpPluginsDir(), 'node_modules', ...PACKAGE_NAME.split('/'));
 }
 
 function piPackageDir(agentDir = piAgentDir()): string {
@@ -349,12 +350,13 @@ const HOSTS: Array<Omit<HostEntry, 'installed' | 'via' | 'declared' | 'version' 
 
 /** A plugin entry can outlive its tree, so the host is declared even when the directory is gone. */
 function opencodePluginDeclared(): boolean {
+  const dir = opencodeConfigDir();
   for (const file of [
-    path.join(HOME, '.config', 'opencode', 'opencode.json'),
-    path.join(HOME, '.config', 'opencode', 'opencode.jsonc'),
+    path.join(dir, 'opencode.json'),
+    path.join(dir, 'opencode.jsonc'),
   ]) {
     try {
-      if (readFileSync(file, 'utf8').includes('/opencode/plugins/tersio')) return true;
+      if (/[\\/]+opencode[\\/]+plugins[\\/]+tersio/.test(readFileSync(file, 'utf8'))) return true;
     } catch {
       /* try the next file */
     }
@@ -364,6 +366,9 @@ function opencodePluginDeclared(): boolean {
 
 function detect(agentDir = piAgentDir(), pigDir = pigAgentDir()): HostEntry[] {
   return HOSTS.map((host) => {
+    if (host.id === 'omp' && !ompAgentDir()) {
+      return { ...host, installed: false, via: null, declared: null, version: null, dir: null };
+    }
     const pkgDir =
       host.id === 'omp'
         ? ompPackageDir()

@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { bannerLines, bannerTier } from '../../cli/banner.ts';
 import type { HostEntry } from '../../cli/hosts.ts';
 import { detectHosts, hostLabel } from '../../cli/hosts.ts';
-import { cliEnv, fakeRtkBin } from '../helpers/env.ts';
+import { cliEnv, fakeExecutable, fakeRtkBin, hasBun } from '../helpers/env.ts';
 import { registryUrl, releasesUrl } from '../helpers/registry.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -383,6 +383,31 @@ test('detectHosts reports the pig install under its own agent dir', () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+test('detectHosts reads OpenCode entries and trees from XDG_CONFIG_HOME', () => {
+  const home = tempHome();
+  const previous = process.env.XDG_CONFIG_HOME;
+  try {
+    const configHome = path.join(home, 'config');
+    process.env.XDG_CONFIG_HOME = configHome;
+    const dir = path.join(configHome, 'opencode');
+    const tree = path.join(dir, 'plugins', 'tersio');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'opencode.jsonc'), JSON.stringify({ plugins: [tree] }));
+
+    const declared = detectHosts().find((host) => host.id === 'opencode');
+    expect(declared?.installed).toBe(false);
+    expect(declared?.declared).toBe('plugin entry');
+    mkdirSync(tree, { recursive: true });
+    const installed = detectHosts().find((host) => host.id === 'opencode');
+    expect(installed?.installed).toBe(true);
+    expect(installed?.dir).toBe(tree);
+  } finally {
+    if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 
 test('install --host pi writes the pi tree and no OMP files', () => {
   const home = tempHome();
@@ -851,30 +876,40 @@ const PY = [
   'sys.stdout.write(json.dumps(out))',
 ].join('\n');
 
-const havePyte = spawnSync('python3', ['-c', 'import pyte'], { encoding: 'utf8' }).status === 0;
+const pyteLocation = spawnSync(
+  'python3',
+  ['-c', 'import os, pyte; print(os.path.dirname(os.path.dirname(pyte.__file__)))'],
+  { encoding: 'utf8' },
+);
+const havePyte = pyteLocation.status === 0;
 
 /** The visible screen, one string per terminal row. One capture per row count, shared by every test. */
 const screenCache = new Map<number, string[]>();
 function screenAt(rows: number): string[] {
   const cached = screenCache.get(rows);
   if (cached) return cached;
-  const result = spawnSync('python3', ['-c', PY, String(rows), process.execPath, installer], {
-    cwd: root,
-    encoding: 'utf8',
-    timeout: 30000,
-    env: {
-      ...process.env,
-      TERM: 'xterm-256color',
-      TERSIO_HOME: mkdtempSync(path.join(os.tmpdir(), 'tersio-screen-')),
-      // Pin the update feed: an available update turns the layout capture into an update prompt.
-      TERSIO_UPDATE_URL: registryUrl(version),
-      TERSIO_RELEASES_URL: releasesUrl(version),
-    },
-  });
-  expect(result.status, result.stderr).toBe(0);
-  const lines = JSON.parse(result.stdout) as string[];
-  screenCache.set(rows, lines);
-  return lines;
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-screen-'));
+  try {
+    const result = spawnSync('python3', ['-c', PY, String(rows), process.execPath, installer], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 30000,
+      env: cliEnv(home, {
+        TERM: 'xterm-256color',
+        PYTHONPATH: [pyteLocation.stdout.trim(), process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
+        TERSIO_RUNTIME: 'node',
+        // Pin the update feed: an available update turns the layout capture into an update prompt.
+        TERSIO_UPDATE_URL: registryUrl(version),
+        TERSIO_RELEASES_URL: releasesUrl(version),
+      }),
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const lines = JSON.parse(result.stdout) as string[];
+    screenCache.set(rows, lines);
+    return lines;
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 }
 
 const LABELS = ['Install plugin', 'Update', 'Doctor', 'Dashboard', 'Uninstall'];
@@ -993,6 +1028,9 @@ describe.skipIf(!havePyte)('menu layout', () => {
     const firstOptionAt = lines.findIndex((l) => l.includes('Install plugin'));
 
     expect(titleAt, 'title present').toBeGreaterThan(-1);
+    expect(lines[titleAt]).toContain('shared defaults');
+    expect(lines[titleAt]).toContain('Codex session gateway');
+    expect(lines[titleAt]).toContain('routes off');
     expect(comboAt, 'combo present').toBeGreaterThan(titleAt);
     expect(firstOptionAt, 'first option present').toBeGreaterThan(comboAt);
     // Under the title, not the option list, so no radio marker marks it selectable.
@@ -1419,6 +1457,35 @@ test('the Harness MCP row is pinned to this machine, and removed again', () => {
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME;
     else process.env.DSH_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!hasBun())('an invalid OMP profile leaves help and other hosts usable without writing OMP files', () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-invalid-omp-'));
+  const bin = path.join(home, 'bin');
+  fakeExecutable(bin, 'pi', 'exit 0', 'exit /b 0');
+  fakeExecutable(bin, 'omp', 'exit 0', 'exit /b 0');
+  const env = cliEnv(home, {
+    OMP_PROFILE: '../escape',
+    PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
+    PI_OFFLINE: '1',
+    TERSIO_RUNTIME: 'node',
+  });
+  const run = (...args: string[]) => spawnSync('bun', ['run', path.join(root, 'tersio.ts'), ...args], {
+    cwd: home, env, encoding: 'utf8', timeout: 15_000,
+  });
+  try {
+    const help = run('--help');
+    expect(help.status, help.stderr).toBe(0);
+    expect(help.stdout).toContain('Usage:');
+    const pi = run('install', '--host', 'pi', '--dry-run', '--yes', '--headroom-default', 'off');
+    expect(pi.status, pi.stderr).toBe(0);
+    const omp = run('install', '--host', 'omp', '--dry-run', '--yes');
+    expect(omp.status).not.toBe(0);
+    expect(omp.stderr).toContain('Invalid OMP profile');
+    expect(existsSync(path.join(home, '.omp'))).toBe(false);
+  } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });

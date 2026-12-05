@@ -7,12 +7,12 @@ import { headroomHostDurable, headroomProxyUrl, type HeadroomUpstreams } from '.
 import { describeHeadroomRoute, readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
 import {
   headroomRestartConflict,
-  headroomRoutedHosts,
+  headroomRoutePreflight,
   headroomRouteUpstreams,
   routeHostOff,
   routeHostOn,
 } from '../extensions/shared/headroom-routes.ts';
-import { liveHeadroomUpstreams, stopHeadroomRuntime } from '../extensions/shared/headroom-runtime.ts';
+import { liveHeadroomUpstreams } from '../extensions/shared/headroom-runtime.ts';
 import { readHeadroomReport } from '../extensions/shared/agent-stats.ts';
 import { detectHosts } from './hosts.ts';
 import { codexPresent, resolveHeadroomBinary, resolveHostBinary } from '../extensions/shared/utils.ts';
@@ -59,6 +59,17 @@ export async function handleHeadroomRoutes(
       ctx.json(res, 400, { ok: false, error: 'headroom is not installed' });
       return true;
     }
+    try {
+      const conflict = headroomRestartConflict('dashboard', {}, liveHeadroomUpstreams());
+      if (conflict) {
+        ctx.json(res, 409, { ok: false, error: conflict });
+        return true;
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      ctx.json(res, 409, { ok: false, error: `Headroom routes could not be inspected: ${detail}` });
+      return true;
+    }
     ctx.json(res, 200, await ctx.ensureRuntime(bin));
     return true;
   }
@@ -90,6 +101,17 @@ export async function handleHeadroomRoutes(
       ctx.json(res, 400, { ok: false, error: 'unknown agent' });
       return true;
     }
+    if (body.on === false) {
+      const removed = await routeHostOff(name).catch((error: unknown) => ({
+        ok: false,
+        detail: `${name}: Headroom route could not be restored: ${error instanceof Error ? error.message : String(error)}`,
+      }));
+      // Other OMP profiles share this proxy even when the current profile was just restored.
+      ctx.json(res, 200, removed.ok
+        ? { ok: true, detail: `${removed.detail}; the shared proxy was not stopped` }
+        : { ok: false, error: removed.detail });
+      return true;
+    }
     const bin = resolveHeadroomBinary();
     if (!bin) {
       ctx.json(res, 400, { ok: false, error: 'headroom is not installed' });
@@ -97,9 +119,22 @@ export async function handleHeadroomRoutes(
     }
     // A route points the agent at the proxy, so the proxy answers before the config is written.
     if (body.on !== false) {
+      const preflight = headroomRoutePreflight(name);
+      if (preflight && !preflight.ok) {
+        ctx.json(res, 200, { ok: false, error: preflight.detail });
+        return true;
+      }
       // Headroom forwards each dialect to one upstream; a restart that would strand another routed agent is refused first.
-      const wanted = headroomRouteUpstreams(name);
-      const conflict = headroomRestartConflict(name, wanted, liveHeadroomUpstreams());
+      let wanted: HeadroomUpstreams;
+      let conflict: string | null;
+      try {
+        wanted = headroomRouteUpstreams(name);
+        conflict = headroomRestartConflict(name, wanted, liveHeadroomUpstreams());
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        ctx.json(res, 409, { ok: false, error: `Headroom routes could not be inspected: ${detail}` });
+        return true;
+      }
       if (conflict) {
         ctx.json(res, 200, { ok: false, error: conflict });
         return true;
@@ -109,13 +144,6 @@ export async function handleHeadroomRoutes(
         ctx.json(res, 200, { ok: false, error: `headroom runtime did not start: ${runtime.detail}` });
         return true;
       }
-    }
-    if (body.on === false) {
-      const removed = await routeHostOff(name);
-      // The last route is what makes the proxy worth its memory, so the daemon stops with it.
-      if (removed.ok && headroomRoutedHosts(name).length === 0) await stopHeadroomRuntime();
-      ctx.json(res, 200, removed.ok ? { ok: true, detail: removed.detail } : { ok: false, error: removed.detail });
-      return true;
     }
     const routed = await routeHostOn(name, headroomProxyUrl());
     ctx.json(

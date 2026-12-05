@@ -233,21 +233,6 @@ async function runProbeAsync<T>(
   }
 }
 
-/** Headroom's routing check; it exits 2 on a failing check and still prints JSON, so a non-zero exit is a reading. */
-export function readHeadroomDoctor(options: HeadroomGainOptions = {}): HeadroomDoctor {
-  const binary = options.binary !== undefined ? options.binary : resolveHeadroomBinary();
-  if (!binary)
-    return { measured: false, failure: 'headroom binary not found in PATH', exitCode: null, version: null, checks: [] };
-  return runProbe(
-    'doctor',
-    binary,
-    options.budgetMs ?? 8000,
-    15000,
-    parseHeadroomDoctor,
-    (failure) => ({ measured: false, failure, exitCode: null, version: null, checks: [] }),
-    options.port,
-  );
-}
 
 export function readHeadroomSavings(options: HeadroomGainOptions = {}): HeadroomGain {
   const binary = options.binary !== undefined ? options.binary : resolveHeadroomBinary();
@@ -262,6 +247,7 @@ export async function readHeadroomSavingsAsync(options: HeadroomGainOptions = {}
   return runProbeAsync('savings', binary, options.budgetMs ?? 5000, 60_000, parseHeadroomSavings, emptyHeadroomGain);
 }
 
+/** Headroom's routing check; it exits 2 on a failing check and still prints JSON, so a non-zero exit is a reading. */
 /** The same routing check without blocking the dashboard's event loop. */
 export async function readHeadroomDoctorAsync(options: HeadroomGainOptions = {}): Promise<HeadroomDoctor> {
   const binary = options.binary !== undefined ? options.binary : resolveHeadroomBinary();

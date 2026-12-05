@@ -1,11 +1,15 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { mkdtemp, readFile } from 'node:fs/promises';
 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { handleMessage } from '../../cli/mcp.ts';
-import { withHome } from '../helpers/env.ts';
+import { ensureTersioMcp } from '../../extensions/shared/mcp-config.ts';
+import { cliEnv, withHome } from '../helpers/env.ts';
 
 // One collector stands in for the wire, so the tests assert what a client receives.
 function collector(): { sent: unknown[]; send: (msg: unknown) => void } {
@@ -58,7 +62,7 @@ describe('the MCP server protocol', () => {
   test('tools/list names every tool a client can call', async () => {
     const { sent, send } = collector();
     await handleMessage(call(2, 'tools/list'), send);
-    const answer = sent[0] as { result: { tools: Array<{ name: string }> } };
+    const answer = sent[0] as { result: { tools: Array<{ name: string; description: string }> } };
     expect(answer.result.tools.map((t) => t.name)).toEqual([
       'tersio_stats',
       'tersio_activity',
@@ -68,13 +72,22 @@ describe('the MCP server protocol', () => {
       'tersio_headroom',
       'tersio_codegraph',
     ]);
+    const modesDescription = answer.result.tools.find((tool) => tool.name === 'tersio_modes')?.description;
+    expect(modesDescription).toContain('OMP Headroom uses a session-only transport');
+    expect(modesDescription).toContain('payload compression without replacing providers');
+    expect(modesDescription).toContain('permanent OMP routes stay disabled');
+    expect(modesDescription).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
   });
 
   test('resources list what a client can read without a tool call', async () => {
     const { sent, send } = collector();
     await handleMessage(call(20, 'resources/list'), send);
-    const list = sent[0] as { result: { resources: Array<{ uri: string }> } };
+    const list = sent[0] as { result: { resources: Array<{ uri: string; description: string }> } };
     expect(list.result.resources.map((r) => r.uri)).toEqual(['tersio://settings', 'tersio://hosts']);
+    const settingsDescription = list.result.resources.find((resource) => resource.uri === 'tersio://settings')?.description;
+    expect(settingsDescription).toContain('not current session state');
+    expect(settingsDescription).toContain('OMP Headroom uses a session-only transport');
+    expect(settingsDescription).toContain('permanent OMP routes stay disabled');
     await handleMessage(call(21, 'resources/read', { uri: 'tersio://hosts' }), send);
     const read = sent[1] as { result: { contents: Array<{ mimeType: string; text: string }> } };
     expect(read.result.contents[0]?.mimeType).toBe('application/json');
@@ -183,6 +196,44 @@ describe('the MCP server protocol', () => {
   });
 });
 
+test.each(['default', 'work'])('the OMP MCP entry follows the %s profile despite conflicting environment', (profile) => {
+  withHome((home) => {
+    vi.stubEnv('OMP_PROFILE', profile);
+    try {
+      expect(ensureTersioMcp('omp')).toBe(true);
+      const agent = profile === 'default'
+        ? path.join(home, '.omp', 'agent')
+        : path.join(home, '.omp', 'profiles', profile, 'agent');
+      const config = JSON.parse(readFileSync(path.join(agent, 'mcp.json'), 'utf8')) as {
+        mcpServers: { tersio: { args: string[] } };
+      };
+      const args = config.mcpServers.tersio.args;
+      expect(args.at(-1)).toBe(`--tersio-omp-profile=${profile}`);
+      const result = spawnSync(process.execPath, [
+        fileURLToPath(new URL('../../dist/tersio.js', import.meta.url)),
+        'mcp',
+        ...args.slice(-1),
+      ], {
+        encoding: 'utf8',
+        timeout: 15000,
+        env: cliEnv(home, {
+          PATH: path.join(home, 'empty-bin'),
+          TERSIO_RUNTIME: 'node',
+          OMP_PROFILE: profile === 'default' ? 'work' : 'default',
+          PI_CODING_AGENT_DIR: path.join(home, 'inherited-agent'),
+        }),
+        input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'resources/read', params: { uri: 'tersio://hosts' } }) + '\n',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const answer = JSON.parse(result.stdout) as { result: { contents: Array<{ text: string }> } };
+      const hosts = JSON.parse(answer.result.contents[0]!.text) as Array<{ id: string; mcp: boolean }>;
+      expect(hosts.find((host) => host.id === 'omp')?.mcp).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe('the MCP modes tool', () => {
   const modes = async (args: Record<string, unknown>): Promise<{ text: string; error?: { message: string } }> => {
     const { sent, send } = collector();
@@ -195,6 +246,56 @@ describe('the MCP modes tool', () => {
   test('an unknown level answers with invalid-params naming the mode', async () => {
     const { error } = await modes({ caveman: 'bogus' });
     expect(error?.message).toContain('caveman must be one of');
+  });
+
+  test('saves the OMP session gateway default while preserving shared defaults', async () => {
+    await withHome(async (home) => {
+      const dir = path.join(home, '.tersio');
+      const file = path.join(dir, 'settings.json');
+      mkdirSync(dir, { recursive: true });
+      const before = JSON.stringify({ headroomDefault: 'off', hosts: { omp: { headroomDefault: 'on' }, pi: { headroomDefault: 'on' } } });
+      writeFileSync(file, before);
+      const oldXdg = process.env.XDG_CONFIG_HOME;
+      process.env.XDG_CONFIG_HOME = path.join(home, '.config');
+      try {
+        const accepted = await modes({ host: 'omp', headroom: 'on', caveman: 'full' });
+        expect(accepted.error).toBeUndefined();
+        const afterOn = JSON.parse(readFileSync(file, 'utf8'));
+        expect(afterOn.headroomDefault).toBe('off');
+        expect(afterOn.hosts?.omp?.headroomDefault).toBe('on');
+        expect(afterOn.hosts?.pi?.headroomDefault).toBe('on');
+        expect(accepted.text).toContain('session-only transport');
+        expect(accepted.text).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
+
+        const configured = await modes({ host: 'omp' });
+        expect(configured.text).toContain('headroom=on');
+        expect(configured.text).toContain('session-only transport');
+        expect(configured.text).toContain('configured default only, not current session state');
+        expect(configured.text).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
+        const pi = await modes({ host: 'pi' });
+        expect(pi.text).toContain('headroom=on');
+        expect(pi.text).not.toContain('session-only transport');
+        expect((await modes({ host: 'omp', headroom: 'off' })).error).toBeUndefined();
+        const afterOff = JSON.parse(readFileSync(file, 'utf8'));
+        expect(afterOff.headroomDefault).toBe('off');
+        expect(afterOff.hosts?.pi?.headroomDefault).toBe('on');
+        expect(afterOff.hosts?.omp?.headroomDefault).not.toBe('on');
+
+        const shared = await modes({ headroom: 'on' });
+        expect(shared.error).toBeUndefined();
+        expect(shared.text).toContain('session-only transport');
+        expect(shared.text).toContain('configured default only, not current session state');
+        expect(shared.text).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
+        expect(JSON.parse(readFileSync(file, 'utf8')).headroomDefault).toBe('on');
+        const inherited = await modes({ host: 'omp' });
+        expect(inherited.text).toContain('headroom=on');
+        expect(inherited.text).toContain('configured default only, not current session state');
+        expect(inherited.text).toContain('session-only transport');
+      } finally {
+        if (oldXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+        else process.env.XDG_CONFIG_HOME = oldXdg;
+      }
+    });
   });
 
   test('a single mode overrides its piece of the preset and lands in settings', async () => {
@@ -215,8 +316,10 @@ describe('the MCP modes tool', () => {
       const stored = JSON.parse(await readFile(path.join(home, 'settings.json'), 'utf8')) as { cavemanDefault: string };
       expect(stored.cavemanDefault).toBe('ultra');
     } finally {
-      process.env.TERSIO_HOME = previousTersio;
-      process.env.XDG_CONFIG_HOME = previousXdg;
+      if (previousTersio === undefined) delete process.env.TERSIO_HOME;
+      else process.env.TERSIO_HOME = previousTersio;
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previousXdg;
     }
   });
 
@@ -241,8 +344,10 @@ describe('the MCP modes tool', () => {
       const bad = await modes({ host: 'nope' });
       expect(bad.error?.message).toContain('host must be one of');
     } finally {
-      process.env.TERSIO_HOME = previousTersio;
-      process.env.XDG_CONFIG_HOME = previousXdg;
+      if (previousTersio === undefined) delete process.env.TERSIO_HOME;
+      else process.env.TERSIO_HOME = previousTersio;
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previousXdg;
     }
   });
 });
