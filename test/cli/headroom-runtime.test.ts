@@ -694,3 +694,71 @@ if (args.includes('--hold')) {
   },
   20_000,
 );
+
+test.skipIf(process.platform === 'win32')('a session child and its bridge do not block the proxy start', async () => {
+  await withHome(async (home) => {
+    const previousEnv = process.env;
+    const reservation = http.createServer();
+    await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
+    const port = (reservation.address() as { port: number }).port;
+    await new Promise<void>((resolve) => reservation.close(() => resolve()));
+    const binDir = path.join(home, 'bin');
+    mkdirSync(binDir, { recursive: true });
+    // A session child: a real `headroom proxy` on its own port, exactly what an OMP session leaves behind.
+    const child = spawn('python3', [
+      '-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', String(port + 100),
+    ], { stdio: 'ignore', env: { PATH: previousEnv.PATH } });
+    // Its bridge on the shared port: the dashboard marker, and 403 for everything else (so /readyz stays down).
+    const bridge = http.createServer((_req, res) => {
+      res.setHeader('x-tersio-omp-dashboard', '1');
+      res.statusCode = 403;
+      res.end();
+    });
+    const proxyPidFile = path.join(home, 'proxy.pid');
+    const binary = path.join(binDir, 'headroom');
+    // `exec` keeps the shell pid, so the pid file names the proxy that must be killed at the end.
+    writeFileSync(binary, `#!/bin/sh
+echo $$ > "${proxyPidFile}"
+exec python3 -I -S -c '
+import http.server, sys
+port = int(sys.argv[sys.argv.index("--port") + 1])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(b"{\\"ok\\": true}")
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+' "$@"
+`, { mode: 0o700 });
+    try {
+      await Promise.all([once(child, 'spawn'), new Promise<void>((resolve) => bridge.listen(port, '127.0.0.1', resolve))]);
+      process.env = {
+        ...isolatedEnv(home, `${binDir}${path.delimiter}${previousEnv.PATH ?? ''}`),
+        TERSIO_HEADROOM_PROXY_URL: `http://127.0.0.1:${port}/`,
+        TERSIO_HEADROOM_WAIT_MS: '6000',
+      };
+      mkdirSync(process.env.TERSIO_HOME!, { recursive: true });
+      writeFileSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children'), `${child.pid}\n`);
+      writeFileSync(path.join(binDir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${child.pid}\n`, { mode: 0o700 });
+      // The bridge yields when the claim appears, exactly like the real one.
+      const timer = setInterval(() => {
+        if (existsSync(path.join(process.env.TERSIO_HOME!, 'headroom-proxy-request'))) {
+          clearInterval(timer);
+          bridge.close();
+        }
+      }, 50);
+      try {
+        const result = await ensureHeadroomRuntime(binary);
+        expect(result.ok, result.detail).toBe(true);
+      } finally {
+        clearInterval(timer);
+        if (existsSync(proxyPidFile)) {
+          try { process.kill(Number(readFileSync(proxyPidFile, 'utf8').trim()), 'SIGKILL'); } catch { /* already gone */ }
+        }
+      }
+    } finally {
+      bridge.close();
+      child.kill('SIGKILL');
+      process.env = previousEnv;
+    }
+  });
+}, 30_000);

@@ -17,7 +17,7 @@ import { ompModelsDb } from '../../extensions/shared/headroom-proxy.ts';
 import type { ExtensionApi, SessionEntry } from '../../extensions/shared/types.ts';
 import { fakeExecutable, withHome } from '../helpers/env.ts';
 import { createServer } from 'node:http';
-import { waitForSharedPortRelease } from '../../extensions/shared/headroom-runtime.ts';
+import { classifyRunningProxies, waitForSharedPortRelease } from '../../extensions/shared/headroom-runtime.ts';
 
 // fileURLToPath, not `.pathname`: a URL pathname on Windows is `/D:/...`, which path.join doubles into `D:\D:\...`.
 process.env.HOME = fileURLToPath(new URL('../definitely-missing-home/headroom', import.meta.url));
@@ -600,3 +600,11 @@ test('a shared-port start waits for a Tersio bridge to step aside, not for a for
     await new Promise<void>((resolve) => foreign.close(() => resolve()));
   }
 }, 20_000);
+
+test('a session child on a random port does not block the shared-port start', () => {
+  // A session child runs `headroom proxy --port <random>`; it is ours, so it is neither a stranger
+  // nor a proxy starting on the shared port.
+  const { elsewhere, starting } = classifyRunningProxies([4242], 8787, [4242]);
+  expect(elsewhere).toEqual([]);
+  expect(starting).toEqual([]);
+});
