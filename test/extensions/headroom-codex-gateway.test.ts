@@ -1,5 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
-import { once } from 'node:events';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -108,7 +107,7 @@ test('compression preserves provider shape and fields without forwarding credent
     expect(sent.method).toBe('POST');
     expect(sent.headers.authorization).toBeUndefined();
     expect(sent.headers['chatgpt-account-id']).toBeUndefined();
-    expect(sent.remoteOptIn).toBe(process.platform === 'win32' ? null : '1');
+    expect(sent.remoteOptIn).toBeNull();
     expect(sent.body).toEqual({
       ...payload, model: typeof payload.model === 'string' ? payload.model : 'fallback',
       config: {}, gateway: { can_redrive: false, can_relay_response: false }
@@ -132,11 +131,9 @@ test('compression fails closed on unusable results and cancellation', async () =
   aborted.abort();
   await expect(gate.compress({ messages: [] }, 'fallback', aborted.signal)).rejects.toThrow();
   const pending = new AbortController();
-  const watcher = watch(dir);
-  const started = once(watcher, 'change');
+  const waitStarted = path.join(dir, 'wait-started');
   const request = gate.compress({ model: 'wait', messages: [] }, 'fallback', pending.signal);
-  await started;
-  watcher.close();
+  await vi.waitFor(() => expect(existsSync(waitStarted)).toBe(true));
   pending.abort();
   await expect(request).rejects.toThrow();
   const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -214,8 +211,10 @@ test('dashboard exposes only read-only routes and a second session keeps its pri
   cleanup.push(() => first.gateway!.close());
   const url = `http://127.0.0.1:${dashboardPort}`;
   expect((await fetch(`${url}/dashboard/`)).status).toBe(200);
-  expect((await fetch(`${url}/stats`)).status).toBe(200);
-  expect((await fetch(`${url}/health`)).status).toBe(200);
+  expect((await fetch(`${url}/dashboard/settings`)).status).toBe(200);
+  expect((await fetch(`${url}/settings/schema`)).status).toBe(200);
+  expect((await fetch(`${url}/settings`, { method: 'POST', body: '{}' })).status).toBe(200);
+  expect((await fetch(`${url}/settings/apply`, { method: 'POST', body: '{}' })).status).toBe(200);
   expect((await fetch(`${url}/v1/models`)).status).toBe(403);
   expect((await fetch(`${url}/v1/compress`, { method: 'POST', body: '{}' })).status).toBe(403);
   expect((await fetch(`${url}/dashboard/settings`, { method: 'POST' })).status).toBe(403);
@@ -309,5 +308,6 @@ test('a dead Headroom child makes the gate fail closed instead of falling back',
     }
     throw new Error('child still running');
   });
-  await expect(gate.compress({ messages: [] }, 'model')).rejects.toThrow('Headroom child has exited');
+  await expect(gate.compress({ messages: [] }, 'model'))
+    .rejects.toThrow(/the Headroom child (has exited|is not accepting connections)/);
 });

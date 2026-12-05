@@ -64,7 +64,7 @@ function childArgv(transport: 'uds' | 'tcp', target: string): string[] {
 }
 
 /** A deterministic child: only the environment it needs, and none of Headroom's upstream overrides. */
-function childEnv(transport: 'uds' | 'tcp'): NodeJS.ProcessEnv {
+function childEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
@@ -80,8 +80,6 @@ function childEnv(transport: 'uds' | 'tcp'): NodeJS.ProcessEnv {
   env.HEADROOM_SKIP_UPSTREAM_CHECK = '1';
   env.HEADROOM_COMPRESSION_CACHE_MB = '16';
   env.HEADROOM_COMPRESSION_CACHE_MAX_SESSIONS = '50';
-  // Headroom treats Unix sockets as non-loopback; the 0700 socket directory is the access boundary.
-  if (transport === 'uds') env.HEADROOM_COMPRESS_ALLOW_REMOTE = '1';
   return env;
 }
 
@@ -303,7 +301,9 @@ function copyResponseHeaders(response: IncomingMessage): http.OutgoingHttpHeader
 
 
 export async function startCodexGateway(options: CodexGatewayOptions): Promise<CodexGatewayResult> {
-  const transport = options.transport ?? (options.port !== undefined || process.platform === 'win32' ? 'tcp' : 'uds');
+  // TCP loopback on a random port: own endpoint for inference, and Headroom's dashboard settings
+  // still see a loopback peer when the bridge on the shared port forwards to it.
+  const transport = options.transport ?? 'tcp';
   let dir = '';
   let socketPath = '';
   let port = 0;
@@ -312,8 +312,14 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
       dir = mkdtempSync(shortSocketDir(), { encoding: 'utf8' });
       socketPath = path.join(dir, 'headroom.sock');
       if (statSync(dir).mode & 0o077) throw new Error(`the socket directory ${dir} is not private`);
+    } else if (options.port !== undefined) {
+      port = options.port;
     } else {
-      port = options.port ?? 40_000 + Math.floor(Math.random() * 20_000);
+      for (let attempt = 0; attempt < 5 && !port; attempt++) {
+        const candidate = 40_000 + Math.floor(Math.random() * 20_000);
+        if (!(await checkPortAvailable(candidate))) port = candidate;
+      }
+      if (!port) return { ok: false, detail: 'no free loopback port for the Headroom child' };
     }
   } catch (e) {
     return { ok: false, detail: (e as Error).message };
@@ -334,7 +340,7 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
   let child: ChildProcess;
   try {
     child = spawn(options.bin, [...(options.argsPrefix ?? []), ...childArgv(transport, target)], {
-      env: childEnv(transport),
+      env: childEnv(),
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
     });
@@ -550,9 +556,10 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
         response.writeHead(400).end();
         return;
       }
-      const allowed = url.pathname === '/dashboard' || url.pathname.startsWith('/dashboard/') ||
-        ['/health', '/stats', '/stats-lifetime', '/stats-history'].includes(url.pathname);
-      if (request.method !== 'GET' || !allowed || url.pathname.includes('%')) {
+      const read = request.method === 'GET' && (url.pathname === '/dashboard' || url.pathname.startsWith('/dashboard/') ||
+        ['/health', '/settings', '/settings/schema', '/stats', '/stats-lifetime', '/stats-history'].includes(url.pathname));
+      const write = request.method === 'POST' && ['/settings', '/settings/apply'].includes(url.pathname);
+      if (!(read || write) || url.pathname.includes('%')) {
         response.writeHead(403).end();
         return;
       }
@@ -563,15 +570,27 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
         }
         const agent = new http.Agent({ keepAlive: false });
         agent.createConnection = () => connected.socket;
-        const outgoing = http.get({ ...connectOptions(`${url.pathname}${url.search}`, 'GET'), agent }, (incoming) => {
-          response.writeHead(incoming.statusCode ?? 502, copyResponseHeaders(incoming));
-          incoming.pipe(response);
-        });
+        const headers: http.OutgoingHttpHeaders = {};
+        if (write) {
+          for (const name of ['content-type', 'content-length']) {
+            const value = request.headers[name];
+            if (value !== undefined) headers[name] = value;
+          }
+        }
+        const outgoing = http.request(
+          { ...connectOptions(`${url.pathname}${url.search}`, request.method ?? 'GET'), agent, headers },
+          (incoming) => {
+            response.writeHead(incoming.statusCode ?? 502, copyResponseHeaders(incoming));
+            incoming.pipe(response);
+          },
+        );
         outgoing.on('error', () => {
           if (!response.headersSent) response.writeHead(502);
           response.end();
         });
         connected.socket.resume();
+        if (write) request.pipe(outgoing);
+        else outgoing.end();
       }).catch(() => response.writeHead(502).end());
     });
     const error = await new Promise<NodeJS.ErrnoException | null>((resolve) => {

@@ -754,19 +754,23 @@ function descendants(pid, found) {
   const seen = new Set();
   const watcher = setInterval(() => {
     if (!activeOmp) return;
-    let unixTable = '';
-    try { unixTable = fs.readFileSync('/proc/net/unix', 'utf8'); } catch {}
+    let tcpTable = '';
+    try { tcpTable = fs.readFileSync('/proc/net/tcp', 'utf8'); } catch {}
     for (const pid of descendants(activeOmp, new Set())) {
       if (seen.has(pid)) continue;
       let argv = '';
       try { argv = fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0').filter(Boolean).join(' '); } catch { continue; }
-      if (!argv.includes('proxy') || !argv.includes('--uds')) continue;
+      const parts = argv.split(' ');
+      const portIndex = parts.indexOf('--port');
+      if (!parts.includes('proxy') || portIndex < 0) continue;
       seen.add(pid);
-      const socket = argv.slice(argv.indexOf('--uds') + 5).trim().split(' ')[0];
-      gatewayChildren.push({ pid, argv, socket, inUnix: socket ? unixTable.includes(socket) : false });
+      const port = parts[portIndex + 1] || '';
+      const hex = port ? Number(port).toString(16).toUpperCase().padStart(4, '0') : '';
+      gatewayChildren.push({ pid, argv, port, listening: Boolean(hex) && tcpTable.includes(':' + hex + ' 00000000:0000 0A') });
     }
     for (const child of gatewayChildren) {
-      if (!child.inUnix && child.socket && unixTable.includes(child.socket)) child.inUnix = true;
+      const hex = child.port ? Number(child.port).toString(16).toUpperCase().padStart(4, '0') : '';
+      if (!child.listening && hex) child.listening = tcpTable.includes(':' + hex + ' 00000000:0000 0A');
     }
   }, 25);
   try {
@@ -809,7 +813,7 @@ function descendants(pid, found) {
         runA: { code: number; output: string }; runB: { code: number; output: string };
         requests: Array<{ method: string; path: string; marker: string | null; account: string | null; auth: string | null; store?: boolean; stream?: boolean }>;
         afterA: number; childrenAfterA: number;
-        gatewayChildren: Array<{ pid: number; argv: string; socket: string; inUnix: boolean }>;
+        gatewayChildren: Array<{ pid: number; argv: string; port: string; listening: boolean }>;
         original: Array<{ method: string; path: string; upgrade?: boolean }>; logs: string; token: string;
       };
       // Nothing references the old endpoint any more: any entry there is a stray route.
@@ -830,9 +834,9 @@ function descendants(pid, found) {
       expect(runARequests.filter(request => request.path.startsWith('/fallback/'))).toEqual([]);
       // One gate child per OMP process: session_start must requalify the live gateway, not spawn another.
       expect(result.childrenAfterA).toBe(1);
-      expect(result.gatewayChildren.every(gateway => gateway.argv.includes('--uds') && gateway.socket)).toBe(true);
-      expect(new Set(result.gatewayChildren.map(gateway => gateway.socket)).size).toBe(2);
-      expect(result.gatewayChildren.some(gateway => gateway.inUnix)).toBe(true);
+      expect(result.gatewayChildren.every(gateway => gateway.argv.includes('--port') && gateway.port)).toBe(true);
+      expect(new Set(result.gatewayChildren.map(gateway => gateway.port)).size).toBe(2);
+      expect(result.gatewayChildren.some(gateway => gateway.listening)).toBe(true);
       expect(result.runB.code, result.runB.output).toBe(0);
       expect(result.runB.output).toContain('FIXTURE_FALLBACK');
       // The fallback is not covered; the warning must say so instead of implying protection.

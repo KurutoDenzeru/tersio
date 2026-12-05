@@ -283,7 +283,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
         announceStatus(ctx);
         if (host === 'omp') {
           ctx?.ui?.notify?.(
-            ompGateway && ompGateway.alive?.() !== false
+            currentMode === 'on' && ompGateway && ompGateway.alive?.() !== false
               ? 'Headroom: supported OMP payload events are compressed; providers that do not emit them bypass Headroom.'
               : 'Headroom: session compression is not active; requests bypass Headroom.',
             'info',
