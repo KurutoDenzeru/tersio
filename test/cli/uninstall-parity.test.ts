@@ -361,7 +361,8 @@ test('OpenCode uninstall removes JSONC registrations while preserving other entr
     expect(text).toContain('// config comment');
     expect(text).toContain('// plugin comment');
     expect(text).toContain('{"name":"other","options":{"nested":[1,2]}}');
-    expect(text).toContain('"other"');
+    // The bare string survives on its own line, not merely inside the object entry above.
+    expect(text.split('\n').some(line => /^\s*"other",?\s*$/.test(line))).toBe(true);
     expect(text).not.toContain(JSON.stringify(plugin));
     expect(existsSync(plugin)).toBe(false);
   });
