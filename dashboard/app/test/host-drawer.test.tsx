@@ -57,7 +57,7 @@ test("shared Headroom default does not promise that OMP sessions or proxy routes
   const banner = screen.getByRole("button")
   expect(banner.textContent).toContain("DEFAULTS")
   expect(banner.textContent).toContain("headroom:ON")
-  expect(banner.title).toContain("OMP Headroom. A new OMP session uses a session-only transport")
+  expect(banner.title).toContain("OMP Headroom. When enabled, a new OMP session uses a session-only transport")
   expect(banner.title).toContain("Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it")
   cleanup()
 

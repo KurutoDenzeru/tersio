@@ -65,7 +65,7 @@ test("shows the saved OMP Headroom default as a session-only gateway", () => {
     expect(omp).toMatchObject({
       label: "on; session only",
       on: true,
-      title: expect.stringContaining("Saved default: on. A new OMP session uses a session-only transport"),
+      title: expect.stringContaining("Saved default: on. When enabled, a new OMP session uses a session-only transport"),
     })
     expect(omp?.title).toContain("existing OMP proxy routes may still send traffic")
     expect(omp?.title).toContain("Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it")

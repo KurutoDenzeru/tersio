@@ -83,7 +83,7 @@ export function pipelineGraph(installedHosts: ReadonlyArray<string>): {
 
 export const NODE_W = 224
 /** One wording for the session-only disclosure the defaults UI repeats; the Quick start alert keeps its longer form. */
-export const OMP_SESSION_ONLY_DISCLOSURE = "A new OMP session uses a session-only transport for payload compression without replacing providers. Custom providers without payload events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it. Response-dependent streaming features are limited. Compression is not guaranteed. Permanent OMP routes stay disabled, and existing OMP proxy routes may still send traffic."
+export const OMP_SESSION_ONLY_DISCLOSURE = "When enabled, a new OMP session uses a session-only transport for payload compression without replacing providers. Custom providers without payload events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it. Response-dependent streaming features are limited. Compression is not guaranteed. Permanent OMP routes stay disabled, and existing OMP proxy routes may still send traffic."
 export const NODE_H = 72
 
 /** Everything lands on this grid, so nodes line up with the dot background and with each other. */
