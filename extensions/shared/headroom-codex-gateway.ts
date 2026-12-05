@@ -11,7 +11,7 @@ import type { Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { withResolvers } from './utils.ts';
-import { headroomProxyPortClaimed } from './headroom-proxy.ts';
+import { headroomProxyPortClaimed, registerSessionGatewayChild, unregisterSessionGatewayChild } from './headroom-proxy.ts';
 
 export interface CodexGateway {
   childPid: number;
@@ -359,11 +359,13 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
   };
   // OMP aborts a session_shutdown handler at 2000 ms, so the exit hook must not rely on SIGTERM surviving that long.
   const killChildOnExit = (): void => {
+    unregisterSessionGatewayChild(child.pid ?? 0);
     if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
     try { child.kill('SIGKILL'); } catch { /* already exited */ }
   };
   process.once('exit', killChildOnExit);
   child.once('exit', () => process.removeListener('exit', killChildOnExit));
+  if (child.pid) registerSessionGatewayChild(child.pid);
   let stopping: Promise<void> | undefined;
   function stopChild(): Promise<void> {
     if (stopping) return stopping;
@@ -636,15 +638,17 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
 
   // The durable proxy owns the shared port: step aside when its start claims it.
   let yieldTimer: NodeJS.Timeout | undefined;
+  let yielding: Promise<void> | undefined;
+  let closing = false;
   const yieldDashboardPort = async (): Promise<void> => {
     const target = options.dashboardYieldPort;
     if (target === undefined || target === dashboardPort || dashboard === undefined) return;
-    const from = dashboardPort;
     dashboardPort = target;
     await closeDashboard();
+    // A session shut down meanwhile: stay closed instead of reopening a listener for a dead session.
+    if (closing) return;
     if (await openDashboard()) {
-      dashboardPort = from;
-      await openDashboard();
+      // The fallback is taken too; leave the shared port free for the proxy that claimed it.
       return;
     }
     options.onDashboardMoved?.(`http://127.0.0.1:${target}/dashboard/`);
@@ -660,7 +664,7 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
       if (!headroomProxyPortClaimed(sharedDashboardPort ?? 0)) return;
       if (yieldTimer) clearInterval(yieldTimer);
       yieldTimer = undefined;
-      void yieldDashboardPort();
+      yielding = yieldDashboardPort().catch(() => { });
     }, 1_000);
     yieldTimer.unref();
   }
@@ -676,8 +680,10 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
     openDashboard,
     closeDashboard,
     close: async () => {
+      closing = true;
       if (yieldTimer) clearInterval(yieldTimer);
       yieldTimer = undefined;
+      await yielding;
       await closeDashboard();
       await stopChild();
       if (dir) {

@@ -12,10 +12,15 @@ export const HEADROOM_PORT = 8787;
 /** Port a session bridge yields to when the durable proxy claims the shared one. */
 export const OMP_DASHBOARD_PORT = 8790;
 
-export function ompDashboardPort(): number {
+export function ompDashboardPort(exclude?: number): number {
   const raw = process.env.TERSIO_OMP_HEADROOM_DASHBOARD_PORT;
-  const port = raw === undefined ? Number.NaN : Number(raw);
-  return Number.isInteger(port) && port > 0 && port < 65_536 ? port : OMP_DASHBOARD_PORT;
+  const configured = raw === undefined ? Number.NaN : Number(raw);
+  const first = Number.isInteger(configured) && configured > 0 && configured < 65_536 ? configured : OMP_DASHBOARD_PORT;
+  // The dashboard must never take the port the durable proxy owns, whatever the overrides say.
+  for (let port = first; port < Math.min(first + 16, 65_536); port += 1) {
+    if (port !== exclude) return port;
+  }
+  return first;
 }
 
 /** A proxy start leaves this claim so a session bridge on the shared port steps aside. */
@@ -41,19 +46,79 @@ export function releaseHeadroomProxyPort(): void {
 }
 
 /**
- * True while the claiming process is alive and the claim names `port`; a crashed start leaves a
- * stale claim that cannot demote the bridge, and a claim for another port is not this bridge's.
+ * True while the claiming process is alive, the claim names `port`, and it is recent: a crashed
+ * start leaves a stale claim that cannot demote the bridge, another port is not this bridge's, and
+ * an old claim whose pid was reused cannot pass for the starter.
  */
+const CLAIM_MAX_AGE_MS = 120_000;
+
 export function headroomProxyPortClaimed(port: number): boolean {
   try {
-    const [rawPid, rawPort] = fs.readFileSync(headroomProxyClaimFile(), 'utf8').split(':');
+    const [rawPid, rawPort, rawAt] = fs.readFileSync(headroomProxyClaimFile(), 'utf8').split(':');
     const pid = Number(rawPid);
+    const at = Number(rawAt);
     if (!Number.isSafeInteger(pid) || pid <= 0 || Number(rawPort) !== port) return false;
+    if (!Number.isFinite(at) || Date.now() - at > CLAIM_MAX_AGE_MS) return false;
     process.kill(pid, 0);
     return true;
   } catch {
     return false;
   }
+}
+
+/** Session-gateway children live beside the durable proxy; a file names them so a start ignores them. */
+function sessionChildFile(): string {
+  return path.join(tersioHome(), 'headroom-session-children');
+}
+
+export function registerSessionGatewayChild(pid: number): void {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
+  try {
+    fs.mkdirSync(tersioHome(), { recursive: true });
+    fs.appendFileSync(sessionChildFile(), `${pid}\n`);
+  } catch {
+    /* an unrecorded child can only make a later start refuse, never kill anything */
+  }
+}
+
+export function unregisterSessionGatewayChild(pid: number): void {
+  try {
+    const kept = fs.readFileSync(sessionChildFile(), 'utf8').split('\n').filter((line) => line.trim() && Number(line) !== pid);
+    if (kept.length) fs.writeFileSync(sessionChildFile(), `${kept.join('\n')}\n`);
+    else fs.rmSync(sessionChildFile(), { force: true });
+  } catch {
+    /* already gone */
+  }
+}
+
+/** Live pids of session gateways this machine started; dead entries are dropped as they are read. */
+export function sessionGatewayChildPids(): number[] {
+  let lines: string[];
+  try {
+    lines = fs.readFileSync(sessionChildFile(), 'utf8').split('\n');
+  } catch {
+    return [];
+  }
+  const alive: number[] = [];
+  for (const line of lines) {
+    const pid = Number(line.trim());
+    if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+    try {
+      process.kill(pid, 0);
+      alive.push(pid);
+    } catch {
+      /* a child that ended needs no exclusion */
+    }
+  }
+  if (alive.length !== lines.filter((line) => line.trim()).length) {
+    try {
+      if (alive.length) fs.writeFileSync(sessionChildFile(), `${alive.join('\n')}\n`);
+      else fs.rmSync(sessionChildFile(), { force: true });
+    } catch {
+      /* the next read prunes again */
+    }
+  }
+  return alive;
 }
 
 /** The URL every reader and writer uses; the override keeps tests and alternate installs off the default port. */

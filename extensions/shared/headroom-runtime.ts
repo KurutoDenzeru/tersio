@@ -13,6 +13,7 @@ import {
   headroomProxyUrl,
   claimHeadroomProxyPort,
   releaseHeadroomProxyPort,
+  sessionGatewayChildPids,
   UPSTREAM_DIALECTS,
   upstreamEntries,
   upstreamMismatches,
@@ -765,7 +766,6 @@ function startupRouteBlock(): HeadroomRuntimeResult | null {
   }
 }
 
-/** Start headroom's runtime once, or report why it could not answer. Concurrent starts use the same lock. */
 /** True while a Tersio OMP session bridge answers on this port. */
 async function tersioBridgeOn(port: number): Promise<boolean> {
   try {
@@ -782,15 +782,17 @@ async function tersioBridgeOn(port: number): Promise<boolean> {
  * A session bridge (OMP dashboard) on the shared port steps aside when a start claims it. Wait only
  * for that bridge; a foreign listener is left to the existing failure path.
  */
-export async function waitForSharedPortRelease(port: number, budgetMs = 8_000): Promise<void> {
-  if (!await tersioBridgeOn(port)) return;
+export async function waitForSharedPortRelease(port: number, budgetMs = 8_000): Promise<boolean> {
+  if (!await tersioBridgeOn(port)) return true;
   const deadline = Date.now() + budgetMs;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 250));
-    if (!await tersioBridgeOn(port)) return;
+    if (!await tersioBridgeOn(port)) return true;
   }
+  return false;
 }
 
+/** Start headroom's runtime once, or report why it could not answer. Concurrent starts use the same lock. */
 export async function ensureHeadroomRuntime(
   bin: string,
   upstreams: HeadroomUpstreams = {},
@@ -827,7 +829,10 @@ export async function ensureHeadroomRuntime(
     // Only a proxy whose argv names a different port belongs to someone else. One on this port is
     // mid-boot: it takes about nine seconds to bind, and starting a second beside it doubles the memory.
     // A pid whose port cannot be read is not attributable, so it blocks a start as well.
+    // A session-gateway child runs on its own random port by design: it is ours, not a stranger.
+    const sessionChildren = new Set(sessionGatewayChildPids());
     const elsewhere = running.filter((pid) => {
+      if (sessionChildren.has(pid)) return false;
       const own = proxyPortOf(currentProxyArgv(pid));
       return own !== null && own !== port;
     });
@@ -846,7 +851,9 @@ export async function ensureHeadroomRuntime(
       // A session bridge on the shared port yields it; the claim stays until this start settles.
       claimHeadroomProxyPort(port);
       try {
-        await waitForSharedPortRelease(port);
+        if (!await waitForSharedPortRelease(port)) {
+          return { ok: false, detail: `the shared port ${port} is still held by an OMP dashboard; stop that session or set TERSIO_OMP_HEADROOM_DASHBOARD_PORT` };
+        }
         return await startRuntime(bin, upstreams);
       } finally {
         releaseHeadroomProxyPort();

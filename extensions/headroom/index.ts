@@ -162,7 +162,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
           const started = await startCodexGateway({
             bin,
             dashboardPort: headroomProxyPort(),
-            dashboardYieldPort: ompDashboardPort(),
+            dashboardYieldPort: ompDashboardPort(headroomProxyPort()),
             onDashboardMoved: (url) => {
               warnRoute(`Headroom dashboard moved to ${url} so the shared proxy on ${headroomProxyUrl()} can start.`, ompContext);
             },
