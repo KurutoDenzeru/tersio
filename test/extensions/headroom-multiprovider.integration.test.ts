@@ -333,6 +333,7 @@ isolatedTest('keeps opt-in Responses inference on its original transport', async
   expect(compressed.every(request => request.url === '/v1/compress' && !request.auth)).toBe(true);
   expect(posts.some(request => request.body?.includes('Reply with one word. FIXTURE_COMPRESSED'))).toBe(true);
   expect(result.unchanged).toBe(true);
+  expect(result.upgrades).toEqual([]);
 }, 45_000);
 
 isolatedTest('isolates concurrent provider sessions when one owner exits', async () => {

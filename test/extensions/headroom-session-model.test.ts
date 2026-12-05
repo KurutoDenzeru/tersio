@@ -269,7 +269,7 @@ test('shared mode updates cannot mark OMP Headroom on before its gateway answers
   });
 });
 
-test('session shutdown closes the dashboard and the child after in-flight work', async () => {
+test('session shutdown closes the gateway child once', async () => {
   await fixture(async () => {
     const close = vi.fn();
     gateway.startCodexGateway.mockResolvedValue({
