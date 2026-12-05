@@ -556,10 +556,15 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
         response.writeHead(400).end();
         return;
       }
+      // DNS rebinding and cross-site writes: the bridge only serves the local dashboard.
+      const hostname = (request.headers.host ?? '').replace(/:\d+$/, '');
+      const loopbackHost = hostname === 'localhost' || hostname === '127.0.0.1';
+      const origin = request.headers.origin;
+      const loopbackOrigin = origin === undefined || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin);
       const read = request.method === 'GET' && (url.pathname === '/dashboard' || url.pathname.startsWith('/dashboard/') ||
         ['/health', '/settings', '/settings/schema', '/stats', '/stats-lifetime', '/stats-history'].includes(url.pathname));
-      const write = request.method === 'POST' && ['/settings', '/settings/apply'].includes(url.pathname);
-      if (!(read || write) || url.pathname.includes('%')) {
+      const write = request.method === 'POST' && loopbackOrigin && ['/settings', '/settings/apply'].includes(url.pathname);
+      if (!loopbackHost || !(read || write) || url.pathname.includes('%')) {
         response.writeHead(403).end();
         return;
       }

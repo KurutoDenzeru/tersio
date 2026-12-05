@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -215,6 +216,16 @@ test('dashboard exposes only read-only routes and a second session keeps its pri
   expect((await fetch(`${url}/settings/schema`)).status).toBe(200);
   expect((await fetch(`${url}/settings`, { method: 'POST', body: '{}' })).status).toBe(200);
   expect((await fetch(`${url}/settings/apply`, { method: 'POST', body: '{}' })).status).toBe(200);
+  expect((await fetch(`${url}/settings`, {
+    method: 'POST', body: '{}', headers: { origin: 'https://evil.example' },
+  })).status).toBe(403);
+  const foreignHost = await new Promise<number>((resolve, reject) => {
+    request({ host: '127.0.0.1', port: dashboardPort, path: '/dashboard/', headers: { host: 'evil.example' } }, (res) => {
+      res.resume();
+      resolve(res.statusCode ?? 0);
+    }).on('error', reject).end();
+  });
+  expect(foreignHost).toBe(403);
   expect((await fetch(`${url}/v1/models`)).status).toBe(403);
   expect((await fetch(`${url}/v1/compress`, { method: 'POST', body: '{}' })).status).toBe(403);
   expect((await fetch(`${url}/dashboard/settings`, { method: 'POST' })).status).toBe(403);
