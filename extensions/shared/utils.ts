@@ -1,8 +1,8 @@
 // Shared helpers for the installer and AI add-ons updater. Node built-ins only — must stay dependency-free.
 
-import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { accessSync, constants, createWriteStream, existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
+import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {accessSync, constants, createWriteStream, existsSync, mkdirSync, renameSync, statSync} from 'node:fs';
 import fs from 'node:fs/promises';
 import https from 'node:https';
 import os from 'node:os';
@@ -37,6 +37,114 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export function homeDir(): string {
   const home = process.env.HOME || process.env.USERPROFILE;
   return home && home.trim() !== '' ? home : os.homedir();
+}
+
+function validOmpProfile(profile: string): boolean {
+  return (
+    /^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) &&
+    !profile.endsWith('.') &&
+    !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?$/i.test(profile)
+  );
+}
+
+let ompHostPaths: { agentDir: string; modelsDbPath: string; profile?: string | null } | null = null;
+
+/** Use OMP's resolved paths inside its process instead of reselecting a profile from its environment. */
+export function setOmpHostPaths(agentDir: string | null, modelsDbPath?: string, profile?: string | null): void {
+  if (agentDir === null) {
+    ompHostPaths = null;
+    return;
+  }
+  const cached = ompHostPaths?.agentDir === agentDir ? ompHostPaths : null;
+  ompHostPaths = {
+    agentDir,
+    modelsDbPath: modelsDbPath ?? cached?.modelsDbPath ?? path.join(ompAgentDataDir(agentDir), 'models.db'),
+    profile: profile !== undefined ? profile : cached?.profile,
+  };
+}
+
+export function ompHostModelsDb(): string | null {
+  return ompHostPaths?.modelsDbPath ?? null;
+}
+
+/** Undefined means the host did not expose a profile; null names its default profile. */
+export function ompHostProfile(): string | null | undefined {
+  return ompHostPaths?.profile;
+}
+
+/** Only the OMP MCP entry passes a profile independently of the inherited shell environment. */
+function ompMcpProfileArg(): string | undefined {
+  if (process.argv[2] !== 'mcp') return undefined;
+  const prefix = '--tersio-omp-profile=';
+  return process.argv.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
+}
+
+/** A portable MCP profile selector, only when it reproduces the resolved agent directory. */
+export function ompMcpProfile(): string | null {
+  const agentDir = ompAgentDir();
+  if (!agentDir) return null;
+  const hostProfile = ompHostProfile();
+  if (ompHostPaths && hostProfile === undefined) return null;
+  const profile = ompHostPaths
+    ? (hostProfile ?? 'default')
+    : (ompMcpProfileArg() ?? ((process.env.OMP_PROFILE ?? process.env.PI_PROFILE)?.trim() || 'default'));
+  if (profile !== 'default' && !validOmpProfile(profile)) return null;
+  const root = path.join(homeDir(), process.env.PI_CONFIG_DIR || '.omp');
+  const expected = profile === 'default' ? path.join(root, 'agent') : path.join(root, 'profiles', profile, 'agent');
+  return path.resolve(agentDir) === path.resolve(expected) ? profile : null;
+}
+
+/** OMP's active user config directory, or null when the selected profile is invalid. */
+export function ompAgentDir(): string | null {
+  if (ompHostPaths) return ompHostPaths.agentDir;
+  const root = path.join(homeDir(), process.env.PI_CONFIG_DIR || '.omp');
+  const mcpProfile = ompMcpProfileArg();
+  if (mcpProfile !== undefined && !validOmpProfile(mcpProfile)) return null;
+  const profile = mcpProfile ?? (process.env.OMP_PROFILE ?? process.env.PI_PROFILE)?.trim();
+  if (profile && profile !== 'default') {
+    return validOmpProfile(profile) ? path.join(root, 'profiles', profile, 'agent') : null;
+  }
+  if (mcpProfile !== undefined) return path.join(root, 'agent');
+  const moved = process.env.PI_CODING_AGENT_DIR;
+  const legacyProfile = process.env.PI_PROFILE?.trim();
+  // OMP discards the inherited legacy profile directory when its canonical selector chooses default.
+  const inherited =
+    legacyProfile &&
+    legacyProfile !== 'default' &&
+    validOmpProfile(legacyProfile) &&
+    moved === path.join(root, 'profiles', legacyProfile, 'agent');
+  return moved && !inherited ? path.resolve(moved) : path.join(root, 'agent');
+}
+
+/** OMP stores agent data in XDG only after the matching profile's data directory exists. */
+export function ompAgentDataDir(agentDir: string): string {
+  const xdg = process.env.XDG_DATA_HOME;
+  if (!xdg || (process.platform !== 'linux' && process.platform !== 'darwin')) return agentDir;
+  const root = path.join(homeDir(), process.env.PI_CONFIG_DIR || '.omp');
+  const relative = path.relative(root, agentDir).split(path.sep);
+  let profileDir = '';
+  if (!(relative.length === 1 && relative[0] === 'agent')) {
+    if (relative.length !== 3 || relative[0] !== 'profiles' || relative[2] !== 'agent') return agentDir;
+    const profile = relative[1]!;
+    if (!validOmpProfile(profile) || profile === 'default') return agentDir;
+    const selected = ompMcpProfileArg() ?? (process.env.OMP_PROFILE ?? process.env.PI_PROFILE)?.trim();
+    if ((!selected || selected === 'default') && process.env.PI_CODING_AGENT_DIR === agentDir) return agentDir;
+    profileDir = path.join('profiles', profile);
+  }
+  const dataDir = path.join(xdg, 'omp', profileDir);
+  return existsSync(dataDir) ? dataDir : agentDir;
+}
+
+/** Plugin packages follow OMP's profile root, or its migrated XDG data root. */
+export function ompPluginsDir(): string | null {
+  const agentDir = ompAgentDir();
+  if (!agentDir) return null;
+  const root = path.join(homeDir(), process.env.PI_CONFIG_DIR || '.omp');
+  const hostProfile = ompHostProfile();
+  const profile = hostProfile !== undefined ? hostProfile : (ompMcpProfileArg() ?? (process.env.OMP_PROFILE ?? process.env.PI_PROFILE)?.trim());
+  const configRoot = profile && profile !== 'default' ? path.join(root, 'profiles', profile) : root;
+  const dataDir = ompAgentDataDir(agentDir);
+  return path.join(dataDir === agentDir ? configRoot : dataDir, 'plugins');
 }
 
 /** Windows cannot run a `.cmd` or `.bat` directly, so a shim path goes through the shell; a real `.exe` or POSIX binary passes through. */
@@ -268,25 +376,25 @@ export function codexPresent(): boolean {
   const markers =
     process.platform === 'darwin'
       ? [
-          '/Applications/ChatGPT.app',
-          path.join(home, 'Applications', 'ChatGPT.app'),
-          '/Applications/Codex.app',
-          path.join(home, 'Applications', 'Codex.app'),
-          path.join(home, 'Library', 'Application Support', 'ChatGPT'),
-        ]
+        '/Applications/ChatGPT.app',
+        path.join(home, 'Applications', 'ChatGPT.app'),
+        '/Applications/Codex.app',
+        path.join(home, 'Applications', 'Codex.app'),
+        path.join(home, 'Library', 'Application Support', 'ChatGPT'),
+      ]
       : process.platform === 'win32'
         ? [
-            path.join(local, 'Programs', 'ChatGPT'),
-            path.join(local, 'Programs', 'Codex'),
-            path.join(home, 'AppData', 'Roaming', 'ChatGPT'),
-          ]
+          path.join(local, 'Programs', 'ChatGPT'),
+          path.join(local, 'Programs', 'Codex'),
+          path.join(home, 'AppData', 'Roaming', 'ChatGPT'),
+        ]
         : [
-            '/opt/ChatGPT',
-            '/opt/Codex',
-            '/usr/lib/chatgpt',
-            path.join(home, '.local', 'share', 'ChatGPT'),
-            path.join(home, '.config', 'ChatGPT'),
-          ];
+          '/opt/ChatGPT',
+          '/opt/Codex',
+          '/usr/lib/chatgpt',
+          path.join(home, '.local', 'share', 'ChatGPT'),
+          path.join(home, '.config', 'ChatGPT'),
+        ];
   return markers.some((marker) => existsSync(marker));
 }
 
@@ -301,7 +409,7 @@ export function openCommand(target: string): [string, string[]] {
 // Walk up to the nearest package.json; identical for the source and compiled trees.
 export function findPackageRoot(fromDir: string): string {
   let dir = fromDir;
-  for (;;) {
+  for (; ;) {
     if (existsSync(path.join(dir, 'package.json'))) return dir;
     const parent = path.dirname(dir);
     if (parent === dir) throw new Error('package root not found');
@@ -546,7 +654,7 @@ export async function fileContains(filePath: string, needleText: string): Promis
   } catch {
     return false;
   } finally {
-    await handle?.close().catch(() => {});
+    await handle?.close().catch(() => { });
   }
 }
 

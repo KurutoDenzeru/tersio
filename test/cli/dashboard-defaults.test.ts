@@ -1,13 +1,13 @@
-import {type ChildProcess, spawn} from 'node:child_process';
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {expect, test, vi} from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { expect, test, vi } from 'vitest';
 
-import {resolveHostBinary, withResolvers} from '../../extensions/shared/utils.ts';
-import {fakeExecutable} from '../helpers/env.ts';
+import { resolveHostBinary, withResolvers } from '../../extensions/shared/utils.ts';
+import { fakeExecutable } from '../helpers/env.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const installer = path.join(root, 'dist', 'tersio.js');
@@ -158,6 +158,97 @@ function closeBlocker(blocker: http.Server): Promise<void> {
   });
   return promise;
 }
+
+test('dashboard omits unavailable OMP add-ons and reports the active OpenCode config root', async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-invalid-profile-'));
+  const configHome = path.join(home, 'xdg');
+  try {
+    const env = {
+      ...serverEnv(home),
+      OMP_PROFILE: '../invalid',
+      PI_CONFIG_DIR: '.omp',
+      PI_CODING_AGENT: 'true',
+      PI_CODING_AGENT_DIR: path.join(home, '.pi', 'agent'),
+      PIG_HOME: path.join(home, '.pig'),
+      PIG_CODING_AGENT_DIR: path.join(home, '.pig', 'agent'),
+      PIG_USE_PI_DIRS: '0',
+      DSH_HOME: path.join(home, '.dsh'),
+      CODEX_HOME: path.join(home, '.codex'),
+      CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+      XDG_CONFIG_HOME: configHome,
+    };
+    const { child, url } = await startDashboard(home, env);
+    try {
+      const report: { rows: Array<{ label: string; warn?: boolean }> } = await (await fetch(`${url}/doctor`)).json();
+      expect(report.rows).toContainEqual(expect.objectContaining({ label: 'Oh My Pi profile', warn: true }));
+      for (const label of ['🪨 Caveman rule', '🥔 pstack', '🧠 Ponytail']) {
+        expect(report.rows.map((row) => row.label)).toEqual(expect.not.arrayContaining([label]));
+      }
+      expect(report.rows.map((row) => row.label)).toContain('🗜️ RTK binary');
+      const health: { opencodeDir: string } = await (await fetch(`${url}/health`)).json();
+      expect(health.opencodeDir).toBe(path.join(configHome, 'opencode'));
+    } finally {
+      await stopDashboard(child);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 25_000);
+
+test('dashboard saves OMP Headroom as a session-only default without changing shared or other host defaults', async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-omp-mode-'));
+  const file = path.join(home, '.tersio', 'settings.json');
+  mkdirSync(path.dirname(file), { recursive: true });
+  const before = JSON.stringify({ headroomDefault: 'off', hosts: { pi: { headroomDefault: 'on' } } });
+  writeFileSync(file, before);
+  try {
+    const { child, url } = await startDashboard(home, repairFixture(home).env);
+    try {
+      const save = (body: Record<string, unknown>) => fetch(`${url}/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const accepted = await save({ host: 'omp', headroomDefault: 'on', cavemanDefault: 'full' });
+      expect(accepted.status).toBe(200);
+      expect(await accepted.json()).toMatchObject({
+        ok: true,
+        headroomDefault: 'on',
+        warning: expect.stringContaining('session-only transport'),
+      });
+      const afterOn = JSON.parse(readFileSync(file, 'utf8'));
+      expect(afterOn.headroomDefault).toBe('off');
+      expect(afterOn.hosts?.pi?.headroomDefault).toBe('on');
+      expect(afterOn.hosts?.omp).toMatchObject({ headroomDefault: 'on', cavemanDefault: 'full' });
+
+      expect((await save({ host: 'omp', headroomDefault: 'off' })).status).toBe(200);
+      const afterOff = JSON.parse(readFileSync(file, 'utf8'));
+      expect(afterOff.headroomDefault).toBe('off');
+      expect(afterOff.hosts?.pi?.headroomDefault).toBe('on');
+      expect(afterOff.hosts?.omp ?? {}).not.toHaveProperty('headroomDefault');
+      expect((await save({ host: 'omp', headroomDefault: 'inherit' })).status).toBe(200);
+      const shared = await save({ headroomDefault: 'on' });
+      expect(shared.status).toBe(200);
+      expect(await shared.json()).toMatchObject({
+        ok: true, headroomDefault: 'on', warning: expect.stringContaining('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it'),
+      });
+      expect(JSON.parse(readFileSync(file, 'utf8')).headroomDefault).toBe('on');
+      expect((await save({ host: 'omp', headroomDefault: 'off' })).status).toBe(200);
+      expect(JSON.parse(readFileSync(file, 'utf8')).hosts.omp.headroomDefault).toBe('off');
+      const beforeInherit = readFileSync(file, 'utf8');
+      const inherit = await save({ host: 'omp', headroomDefault: 'inherit' });
+      expect(inherit.status).toBe(200);
+      const afterInherit = JSON.parse(readFileSync(file, 'utf8'));
+      expect(afterInherit.hosts?.omp ?? {}).not.toHaveProperty('headroomDefault');
+      expect(readFileSync(file, 'utf8')).not.toBe(beforeInherit);
+      expect((await save({ host: 'pi', headroomDefault: 'on' })).status).toBe(200);
+    } finally {
+      await stopDashboard(child);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 25_000);
 
 test('dashboard saves CodeGraph defaults only for hosts that load its extension', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-codegraph-hosts-'));
@@ -375,6 +466,72 @@ async function exerciseMcp(
 test('MCP optionally serves the dashboard and closes it when stdin ends', async () => {
   await expect(exerciseMcp(['mcp', '--dashboard', '--port', '0'], 'dashboard')).resolves.toBeUndefined();
 }, 25_000);
+
+test.skipIf(!bunRuntime() || process.platform !== 'linux')(
+  'MCP opens its embedded dashboard or a verified existing dashboard, never another service',
+  async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-mcp-open-'));
+    const bin = path.join(home, 'bin');
+    const opened = path.join(home, 'opened');
+    fakeExecutable(bin, 'xdg-open', `printf '%s\\n' "$1" >> "${opened}"`, '');
+    const env = { ...serverEnv(home), PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+    const program = sourceCli();
+    const launch = (port: number) => {
+      const child = spawn(program.runtime, [program.entry, 'mcp', '--dashboard', '--open', '--port', String(port)], { cwd: root, env });
+      children.add(child);
+      child.once('close', () => children.delete(child));
+      return child;
+    };
+    const stop = async (child: ChildProcess) => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+      child.stdin?.end();
+      const finished = await Promise.race([
+        closed.then(() => true),
+        // Real subprocess: no deterministic signal if it ignores stdin, so bound the hang and SIGKILL.
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000)),
+      ]);
+      if (!finished) {
+        child.kill('SIGKILL');
+        await closed;
+      }
+    };
+    let existing: ChildProcess | undefined;
+    const children = new Set<ChildProcess>();
+    const blocker = http.createServer((_req, res) => res.end('not tersio'));
+    try {
+      const embedded = launch(0);
+      try {
+        await vi.waitFor(() => expect(existsSync(opened)).toBe(true), { timeout: 10_000 });
+        expect(readFileSync(opened, 'utf8')).toMatch(/^http:\/\/127\.0\.0\.1:\d+/);
+      } finally { await stop(embedded); }
+      writeFileSync(opened, '');
+      const dashboard = await startDashboard(home, env, true);
+      existing = dashboard.child;
+      const reused = launch(Number(new URL(dashboard.url).port));
+      try {
+        await vi.waitFor(() => expect(readFileSync(opened, 'utf8')).toContain(dashboard.url), { timeout: 10_000 });
+      } finally { await stop(reused); }
+      writeFileSync(opened, '');
+      await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+      const address = blocker.address();
+      if (!address || typeof address === 'string') throw new Error('No TCP address');
+      const foreign = launch(address.port);
+      let stderr = '';
+      foreign.stderr?.on('data', (chunk) => { stderr += String(chunk); });
+      try {
+        await vi.waitFor(() => expect(stderr).toContain('[warn] MCP dashboard unavailable:'), { timeout: 10_000 });
+        expect(readFileSync(opened, 'utf8')).toBe('');
+      } finally { await stop(foreign); }
+    } finally {
+      await Promise.all([...children].map((child) => stop(child)));
+      if (existing) await stopDashboard(existing);
+      if (blocker.listening) await closeBlocker(blocker);
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
 
 test.skipIf(!bunRuntime()).each([0, 1])(
   'MCP doctor repair keeps stdout valid during npm exit %i',

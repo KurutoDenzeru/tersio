@@ -275,7 +275,7 @@ test('package manifest declares always-on extensions plus updater feature and se
   expect(manifest.omp?.extensions).toEqual([
     './extensions/caveman/index.ts',
     './extensions/pstack/index.ts',
-    './extensions/headroom/index.ts',
+    './extensions/headroom/omp.ts',
     './extensions/rtk/session.ts',
     './extensions/rtk/filter.ts',
     './extensions/combo/index.ts',
@@ -319,6 +319,12 @@ test('installer accepts --ponytail-default override and reports it', () => {
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toMatch(/ponytail=full/);
 });
+test('other hosts can still select Headroom by flag', () => {
+  const result = run('install', '--host', 'pi', '--dry-run', '--yes', '--headroom-default', 'on', '--verbose');
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toMatch(/Defaults for pi:.*headroom=on/);
+});
+
 
 test('a pinned host scopes the printed defaults and the per-host write to that agent', () => {
   const result = run('install', '--dry-run', '--yes', '--verbose', '--host', 'pi', '--combo-default', 'balanced');
@@ -539,6 +545,76 @@ test('dry run reports the retired copies and removes nothing', () => {
     // The manifest decides what omp loads, so the install reports the manifest write it would make.
     expect(result.stdout).toMatch(/would write .*@krtclcdy[\\/]tersio[\\/]package\.json/);
     expect(readdirSync(agentExtDir(home)).toSorted()).toEqual(before);
+  } finally {
+    rmTree(home);
+  }
+});
+
+test('OMP saves a session-only Headroom default without a durable route or proxy start', () => {
+  const home = tempHome();
+  try {
+    pluginPresent(home);
+    const packageFile = path.join(home, '.omp', 'plugins', 'package.json');
+    writeFileSync(packageFile, JSON.stringify({ dependencies: { '@krtclcdy/tersio': PACKAGE_VERSION } }));
+    const agent = path.join(home, '.omp', 'agent');
+    const configFile = path.join(agent, 'config.yml');
+    const modelsFile = path.join(agent, 'models.yml');
+    const models = 'providers:\n  magpie:\n    baseUrl: http://127.0.0.1:1/\n    models:\n    - id: demo-model\n';
+    writeFileSync(modelsFile, models);
+    writeFileSync(configFile, 'modelRoles:\n  default: magpie/demo-model\nextensions:\n  - /x/rtk.ts\n');
+    writeLock(home, {
+      headroomDefault: 'on',
+      hosts: { omp: { headroomDefault: 'on' }, pi: { headroomDefault: 'off' } },
+    });
+    const settingsFile = path.join(home, '.tersio', 'settings.json');
+    const bin = path.join(home, 'bin');
+    const headroom = fakeExecutable(bin, 'headroom', 'printf "%s\\n" "$@" >> headroom-started', 'echo %*>>headroom-started');
+    fakeExecutable(bin, 'pgrep', 'exit 1', 'exit /b 1');
+    const env = {
+      PATH: bin,
+      TERSIO_HEADROOM_BIN: headroom,
+      TERSIO_HEADROOM_FORCE: '1',
+      TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:1/',
+      TERSIO_HEADROOM_WAIT_MS: '100',
+    };
+    for (const selection of [
+      ['--host', 'omp', '--headroom-default', 'on'],
+      ['--headroom-default', 'on'],
+      ['--host', 'omp', '--headroom-default', 'inherit'],
+    ]) {
+      const accepted = spawnSync(process.execPath, [installer, 'install', '--yes', ...selection], {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 30000,
+        env: cliEnv(home, { PI_OFFLINE: '1', ...env }),
+      });
+      expect(accepted.status, accepted.stderr).toBe(0);
+      // `inherit` has no own default to describe; the shared value carries the gateway.
+      if (!selection.includes('inherit')) expect(accepted.stdout).toContain('session-only transport');
+      expect(readFileSync(modelsFile, 'utf8')).toBe(models);
+      expect(existsSync(path.join(home, 'headroom-started'))).toBe(false);
+    }
+
+    const existing = runOmpInstall(home, env, '--yes', '--codegraph-default', 'off');
+    expect(existing.status, existing.stderr).toBe(0);
+    expect(existing.stdout).toContain('session-only transport');
+    expect(existsSync(path.join(home, 'headroom-started'))).toBe(false);
+    expect(readFileSync(modelsFile, 'utf8')).toBe(models);
+    const preserved = JSON.parse(readFileSync(settingsFile, 'utf8')) as {
+      headroomDefault: string;
+      hosts?: { omp?: { headroomDefault?: string }; pi?: { headroomDefault?: string } };
+    };
+    expect(preserved.headroomDefault).toBe('on');
+    expect(preserved.hosts?.omp?.headroomDefault).not.toBe('on');
+    expect(preserved.hosts?.pi?.headroomDefault).toBe('off');
+
+    const disabled = runOmpInstall(home, env, '--yes', '--headroom-default', 'off', '--codegraph-default', 'off');
+    expect(disabled.status, disabled.stderr).toBe(0);
+    const after = JSON.parse(readFileSync(settingsFile, 'utf8')) as typeof preserved;
+    expect(after.headroomDefault).toBe('on');
+    expect(after.hosts?.omp?.headroomDefault).toBe('off');
+    expect(after.hosts?.pi?.headroomDefault).toBe('off');
+    expect(existsSync(path.join(home, 'headroom-started'))).toBe(false);
   } finally {
     rmTree(home);
   }
@@ -834,12 +910,12 @@ function opencodePluginHome(): string {
   return dir;
 }
 
-function opencodePluginRun(dir: string, args: string[]): string {
+function opencodePluginRun(dir: string, args: string[], extra: Record<string, string> = {}): string {
   return execFileSync(process.execPath, [installer, ...args], {
     cwd: root,
     encoding: 'utf8',
     timeout: 120000,
-    env: cliEnv(dir, { PI_OFFLINE: '1' }),
+    env: cliEnv(dir, { PI_OFFLINE: '1', ...extra }),
   });
 }
 
@@ -861,6 +937,54 @@ test('opencode install registers one plugin and drops the rtk entry', () => {
     expectTreeByteIdentical(path.join(dir, '.config', 'opencode', 'plugins', 'tersio'), treeFilesFor('opencode'));
   } finally {
     rmTree(dir);
+  }
+}, 150000);
+
+test('opencode install and repair use XDG_CONFIG_HOME without touching the default config', () => {
+  const home = opencodePluginHome();
+  try {
+    const configHome = path.join(home, 'custom-config');
+    const configDir = path.join(configHome, 'opencode');
+    const configPath = path.join(configDir, 'opencode.json');
+    const plugins = path.join(configDir, 'plugins');
+    const plugin = path.join(plugins, 'tersio');
+    const rtk = path.join(plugins, 'rtk.ts');
+    const keep = path.join(plugins, 'keep.js');
+    const defaultConfig = path.join(home, '.config', 'opencode', 'opencode.json');
+    const defaultRtk = path.join(home, '.config', 'opencode', 'plugins', 'rtk.ts');
+    const before = readFileSync(defaultConfig, 'utf8');
+    mkdirSync(plugins, { recursive: true });
+    mkdirSync(path.dirname(defaultRtk), { recursive: true });
+    writeFileSync(defaultRtk, 'keep\n');
+    writeFileSync(rtk, '// stale\n');
+    writeFileSync(configPath, JSON.stringify({ plugins: [keep, rtk] }));
+
+    const env = { PATH: path.join(home, '.bun', 'bin'), XDG_CONFIG_HOME: configHome };
+    opencodePluginRun(home, ['install', '--host', 'opencode', '--yes'], env);
+    const config = JSON.parse(readFileSync(configPath, 'utf8')) as { plugins: string[] };
+    expect(config.plugins).toEqual([keep, plugin]);
+    expect(existsSync(rtk)).toBe(false);
+    expectTreeByteIdentical(plugin, treeFilesFor('opencode'));
+    expect(readFileSync(defaultConfig, 'utf8')).toBe(before);
+    expect(readFileSync(defaultRtk, 'utf8')).toBe('keep\n');
+
+    config.plugins.push(rtk);
+    writeFileSync(configPath, JSON.stringify(config));
+    writeFileSync(rtk, '// stale again\n');
+    rmSync(path.join(plugin, 'server.ts'));
+    const nested = path.join(plugin, 'opencode');
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(path.join(nested, 'server.ts'), '// stale\n');
+    opencodePluginRun(home, ['doctor', '--fix', 'extensions', '--yes'], env);
+    const repaired = JSON.parse(readFileSync(configPath, 'utf8')) as { plugins: string[] };
+    expect(repaired.plugins).toEqual([keep, plugin]);
+    expect(existsSync(path.join(plugin, 'server.ts'))).toBe(true);
+    expect(existsSync(nested)).toBe(false);
+    expect(existsSync(rtk)).toBe(false);
+    expect(readFileSync(defaultConfig, 'utf8')).toBe(before);
+    expect(readFileSync(defaultRtk, 'utf8')).toBe('keep\n');
+  } finally {
+    rmTree(home);
   }
 }, 150000);
 
@@ -1791,19 +1915,24 @@ const DEAD_ENDPOINTS = {
 };
 
 test.skipIf(process.platform === 'win32')(
-  'a terminal install asks about Headroom and persists the enable',
+  'a terminal install saves the OMP session gateway default without a durable route',
   () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-install-headroom-'));
     try {
       // A real (non-dry) install into a temp home: the plugin step is fast, and the prompts run first.
       const binDir = path.join(home, 'bin');
       fakeExecutable(binDir, 'headroom', 'exit 0', 'exit /b 0');
+      fakeRtkBin(binDir);
       const installed = path.join(home, '.omp', 'plugins', 'node_modules', '@krtclcdy', 'tersio');
       mkdirSync(installed, { recursive: true });
       writeFileSync(
         path.join(installed, 'package.json'),
         JSON.stringify({ name: '@krtclcdy/tersio', version: PACKAGE_VERSION }),
         'utf8',
+      );
+      writeFileSync(
+        path.join(home, '.omp', 'plugins', 'package.json'),
+        JSON.stringify({ dependencies: { '@krtclcdy/tersio': PACKAGE_VERSION } }),
       );
       const result = spawnSync(
         'python3',
@@ -1816,6 +1945,7 @@ test.skipIf(process.platform === 'win32')(
             ...cliEnv(home),
             ...DEAD_ENDPOINTS,
             PI_OFFLINE: '1',
+            TERSIO_HEADROOM_FORCE: '1',
             TERSIO_HEADROOM_WAIT_MS: '500',
             PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
           },
@@ -1823,14 +1953,15 @@ test.skipIf(process.platform === 'win32')(
       );
       expect(result.error, 'python3 with pty is available').toBeUndefined();
       const screen = result.stdout;
-      expect(screen, `Headroom prompt shown; screen:\n${screen}`).toMatch(/Headroom is already installed/);
-      // Enter on the confirm enables it; the enable lands in the store this install wrote.
+      expect(screen).toMatch(/Headroom is already installed/);
+      expect(screen).toContain('session-only transport');
+      expect(existsSync(path.join(home, 'headroom-started'))).toBe(false);
       const stored = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8')) as Record<
         string,
         unknown
       >;
       const hosts = stored.hosts as Record<string, Record<string, unknown>> | undefined;
-      expect(hosts?.omp?.headroomDefault, `enabled for omp; store: ${JSON.stringify(stored)}`).toBe('on');
+      expect(hosts?.omp?.headroomDefault, `OMP default saved; store: ${JSON.stringify(stored)}`).toBe('on');
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -1923,3 +2054,65 @@ test.skipIf(!hasBun())(
   },
   240_000,
 );
+
+test.skipIf(!hasBun() || (process.platform !== 'linux' && process.platform !== 'darwin'))('OMP install and uninstall keep plugin and MCP in the selected XDG profile', () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-profile-'));
+  try {
+    const bin = path.join(home, 'bin');
+    fakeExecutable(bin, 'omp', 'echo fake-omp', 'echo fake-omp');
+    const data = path.join(home, 'data');
+    const plugins = path.join(data, 'omp', 'profiles', 'work', 'plugins');
+    const selected = path.join(home, '.custom-omp', 'profiles', 'work', 'agent');
+    const defaultAgent = path.join(home, '.custom-omp', 'agent');
+    const defaultPlugin = path.join(home, '.custom-omp', 'plugins', 'node_modules', SELF);
+    mkdirSync(plugins, { recursive: true });
+    const env = cliEnv(home, {
+      PI_OFFLINE: '1',
+      OMP_PROFILE: 'work',
+      PI_CONFIG_DIR: '.custom-omp',
+      XDG_DATA_HOME: data,
+      PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
+    });
+    const runSource = (...args: string[]) =>
+      spawnSync('bun', [path.join(root, 'tersio.ts'), ...args], {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 30000,
+        env,
+      });
+
+    const preview = runSource('install', '--host', 'omp', '--dry-run', '--yes', '--verbose');
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stdout).toContain(path.join(plugins, 'package.json'));
+
+    for (const dir of [selected, defaultAgent, path.join(plugins, 'node_modules', SELF), defaultPlugin]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    const mcp = JSON.stringify({ mcpServers: { tersio: { command: 'tersio', args: ['mcp'] } } });
+    writeFileSync(path.join(selected, 'mcp.json'), mcp);
+    writeFileSync(path.join(defaultAgent, 'mcp.json'), mcp);
+    writeFileSync(path.join(plugins, 'package.json'), JSON.stringify({ dependencies: { [SELF]: 'test' } }));
+    writeFileSync(path.join(plugins, 'node_modules', SELF, 'package.json'), '{}');
+    writeFileSync(path.join(defaultPlugin, 'package.json'), '{}');
+    const removed = runSource('uninstall', '--host', 'omp', '--yes');
+    expect(removed.status, removed.stderr).toBe(0);
+    expect(existsSync(path.join(plugins, 'node_modules', SELF))).toBe(false);
+    expect(JSON.parse(readFileSync(path.join(selected, 'mcp.json'), 'utf8')).mcpServers.tersio).toBeUndefined();
+    expect(readFileSync(path.join(defaultAgent, 'mcp.json'), 'utf8')).toBe(mcp);
+    expect(existsSync(path.join(defaultPlugin, 'package.json'))).toBe(true);
+
+    const tree = path.join(selected, 'extensions');
+    for (const file of treeFilesFor('omp')) {
+      const target = path.join(tree, file);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, '');
+    }
+    const detection = spawnSync('bun', ['-e',
+      "import { detectHosts } from './cli/hosts.ts'; console.log(JSON.stringify(detectHosts().find(h => h.id === 'omp')));",
+    ], { cwd: root, encoding: 'utf8', timeout: 30000, env });
+    expect(detection.status, detection.stderr).toBe(0);
+    expect(JSON.parse(detection.stdout)).toMatchObject({ installed: true, via: 'tree', dir: tree });
+  } finally {
+    rmTree(home);
+  }
+});

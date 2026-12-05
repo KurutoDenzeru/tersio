@@ -52,6 +52,18 @@ function booleanMode(value: string): 'on' | 'off' | null {
   return null;
 }
 
+/** OMP uses a session-only transport, not a durable route; unsupported traffic can bypass it. */
+export const OMP_SESSION_HEADROOM_NOTE =
+  'OMP Headroom uses a session-only transport for payload compression without replacing providers: OpenAI Completions and Responses, Anthropic Messages, Google Generative AI, Codex and OpenRouter; custom providers without payload events, discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it; response-dependent streaming features are limited; permanent OMP routes stay disabled, and existing routes may still send traffic';
+
+/** Configured defaults are not evidence that an OMP session enabled Headroom. */
+export function formatModesProfile(profile: Profile, host: HostId | null | undefined): string {
+  const formatted = formatProfile(profile);
+  return profile.headroomDefault === 'on' && (!host || host === 'omp')
+    ? `${formatted}; configured default only, not current session state; ${OMP_SESSION_HEADROOM_NOTE}`
+    : formatted;
+}
+
 export async function runModes(argv: string[]): Promise<void> {
   let host: HostId | undefined;
   try {
@@ -77,7 +89,7 @@ export async function runModes(argv: string[]): Promise<void> {
   }
   // A bare mode word, an absent one, and `status` all read the same line and write nothing.
   if (!mode || !value || value === 'status') {
-    console.log(`Current session defaults${host ? ` for ${host}` : ''}: ${formatProfile(current)}`);
+    console.log(`Current session defaults${host ? ` for ${host}` : ''}: ${formatModesProfile(current, host)}`);
     return;
   }
   if (mode === 'combo' && (value === 'help' || value === '?')) {
@@ -159,5 +171,5 @@ export async function runModes(argv: string[]): Promise<void> {
 
   if (host) await saveHostDefaults(host, fields, next, { quiet: true });
   else await writePluginSettings(next, { quiet: true });
-  console.log(`Session defaults${host ? ` for ${host}` : ''} saved: ${formatProfile(next)}`);
+  console.log(`Session defaults${host ? ` for ${host}` : ''} saved: ${formatModesProfile(next, host)}`);
 }

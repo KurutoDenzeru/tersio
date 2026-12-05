@@ -22,19 +22,23 @@ import { formatCurrency, readStoredCurrency } from './currency.ts';
 import { agentStats } from '../extensions/shared/agent-snapshot.ts';
 import { detectHosts } from './hosts.ts';
 import type { HostDefaultField } from './profile.ts';
-import { applyComboPreset, formatProfile, saveHostDefaults, storedProfile, writePluginSettings } from './profile.ts';
+import { applyComboPreset, saveHostDefaults, storedProfile, writePluginSettings } from './profile.ts';
+import { formatModesProfile, OMP_SESSION_HEADROOM_NOTE } from './modes.ts';
 import { isRangeKey, RANGES } from '../extensions/shared/agent-stats.ts';
 import type { RangeKey } from '../extensions/shared/agent-types.ts';
 import { readHeadroomSavings, readHeadroomStats } from '../extensions/shared/headroom-gain.ts';
 import { headroomProxyUrl } from '../extensions/shared/headroom-proxy.ts';
 import { describeHeadroomRoute, readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
-import type { HostId } from '../extensions/shared/host-caps.ts';
-import { hostCap } from '../extensions/shared/host-caps.ts';
+import { hostCap, type HostId } from '../extensions/shared/host-caps.ts';
 import { tersioMcpConfigured, tersioMcpHosts } from '../extensions/shared/mcp-config.ts';
 import { hostOfSessionFile } from '../extensions/shared/usage-ledger.ts';
-import { exploreSymbol, ensureCodeGraphBundle, getCodeGraphStatus, syncCodeGraph } from '../extensions/codegraph/client.ts';
-import { formatExplore } from '../extensions/codegraph/shared.ts';
-import { resolveCodeGraphLibrary } from '../extensions/codegraph/shared.ts';
+import {
+  ensureCodeGraphBundle,
+  exploreSymbol,
+  getCodeGraphStatus,
+  syncCodeGraph
+} from '../extensions/codegraph/client.ts';
+import { formatExplore, resolveCodeGraphLibrary } from '../extensions/codegraph/shared.ts';
 
 /** The spec version this server speaks; a client asking for an older one it knows gets that back. */
 const PROTOCOL_VERSION = '2025-06-18';
@@ -221,13 +225,13 @@ async function modesText(want: ModeWants, host: HostId | null): Promise<string> 
   // The sync interval is one schedule for every agent, so it lives in the flat store, never in a host section.
   if (fields.length === 0 && want.codegraphSync === null) {
     const scope = host ? ` for ${host}` : '';
-    return `Current session defaults${scope}: ${formatProfile(next)}. Pass combo (${[...COMBO_DEFAULTS].join(', ')}) or any single mode — caveman, rtk, ponytail, pstack, headroom, codegraph — to change them, or codegraphSync for the CodeGraph sync interval${host ? `, and host to scope a mode to one agent` : ''}.`;
+    return `Current session defaults${scope}: ${formatModesProfile(next, host)}. Pass combo (${[...COMBO_DEFAULTS].join(', ')}) or any single mode — caveman, rtk, ponytail, pstack, headroom, codegraph — to change them, or codegraphSync for the CodeGraph sync interval${host ? `, and host to scope a mode to one agent` : ''}.`;
   }
   // A host argument writes that agent's own section, which wins over the shared store at session start.
   const { text } = await captureLog(() =>
     host ? saveHostDefaults(host, fields, next, { quiet: true }) : writePluginSettings(next, { quiet: true }),
   );
-  return [text, `Session defaults${host ? ` for ${host}` : ''} saved: ${formatProfile(next)}`]
+  return [text, `Session defaults${host ? ` for ${host}` : ''} saved: ${formatModesProfile(next, host)}`]
     .filter(Boolean)
     .join('\n');
 }
@@ -248,6 +252,7 @@ function headroomStatusText(): string {
     gain.measured
       ? `Savings ledger: ${shortCount(gain.lifetime.tokensSaved)} of ${shortCount(gain.lifetime.tokensBefore)} tokens (${gain.lifetime.savingsPercent.toFixed(1)}%) across ${shortCount(gain.lifetime.calls)} calls`
       : `Savings ledger: not measured — ${gain.failure}`,
+    'Headroom memory, CCR storage and telemetry settings: not measured; inspect the running proxy configuration.',
     `Tersio MCP — ${mcp.join(' · ')}`,
   ].join('\n');
 }
@@ -325,7 +330,7 @@ const TOOLS = [
   {
     name: 'tersio_modes',
     description:
-      'Read the session-start mode defaults, or set them: combo applies a preset; each single mode (caveman, rtk, ponytail, pstack, headroom, codegraph) sets one mode; codegraphSync sets the CodeGraph sync interval for every agent. Pass host to scope a mode to one agent.',
+      `Read or set session-start mode defaults; existing sessions keep their saved modes. ${OMP_SESSION_HEADROOM_NOTE}. Combo applies a preset; each single mode (caveman, rtk, ponytail, pstack, headroom, codegraph) sets one mode; codegraphSync sets the CodeGraph sync interval for every agent. Pass host to scope a mode to one agent.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -649,7 +654,7 @@ const RESOURCES = [
   {
     uri: 'tersio://settings',
     name: 'Session defaults',
-    description: 'The stored mode defaults, currency, and dashboard preferences.',
+    description: `Stored mode defaults, currency, and dashboard preferences, not current session state. ${OMP_SESSION_HEADROOM_NOTE}.`,
     mimeType: 'application/json',
   },
   {

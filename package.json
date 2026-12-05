@@ -102,7 +102,7 @@
     "extensions": [
       "./extensions/caveman/index.ts",
       "./extensions/pstack/index.ts",
-      "./extensions/headroom/index.ts",
+      "./extensions/headroom/omp.ts",
       "./extensions/rtk/session.ts",
       "./extensions/rtk/filter.ts",
       "./extensions/combo/index.ts",

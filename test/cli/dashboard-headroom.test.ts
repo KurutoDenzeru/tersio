@@ -1,11 +1,23 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type http from 'node:http';
-import { expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { withHome } from '../helpers/env.ts';
 import type { HeadroomRouteCtx } from '../../cli/dashboard-headroom.ts';
 import { handleHeadroomRoutes } from '../../cli/dashboard-headroom.ts';
 import type * as HeadroomRuntime from '../../extensions/shared/headroom-runtime.ts';
+import type * as HeadroomRoutes from '../../extensions/shared/headroom-routes.ts';
+import { readHeadroomRoute } from '../../extensions/shared/headroom-routing.ts';
+
+const controls = vi.hoisted(() => ({ offError: null as Error | null }));
+
+vi.mock('../../extensions/shared/headroom-routes.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof HeadroomRoutes>();
+  return {
+    ...actual,
+    routeHostOff: (host: string) => controls.offError ? Promise.reject(controls.offError) : actual.routeHostOff(host),
+  };
+});
 
 // Runtime availability is measured separately from request-local provider routing.
 vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) => ({
@@ -13,6 +25,11 @@ vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) =>
   liveHeadroomUpstreams: () => ({ openai: 'http://127.0.0.1:3425/v1' }),
   headroomRuntimeUp: async () => true,
 }));
+
+beforeEach(() => {
+  for (const name of ['PIG_HOME', 'PIG_CODING_AGENT_DIR', 'PIG_USE_PI_DIRS']) vi.stubEnv(name, undefined);
+});
+afterEach(() => vi.unstubAllEnvs());
 
 const PROXY = 'http://127.0.0.1:8787/v1';
 
@@ -149,6 +166,64 @@ test('the route endpoint writes a route and takes it back', async () => {
       expect(restored).toContain('http://127.0.0.1:3425/v1');
       expect(restored).not.toContain(PROXY);
     } finally {
+      release();
+    }
+  });
+});
+
+test('a route restore error is reported without stopping the shared proxy', async () => {
+  await withHome(async (home) => {
+    const release = pinHeadroom(home);
+    try {
+      controls.offError = new Error('read-only config');
+      const { sent, ctx } = collector();
+      ctx.ensureRuntime = vi.fn(async () => ({ ok: true, detail: 'started' }));
+      ctx.bodyOf = async () => ({ name: 'codex', on: false });
+      await handleHeadroomRoutes(
+        Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'POST' }),
+        fakeResponse(),
+        ctx,
+      );
+      expect(sent[0]?.body).toMatchObject({
+        ok: false,
+        error: 'codex: Headroom route could not be restored: read-only config',
+      });
+      expect(ctx.ensureRuntime).not.toHaveBeenCalled();
+    } finally {
+      controls.offError = null;
+      release();
+    }
+  });
+});
+
+test('an uninspectable OMP profile blocks a conflicting route without starting the proxy', async () => {
+  await withHome(async (home) => {
+    const release = pinHeadroom(home);
+    const previous = process.env.OMP_PROFILE;
+    try {
+      piHome(home);
+      const file = path.join(home, '.pi', 'agent', 'models.json');
+      const before = readFileSync(file, 'utf8').replace('127.0.0.1:3425', '127.0.0.1:9999');
+      writeFileSync(file, before);
+      process.env.OMP_PROFILE = '../invalid';
+      const { sent, ctx } = collector();
+      ctx.ensureRuntime = vi.fn(async () => ({ ok: true, detail: 'started' }));
+      ctx.bodyOf = async () => ({ name: 'pi', on: true });
+      await handleHeadroomRoutes(
+        Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'POST' }),
+        fakeResponse(),
+        ctx,
+      );
+      expect(sent[0]?.code).toBe(409);
+      expect(sent[0]?.body).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('Headroom routes could not be inspected: Invalid OMP profile'),
+      });
+      expect(ctx.ensureRuntime).not.toHaveBeenCalled();
+      expect(readFileSync(file, 'utf8')).toBe(before);
+    } finally {
+      if (previous === undefined) delete process.env.OMP_PROFILE;
+      else process.env.OMP_PROFILE = previous;
       release();
     }
   });
@@ -314,35 +389,53 @@ test('opencode gets our own route, and our own restore', async () => {
   });
 });
 
-test('omp gets our own route, and our own restore', async () => {
+test.each([false, true])('OMP refuses activation before starting the shared proxy (existing route: %s)', async (routed) => {
   await withHome(async (home) => {
     const release = pinHeadroom(home);
     try {
       ompHome(home);
       const file = path.join(home, '.omp', 'agent', 'models.yml');
+      if (routed) {
+        writeFileSync(file, readFileSync(file, 'utf8').replace('127.0.0.1:3425', '127.0.0.1:8787'));
+        writeFileSync(path.join(home, '.omp', 'agent', 'config.yml'), 'modelRoles:\n  default: magpie/commandcode/deepseek/deepseek-v4.1-flash\n');
+        expect(readHeadroomRoute('omp').routed).toBe(true);
+      }
+      const before = readFileSync(file, 'utf8');
       const { sent, ctx } = collector();
+      ctx.ensureRuntime = vi.fn(async () => ({ ok: true, detail: 'started' }));
       ctx.bodyOf = async () => ({ name: 'omp', on: true });
       await handleHeadroomRoutes(
         Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'POST' }),
         fakeResponse(),
         ctx,
       );
-      expect(sent[0]?.body.ok, String(sent[0]?.body.error)).toBe(true);
-      expect(readFileSync(file, 'utf8')).toContain('http://127.0.0.1:8787/v1');
-
-      ctx.bodyOf = async () => ({ name: 'omp', on: false });
-      await handleHeadroomRoutes(
-        Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'POST' }),
-        fakeResponse(),
-        ctx,
-      );
-      expect(sent[1]?.body.ok, String(sent[1]?.body.error)).toBe(true);
-      const restored = readFileSync(file, 'utf8');
-      expect(restored).toContain('http://127.0.0.1:3425/v1');
-      expect(restored).not.toContain('tersio-headroom-upstream');
+      expect(sent[0]?.body).toMatchObject({ ok: false, error: expect.stringContaining('Headroom is disabled for OMP') });
+      expect(ctx.ensureRuntime).not.toHaveBeenCalled();
+      expect(readFileSync(file, 'utf8')).toBe(before);
     } finally {
       release();
     }
+  });
+});
+
+test('OMP route can be restored without an installed Headroom binary', async () => {
+  await withHome(async (home) => {
+    ompHome(home);
+    const file = path.join(home, '.omp', 'agent', 'models.yml');
+    writeFileSync(file, readFileSync(file, 'utf8').replace(
+      '    baseUrl: http://127.0.0.1:3425/v1',
+      '    # tersio-headroom-upstream: http://127.0.0.1:3425/v1\n    baseUrl: http://127.0.0.1:8787/v1',
+    ));
+    vi.stubEnv('TERSIO_HEADROOM_BIN', path.join(home, 'missing-headroom'));
+    const { sent, ctx } = collector();
+    ctx.bodyOf = async () => ({ name: 'omp', on: false });
+    await handleHeadroomRoutes(
+      Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'POST' }),
+      fakeResponse(),
+      ctx,
+    );
+    expect(sent[0]?.body.ok, String(sent[0]?.body.error)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toContain('baseUrl: http://127.0.0.1:3425/v1');
   });
 });
 
@@ -447,4 +540,50 @@ test('an OpenCode config with no readable endpoint is refused, not flattened', a
       release();
     }
   });
+});
+
+test('turning off OMP leaves the shared proxy alone while profiles are restored', async () => {
+  const previous = process.env.OMP_PROFILE;
+  delete process.env.OMP_PROFILE;
+  try {
+    await withHome(async (home) => {
+      const release = pinHeadroom(home);
+      try {
+        ompHome(home);
+        const mainFile = path.join(home, '.omp', 'agent', 'models.yml');
+        writeFileSync(mainFile, readFileSync(mainFile, 'utf8').replace(
+          '    baseUrl: http://127.0.0.1:3425/v1',
+          '    # tersio-headroom-upstream: http://127.0.0.1:3425/v1\n    baseUrl: http://127.0.0.1:8787/v1',
+        ));
+        const work = path.join(home, '.omp', 'profiles', 'work', 'agent');
+        mkdirSync(work, { recursive: true });
+        const workFile = path.join(work, 'models.yml');
+        const workModels = `providers:
+  magpie:
+    api: openai-completions
+    # tersio-headroom-upstream: http://127.0.0.1:3425/v1
+    baseUrl: http://127.0.0.1:8787/v1
+`;
+        writeFileSync(workFile, workModels);
+        const { sent, ctx } = collector();
+        const req = Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'POST' });
+        ctx.bodyOf = async () => ({ name: 'omp', on: false });
+        await handleHeadroomRoutes(req, fakeResponse(), ctx);
+        expect(sent.at(-1)?.body.ok).toBe(true);
+        expect(sent.at(-1)?.body.detail).toContain('the shared proxy was not stopped');
+        expect(readFileSync(workFile, 'utf8')).toBe(workModels);
+
+        process.env.OMP_PROFILE = 'work';
+        await handleHeadroomRoutes(req, fakeResponse(), ctx);
+        expect(sent.at(-1)?.body.ok).toBe(true);
+        expect(sent.at(-1)?.body.detail).toContain('the shared proxy was not stopped');
+        expect(readFileSync(workFile, 'utf8')).toContain('baseUrl: http://127.0.0.1:3425/v1');
+      } finally {
+        release();
+      }
+    });
+  } finally {
+    if (previous === undefined) delete process.env.OMP_PROFILE;
+    else process.env.OMP_PROFILE = previous;
+  }
 });

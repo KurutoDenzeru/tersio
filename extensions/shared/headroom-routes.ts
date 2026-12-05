@@ -11,14 +11,12 @@ import {
   headroomProxyUpstream,
   headroomProxyUrl,
   liveUpstream,
+  ompRoutedModelsFiles,
   opencodeConfigFiles,
-  readOmpGateway,
   restoreOmpGateway,
-  routeOmpDefaultModel,
-  routeOmpGateway,
   upstreamMismatches,
 } from './headroom-proxy.ts';
-import { headroomRuntimeUp, liveHeadroomUpstreams } from './headroom-runtime.ts';
+import { liveHeadroomUpstreams } from './headroom-runtime.ts';
 import { ensureAgentProviderRoute } from './headroom-agent.ts';
 import { codexConfigFile } from './codex-state.ts';
 import type { HeadroomRoute } from './headroom-routing.ts';
@@ -34,7 +32,7 @@ import {
   stripJsonComments,
 } from './headroom-routing.ts';
 import { splicePath } from './jsonc-edit.ts';
-import { HOST_CAPS, hostCap } from './host-caps.ts';
+import { HOST_CAPS, hostCap, OMP_HEADROOM_DISABLED } from './host-caps.ts';
 import type { HeadroomRouteRecord } from './state.ts';
 import { patchState, readState } from './state.ts';
 import { homeDir, piAgentDir, pigAgentDir, resolveHeadroomBinary, tersioHome } from './utils.ts';
@@ -261,14 +259,14 @@ export async function routeCodexHeadroom(proxyUrl: string = headroomProxyUrl()):
     writeCodexBackup(
       held
         ? {
-            ...inferred,
-            ...held,
-            provider: routableCodexProvider(held.provider) ?? inferred.provider,
-            providerBaseUrl: held.providerBaseUrl ?? inferred.providerBaseUrl,
-            providerBaseUrlPresent: held.providerBaseUrlPresent === true || inferred.providerBaseUrlPresent === true,
-            modelProviderPresent: held.modelProviderPresent || inferred.modelProviderPresent,
-            openaiBaseUrlPresent: held.openaiBaseUrlPresent || inferred.openaiBaseUrlPresent,
-          }
+          ...inferred,
+          ...held,
+          provider: routableCodexProvider(held.provider) ?? inferred.provider,
+          providerBaseUrl: held.providerBaseUrl ?? inferred.providerBaseUrl,
+          providerBaseUrlPresent: held.providerBaseUrlPresent === true || inferred.providerBaseUrlPresent === true,
+          modelProviderPresent: held.modelProviderPresent || inferred.modelProviderPresent,
+          openaiBaseUrlPresent: held.openaiBaseUrlPresent || inferred.openaiBaseUrlPresent,
+        }
         : inferred,
     );
   }
@@ -296,7 +294,7 @@ export async function routeCodexHeadroom(proxyUrl: string = headroomProxyUrl()):
 export async function unwrapCodexHeadroom(): Promise<NativeRouteResult> {
   const before = codexConfigText();
   const backup = readCodexBackup() ?? (before ? inferCodexRootBackup(before) : null);
-  const result = await headroomCommand(['unwrap', 'codex']);
+  const result = await headroomCommand(['unwrap', 'codex', '--no-stop-proxy']);
   if (result.ok && backup) {
     const text = codexConfigText();
     if (text !== null) {
@@ -554,14 +552,14 @@ function opencodeEndpoint(data: Record<string, unknown>, provider: string): { ke
     map === 'providers'
       ? [['settings.baseURL', settings.baseURL]]
       : [
-          ['options.baseURL', options.baseURL],
-          ['options.baseUrl', options.baseUrl],
-          ['options.base_url', options.base_url],
-          ['baseURL', record.baseURL],
-          ['baseUrl', record.baseUrl],
-          ['base_url', record.base_url],
-          ['api', record.api],
-        ];
+        ['options.baseURL', options.baseURL],
+        ['options.baseUrl', options.baseUrl],
+        ['options.base_url', options.base_url],
+        ['baseURL', record.baseURL],
+        ['baseUrl', record.baseUrl],
+        ['base_url', record.base_url],
+        ['api', record.api],
+      ];
   for (const [key, value] of candidates) {
     if (typeof value === 'string' && value.trim() !== '') return { key: `${map}.${provider}.${key}`, original: value };
   }
@@ -762,13 +760,13 @@ export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = hea
 
 /** The agents routed at the proxy right now; without one, nothing needs a proxy at all. */
 export function headroomRoutedHosts(except?: string): string[] {
-  return Object.keys(HOST_CAPS).filter((id) => id !== except && readHeadroomRoute(id).routed);
+  const routed = Object.keys(HOST_CAPS).filter((id) => id !== except && readHeadroomRoute(id).routed);
+  // Excluding OMP means the active route was removed, not that every other profile is unrouted.
+  if (ompRoutedModelsFiles().length > 0 && !routed.includes('omp')) routed.push('omp');
+  return routed;
 }
 
-/**
- * Global upstreams needed by a route. OMP selects its upstream in each model's request headers,
- * so switching its providers never repoints the process shared by other sessions.
- */
+/** Global upstreams needed by a non-OMP route. */
 export function headroomRouteUpstreams(host: string): HeadroomUpstreams {
   if (hostCap(host)?.headroomGateway) return {};
   const route = readHeadroomRoute(host);
@@ -781,15 +779,15 @@ function forwardsOf(live: HeadroomUpstreams, dialects: UpstreamDialect[]): strin
   return dialects.map((dialect) => `${dialect} traffic to ${liveUpstream(live, dialect)}`).join(' and ');
 }
 
-/**
- * Why repointing the running proxy would strand another routed agent, or null. A proxy that is not running
- * has nothing to repoint, and a proxy already forwarding the wanted upstreams needs no restart.
- */
+/** Refuse starts that could expose residual OMP routes, or repointing that would strand another agent. */
 export function headroomRestartConflict(
   host: string,
   wanted: HeadroomUpstreams,
   live: HeadroomUpstreams | null,
 ): string | null {
+  if (ompRoutedModelsFiles().length > 0) {
+    return `${host}: Headroom proxy not started because existing OMP routes may send prompts and credentials to an unverified upstream. Restore the original OMP endpoints first.`;
+  }
   if (live === null) return null;
   const mismatched = upstreamMismatches(wanted, live);
   // A gateway host names its upstream per request, so a proxy restart cannot strand it.
@@ -799,31 +797,25 @@ export function headroomRestartConflict(
   return `${host}: the running Headroom forwards ${forwardsOf(live, mismatched)}; repointing it would break ${others.join(', ')}.`;
 }
 
+/** Check a gateway route before starting a shared proxy. */
+export function headroomRoutePreflight(host: string): NativeRouteResult | null {
+  return hostCap(host)?.headroomGateway ? { ok: false, detail: OMP_HEADROOM_DISABLED } : null;
+}
+
 /** Point one agent at the proxy, through whichever writer that agent's config needs. */
 export async function routeHostOn(
   host: string,
   proxyUrl: string = headroomProxyUrl(),
-  live?: HeadroomUpstreams | null,
 ): Promise<NativeRouteResult> {
-  const port = headroomProxyPort(proxyUrl);
   if (host === 'codex') return routeCodexHeadroom(proxyUrl);
   if (host === 'claude') return routeClaudeHeadroom(proxyUrl);
-  if (hostCap(host)?.headroomGateway && (live === null || (live === undefined && !(await headroomRuntimeUp())))) {
-    return { ok: false, detail: `${host}: Headroom is not ready on ${proxyUrl}; no model endpoint was changed` };
-  }
+  const gateway = headroomRoutePreflight(host);
+  if (gateway) return gateway;
   // A provider the host keeps in its own catalog needs a block before the endpoint can move.
-  const ensured = ensureAgentProviderRoute(host, port);
+  const ensured = ensureAgentProviderRoute(host);
   if (!ensured.ok) return { ok: false, detail: ensured.detail };
   if (isNativeRouteHost(host)) return installNativeRoute(host, proxyUrl);
-  routeOmpDefaultModel(port);
-  // omp's provider line may already point at another local gateway, so that line moves too.
-  const gateway = hostCap(host)?.headroomGateway ? readOmpGateway(port) : null;
-  if (gateway && !routeOmpGateway(gateway, port))
-    return { ok: false, detail: `${host}: the gateway line could not be moved` };
-  const route = readHeadroomRoute(host, proxyUrl);
-  return route.routed
-    ? { ok: true, detail: `${host}: ${describeHeadroomRoute(route)}` }
-    : { ok: false, detail: describeHeadroomRoute(route) };
+  return { ok: false, detail: `${host} has no Tersio route to put back` };
 }
 
 /** Put back every endpoint `routeHostOn` replaced, including the gateway line omp needs. */
@@ -848,6 +840,8 @@ export async function repairHeadroomRoute(
   host: string,
   proxyUrl: string = headroomProxyUrl(),
 ): Promise<NativeRouteResult> {
+  const gateway = headroomRoutePreflight(host);
+  if (gateway) return gateway;
   const route = readHeadroomRoute(host, proxyUrl);
   if (!route.measured) return { ok: false, detail: describeHeadroomRoute(route) };
   if (route.routed) return { ok: true, detail: `${host} already reaches Headroom` };
@@ -856,20 +850,6 @@ export async function repairHeadroomRoute(
   if (isNativeRouteHost(host)) {
     if (!routeDrifted(host, route)) return { ok: false, detail: describeHeadroomRoute(route) };
     return installNativeRoute(host, proxyUrl);
-  }
-  // omp: the marker beside the gateway line still holds the endpoint Tersio replaced.
-  if (hostCap(host)?.headroomGateway) {
-    const port = headroomProxyPort(proxyUrl);
-    if (!(await headroomRuntimeUp())) {
-      return { ok: false, detail: `${host}: Headroom is not ready on ${proxyUrl}; no model endpoint was changed` };
-    }
-    const gateway = readOmpGateway(port);
-    if (!gateway) return { ok: false, detail: describeHeadroomRoute(route) };
-    if (!routeOmpGateway(gateway, port)) return { ok: false, detail: `${host}: the gateway line could not be moved` };
-    const repaired = readHeadroomRoute(host, proxyUrl);
-    return repaired.routed
-      ? { ok: true, detail: `${host}: ${describeHeadroomRoute(repaired)}` }
-      : { ok: false, detail: describeHeadroomRoute(repaired) };
   }
   return { ok: false, detail: describeHeadroomRoute(route) };
 }
@@ -921,7 +901,7 @@ export function removeNativeRoute(host: NativeRouteHost): NativeRouteResult {
   return failed.length === 0
     ? { ok: true, detail: `${host}: endpoint restored` }
     : {
-        ok: false,
-        detail: `${host}: ${failed.length} endpoint${failed.length === 1 ? '' : 's'} could not be restored`,
-      };
+      ok: false,
+      detail: `${host}: ${failed.length} endpoint${failed.length === 1 ? '' : 's'} could not be restored`,
+    };
 }

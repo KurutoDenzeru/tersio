@@ -1,45 +1,45 @@
 // cli/update.ts — update check, per-add-on plan, latest-installer run.
-import { realpathSync } from 'node:fs';
+import {realpathSync} from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {
-  args,
-  BUN_BIN,
-  dryRun,
-  execP,
-  HOME,
-  IS_WINDOWS,
-  NPM_BIN,
-  OMP_PLUGINS_DIR,
-  PACKAGE_BIN,
-  PACKAGE_NAME,
-  PACKAGE_VERSION,
-  parseJsonObject,
-  verbose,
+    args,
+    BUN_BIN,
+    dryRun,
+    execP,
+    HOME,
+    IS_WINDOWS,
+    NPM_BIN,
+    PACKAGE_BIN,
+    PACKAGE_NAME,
+    PACKAGE_VERSION,
+    parseJsonObject,
+    verbose,
 } from './common.ts';
-import { execNetwork, sayTagged } from './interactive.ts';
+import {execNetwork, sayTagged} from './interactive.ts';
 import {
-  CAVEMAN_BODY_PATHS,
-  CAVEMAN_RAW,
-  cavemanRelease,
-  HEADROOM_RELEASE_API,
-  httpsGet,
-  normalizeRtkVersion,
-  readTextIfExists,
-  resolveHeadroomBinary,
-  resolveRtkBinary,
-  RTK_RELEASE_API,
-  sha256Hex,
-  TERSIO_RELEASE_API,
-  tersioDataPath,
+    CAVEMAN_BODY_PATHS,
+    CAVEMAN_RAW,
+    cavemanRelease,
+    HEADROOM_RELEASE_API,
+    httpsGet,
+    normalizeRtkVersion,
+    ompPluginsDir,
+    readTextIfExists,
+    resolveHeadroomBinary,
+    resolveRtkBinary,
+    RTK_RELEASE_API,
+    sha256Hex,
+    TERSIO_RELEASE_API,
+    tersioDataPath,
 } from '../extensions/shared/utils.ts';
-import { patchState, readState, takeLegacy } from '../extensions/shared/state.ts';
-import { refreshPrices } from '../extensions/shared/pricing.ts';
-import { parseHostArg } from './hosts.ts';
-import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion, linkCodeGraphCli } from './codegraph-bundle.ts';
-import { installCodeGraphBundle, disableCodeGraphTelemetry } from '../extensions/codegraph/install.ts';
-import { readCodegraphDefault } from '../extensions/shared/plugin-settings.ts';
-import { CAVEMAN_PIN } from './upstream.ts';
+import {patchState, readState, takeLegacy} from '../extensions/shared/state.ts';
+import {refreshPrices} from '../extensions/shared/pricing.ts';
+import {parseHostArg} from './hosts.ts';
+import {CODEGRAPH_NPM_LATEST, installedCodegraphVersion, linkCodeGraphCli} from './codegraph-bundle.ts';
+import {disableCodeGraphTelemetry, installCodeGraphBundle} from '../extensions/codegraph/install.ts';
+import {readCodegraphDefault} from '../extensions/shared/plugin-settings.ts';
+import {CAVEMAN_PIN} from './upstream.ts';
 
 const UPDATE_CHECK_TTL_MS = 6 * 60 * 60 * 1000;
 /** How long one source gets before the check gives up on it. */
@@ -191,17 +191,17 @@ export function installerManager(
     args: (target) =>
       IS_WINDOWS
         ? [
-            '/d',
-            '/s',
-            '/c',
-            NPM_BIN,
-            'install',
-            '-g',
-            `${PACKAGE_NAME}${target}`,
-            '--no-audit',
-            '--no-fund',
-            '--prefer-online',
-          ]
+          '/d',
+          '/s',
+          '/c',
+          NPM_BIN,
+          'install',
+          '-g',
+          `${PACKAGE_NAME}${target}`,
+          '--no-audit',
+          '--no-fund',
+          '--prefer-online',
+        ]
         : ['install', '-g', `${PACKAGE_NAME}${target}`, '--no-audit', '--no-fund', '--prefer-online'],
     label: 'npm',
   };
@@ -217,6 +217,7 @@ interface UpdatePlan {
   ruleLocal: string | null;
   // The rule bodies at the newest release; the tag names them, the hashes only decide staleness.
   rule: { tag: string; hashes: string } | null;
+  ompProfileValid: boolean;
   // Bundled with tersio: only the local copy is probed. Missing marks stale; present is never stale on its own.
   ponytail: string | null;
 }
@@ -242,21 +243,16 @@ async function cavemanRemoteRule(signal: AbortSignal): Promise<{ tag: string; ha
 }
 
 // Current → latest per add-on. Probes are capped and nullable; the plan prints `unknown` for anything unreachable. rule.md ships with the release; only the tracked bodies can go stale.
-const tersioRule = (name: string) =>
-  path.join(OMP_PLUGINS_DIR, 'node_modules', '@krtclcdy', 'tersio', 'extensions', 'caveman', name);
+const tersioRule = (pluginsDir: string, name: string) =>
+  path.join(pluginsDir, 'node_modules', '@krtclcdy', 'tersio', 'extensions', 'caveman', name);
 
 async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePlan> {
   const rtkBin = resolveRtkBinary();
   // Ponytail ships inside this package; the separate sibling the old probe read was removed on install.
-  const ponytailPkg = path.join(
-    OMP_PLUGINS_DIR,
-    'node_modules',
-    '@krtclcdy',
-    'tersio',
-    'extensions',
-    'ponytail',
-    'package.json',
-  );
+  const pluginsDir = ompPluginsDir();
+  const ponytailPkg = pluginsDir
+    ? path.join(pluginsDir, 'node_modules', '@krtclcdy', 'tersio', 'extensions', 'ponytail', 'package.json')
+    : null;
   const controller = new AbortController();
   const headroomBin = resolveHeadroomBinary();
   // Probed beside the other add-ons; a missing or older bundle can be installed into Tersio's own cache.
@@ -266,8 +262,8 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
       settle(
         rtkBin
           ? execP(rtkBin, ['--version'], { timeout: 5000 }).then(
-              (r) => normalizeRtkVersion(r.stdout.trim() || r.stderr.trim()) || null,
-            )
+            (r) => normalizeRtkVersion(r.stdout.trim() || r.stderr.trim()) || null,
+          )
           : Promise.resolve(null),
         6000,
       ),
@@ -276,8 +272,8 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
       settle(
         headroomBin
           ? execP(headroomBin, ['--version'], { timeout: 5000 }).then(
-              (r) => normalizeHeadroom(r.stdout.trim() || r.stderr.trim()) || null,
-            )
+            (r) => normalizeHeadroom(r.stdout.trim() || r.stderr.trim()) || null,
+          )
           : Promise.resolve(null),
         6000,
       ),
@@ -291,14 +287,16 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
         }),
         1500,
       ),
-      Promise.all([
-        readTextIfExists(tersioRule('rule-ultra.md')),
-        readTextIfExists(tersioRule('rule-megacave.md')),
-      ]).then((texts) =>
-        texts.every(Boolean) ? texts.map((t) => sha256Hex(t as string).slice(0, 8)).join('+') : null,
-      ),
-      settle(cavemanRemoteRule(controller.signal), 1500),
-      readTextIfExists(ponytailPkg),
+      pluginsDir
+        ? Promise.all([
+          readTextIfExists(tersioRule(pluginsDir, 'rule-ultra.md')),
+          readTextIfExists(tersioRule(pluginsDir, 'rule-megacave.md')),
+        ]).then((texts) =>
+          texts.every(Boolean) ? texts.map((t) => sha256Hex(t as string).slice(0, 8)).join('+') : null,
+        )
+        : Promise.resolve(null),
+      pluginsDir ? settle(cavemanRemoteRule(controller.signal), 1500) : Promise.resolve(null),
+      ponytailPkg ? readTextIfExists(ponytailPkg) : Promise.resolve(null),
     ]);
   controller.abort();
   return {
@@ -310,6 +308,7 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
     codegraph: [installedCodegraphVersion(), await codegraphLatest],
     ruleLocal,
     rule: ruleRemote,
+    ompProfileValid: pluginsDir !== null,
     ponytail: ponytailLocalText ? (parseJsonObject<{ version?: string }>(ponytailLocalText)?.version ?? null) : null,
   };
 }
@@ -343,6 +342,10 @@ function planLines(plan: UpdatePlan): { stale: string[]; status: string[] } {
   else if (codegraphNew && newerThan(codegraphNew, codegraphNow))
     status.push(`CodeGraph bundle: ${codegraphNow} → ${codegraphNew}`);
   else status.push(`CodeGraph bundle: ${codegraphNow}${codegraphNew ? ' (up to date)' : ''}`);
+  if (!plan.ompProfileValid) {
+    status.push('OMP add-ons: unknown (invalid OMP profile)');
+    return { stale, status };
+  }
   // The rule body carries no version, so the tag recorded at pull time names it; the pin covers a fresh install.
   const ruleCurrent = (readState().cavemanUpstream?.tag ?? CAVEMAN_PIN).replace(/^v/, '');
   if (plan.ruleLocal && plan.rule && plan.ruleLocal === plan.rule.hashes)
@@ -468,18 +471,18 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
   // Broken payloads (v2.20.0) crash on boot — smoke-check the target before touching anything installed.
   const smokeArgs = IS_WINDOWS
     ? [
-        '/d',
-        '/s',
-        '/c',
-        'npm',
-        'exec',
-        '--yes',
-        '--prefer-online',
-        `--package=${PACKAGE_NAME}${target}`,
-        '--',
-        PACKAGE_BIN,
-        '--version',
-      ]
+      '/d',
+      '/s',
+      '/c',
+      'npm',
+      'exec',
+      '--yes',
+      '--prefer-online',
+      `--package=${PACKAGE_NAME}${target}`,
+      '--',
+      PACKAGE_BIN,
+      '--version',
+    ]
     : ['exec', '--yes', '--prefer-online', `--package=${PACKAGE_NAME}${target}`, '--', PACKAGE_BIN, '--version'];
   try {
     await execP(npmCommand, smokeArgs, {
