@@ -461,3 +461,41 @@ test('the yield port never takes the shared port the proxy owns', async () => {
     vi.unstubAllEnvs();
   }
 });
+
+test('a move with both ports taken reports the lost dashboard', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-lost-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home');
+  mkdirSync(home, { recursive: true });
+  vi.stubEnv('TERSIO_HOME', home);
+  const shared = await freePort();
+  const dedicated = await freePort();
+  const warnings: string[] = [];
+  const started = await startCodexGateway({
+    bin: fakeHeadroom(dir),
+    dashboardPort: shared,
+    dashboardYieldPort: dedicated,
+    onDashboardWarning: (detail) => warnings.push(detail),
+    ownershipCheck: async () => 'owned',
+    readyTimeoutMs: 8_000,
+  });
+  expect(started.ok, started.detail).toBe(true);
+  cleanup.push(() => started.gateway!.close());
+  const blocker = net.createServer();
+  await new Promise<void>((resolve) => blocker.listen(dedicated, '127.0.0.1', () => resolve()));
+  cleanup.push(async () => new Promise<void>((resolve) => blocker.close(() => resolve())));
+  writeFileSync(path.join(home, 'headroom-proxy-request'), `${process.pid}:${shared}:${Date.now()}`);
+  await vi.waitFor(() => expect(warnings).toHaveLength(1), { timeout: 10_000, interval: 200 });
+  expect(warnings[0]).toContain('dashboard stopped');
+  // The claimed port must stay free for the proxy.
+  await expect(fetch(`http://127.0.0.1:${shared}/dashboard/`)).rejects.toThrow();
+}, 30_000);
+
+test('the yield port search never returns the excluded port at the upper bound', () => {
+  vi.stubEnv('TERSIO_OMP_HEADROOM_DASHBOARD_PORT', '65535');
+  try {
+    expect(ompDashboardPort(65535)).not.toBe(65535);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

@@ -737,7 +737,8 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         TERSIO_HEADROOM_WAIT_MS: '6000',
       };
       mkdirSync(process.env.TERSIO_HOME!, { recursive: true });
-      writeFileSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children'), `${child.pid}\n`);
+      mkdirSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children'), { recursive: true });
+      writeFileSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children', String(child.pid)), '');
       writeFileSync(path.join(binDir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${child.pid}\n`, { mode: 0o700 });
       // The bridge yields when the claim appears, exactly like the real one.
       const timer = setInterval(() => {
