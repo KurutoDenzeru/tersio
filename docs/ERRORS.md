@@ -599,3 +599,8 @@ The entries below are editing and verification discipline. No test, lint rule, o
 **What happened:** the session shutdown test was extended with a `closeDashboard` mock and an assertion that it ran. The handler calls `gateway.close()` only; the production `close` calls `closeDashboard()` internally, but the mock's `close` is a bare `vi.fn()`. The assertion failed in the full suite one cycle later.
 **Root cause:** the review's literal suggestion ("add a closeDashboard mock") was applied without checking which method the caller invokes, so the test asserted an internal composition that a mock cannot reproduce.
 **Prevention rule:** before adding an assertion suggested by a review, trace the call the code under test actually makes and assert that contract; rename the test when its title promises more than the mocked contract can prove.
+
+## 2026-12-05 — A port handover was described before the code could do it
+**What happened:** the reply promised "proxy already running → OMP dashboard on 8790", but the bridge only warned and left no dashboard, because the fallback listener did not exist and a proxy already up writes no claim. A second gap: the claim file held `pid:timestamp`, so any proxy start moved a bridge that held the port, whatever port it was actually starting on.
+**Root cause:** the scenario table was written from the intended design instead of from the branch that runs, and the claim format was chosen without asking which consumer must tell two ports apart.
+**Prevention rule:** describe behavior only from the code path that executes, and list the states around a shared resource (free, held by us, held by another) with the branch that handles each. When two processes share a key, put the key's discriminator in the record itself.
