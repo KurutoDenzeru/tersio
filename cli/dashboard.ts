@@ -1040,9 +1040,11 @@ async function bodyOf(req: http.IncomingMessage): Promise<Record<string, unknown
   }
 }
 
-function openBrowser(url: string): void {
+export function openBrowser(url: string): void {
   const [cmd, argv] = openCommand(url);
-  spawn(cmd, argv, { detached: true, stdio: 'ignore' }).unref();
+  const child = spawn(cmd, argv, { detached: true, stdio: 'ignore' });
+  child.on('error', () => { });
+  child.unref();
 }
 
 // Replacers throughout: session data holds `$'` (shell quoting) and `</script>`, which String.replace would mangle.
@@ -1259,7 +1261,7 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
         /* no bundle yet */
       }
       res.setHeader('Cache-Control', 'no-store');
-      json(res, 200, { id });
+      json(res, 200, { id, service: 'tersio-dashboard' });
       return;
     }
     if (
@@ -1751,6 +1753,7 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       const url = `http://127.0.0.1:${boundPort}`;
       if (options.embedded) {
         process.stderr.write(`[ok] Dashboard live → ${url}\n`);
+        if (options.open) openBrowser(url);
         return;
       }
       try {

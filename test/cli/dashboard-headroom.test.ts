@@ -418,6 +418,27 @@ test.each([false, true])('OMP refuses activation before starting the shared prox
   });
 });
 
+test('OMP route can be restored without an installed Headroom binary', async () => {
+  await withHome(async (home) => {
+    ompHome(home);
+    const file = path.join(home, '.omp', 'agent', 'models.yml');
+    writeFileSync(file, readFileSync(file, 'utf8').replace(
+      '    baseUrl: http://127.0.0.1:3425/v1',
+      '    # tersio-headroom-upstream: http://127.0.0.1:3425/v1\n    baseUrl: http://127.0.0.1:8787/v1',
+    ));
+    vi.stubEnv('TERSIO_HEADROOM_BIN', path.join(home, 'missing-headroom'));
+    const { sent, ctx } = collector();
+    ctx.bodyOf = async () => ({ name: 'omp', on: false });
+    await handleHeadroomRoutes(
+      Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'POST' }),
+      fakeResponse(),
+      ctx,
+    );
+    expect(sent[0]?.body.ok, String(sent[0]?.body.error)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toContain('baseUrl: http://127.0.0.1:3425/v1');
+  });
+});
+
 test('an OpenCode V2 .jsonc is routed in place, comments and all', async () => {
   await withHome(async (home) => {
     const release = pinHeadroom(home);

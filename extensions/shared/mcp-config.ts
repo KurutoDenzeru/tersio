@@ -187,6 +187,13 @@ function mcpState(host: string): {
   };
 }
 
+/** Enabled Tersio server configuration for a host, or null when absent or disabled. */
+export function enabledTersioMcpEntry(host: string): Record<string, unknown> | null {
+  const state = mcpState(host);
+  if (!state?.present || state.disabled || !state.server || typeof state.server !== 'object' || Array.isArray(state.server)) return null;
+  return state.server as Record<string, unknown>;
+}
+
 /** True when this host has an MCP config Tersio knows how to write. */
 export function tersioMcpSupported(host: string): boolean {
   return hostCap(host)?.mcp != null;

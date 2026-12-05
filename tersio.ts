@@ -113,10 +113,14 @@ async function main(): Promise<void> {
   if (mcp) {
     if (mcpDashboard) {
       const url = `http://127.0.0.1:${dashboardPort}/`;
-      const live = dashboardPort > 0 && (await fetch(url, { signal: AbortSignal.timeout(500) }).then(
-        (res) => res.ok,
+      const live = dashboardPort > 0 && (await fetch(`${url}api/build`, { signal: AbortSignal.timeout(500) }).then(
+        async (res) => res.ok && (await res.json() as { service?: string }).service === 'tersio-dashboard',
         () => false,
-      ));
+      ).catch(() => false));
+      if (live && dashboardOpen) {
+        const { openBrowser } = await import('./cli/dashboard.ts');
+        openBrowser(url);
+      }
       if (!live) {
         void import('./cli/dashboard.ts')
           .then(({ runDashboard }) =>

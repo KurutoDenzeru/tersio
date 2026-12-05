@@ -171,13 +171,18 @@ function SurfaceHeader({ node, version }: { node: NodeId; version?: string | nul
 }
 
 /** The mode levels for one agent's own section, which wins over the shared store it inherits from. */
-function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => void }) {
+export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => void }) {
   const toast = useToast()
   const [current, setCurrent] = useState<DefaultsPayload>(OFF_DEFAULTS)
   const [loaded, setLoaded] = useState(false)
   const revisions = useRef<Partial<Record<keyof DefaultsPayload, number>>>({})
+  const confirmed = useRef<DefaultsPayload>(OFF_DEFAULTS)
+  const queue = useRef<Promise<void>>(Promise.resolve())
+  const pending = useRef(0)
+  const generation = useRef(0)
 
   const load = useCallback(() => {
+    const started = generation.current
     fetch("/settings")
       .then((r) => (r.ok ? r.json() : null))
       .then(
@@ -188,11 +193,11 @@ function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => void }) {
             })
             | null,
         ) => {
-          if (!d) return
+          if (!d || pending.current || started !== generation.current) return
           const section: Partial<Record<string, string | boolean>> = d.hosts?.[host] ?? {}
           const pick = (key: keyof DefaultsPayload, fallback: string | boolean): string | boolean =>
             section[key] ?? (d as Partial<Record<string, string | boolean>>)[key] ?? fallback
-          setCurrent({
+          const next: DefaultsPayload = {
             comboDefault: String(pick("comboDefault", "off")),
             comboLevel: "custom",
             cavemanDefault: String(pick("cavemanDefault", "off")),
@@ -205,7 +210,9 @@ function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => void }) {
             headroomDefault: String(pick("headroomDefault", "off")),
             codegraphDefault: String(pick("codegraphDefault", "on")),
             codegraphSync: typeof d.codegraphSync === "string" ? d.codegraphSync : "live",
-          })
+          }
+          confirmed.current = next
+          setCurrent(next)
         },
       )
       .catch(() => {
@@ -217,68 +224,40 @@ function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => void }) {
     load()
   }, [load])
 
-  const save = (row: (typeof DEFAULT_ROWS_UI)[number], id: string): void => {
-    const value: string | boolean = row.field === "rtkDefault" ? id === "on" : id
-    const revision = (revisions.current[row.field] ?? 0) + 1
-    revisions.current[row.field] = revision
-    const previous = current[row.field]
-    const rollback = (): void => {
-      setCurrent((c) => revisions.current[row.field] === revision ? { ...c, [row.field]: previous } : c)
-    }
-    setCurrent((c) => ({ ...c, [row.field]: value }))
-    void fetch("/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ [row.field]: value, host }),
+  const saveValue = (field: keyof DefaultsPayload, value: string | boolean, label: string, shared: boolean): void => {
+    const revision = (revisions.current[field] ?? 0) + 1
+    revisions.current[field] = revision
+    generation.current++
+    pending.current++
+    setCurrent((c) => ({ ...c, [field]: value }))
+    queue.current = queue.current.then(async () => {
+      try {
+        const response = await fetch("/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(shared ? { [field]: value } : { [field]: value, host }),
+        })
+        const data: { ok?: boolean; error?: string } = await response.json()
+        if (!data?.ok) throw new Error(data?.error ?? (shared ? "Unknown sync mode" : "Unknown level"))
+        confirmed.current = { ...confirmed.current, [field]: value }
+        onSaved()
+        toast(`${label} saved`, shared ? "Applies to every agent" : `Applies to new ${host} sessions`, "check")
+      } catch (error) {
+        setCurrent((c) => revisions.current[field] === revision ? { ...c, [field]: confirmed.current[field] } : c)
+        toast("Could not save", error instanceof TypeError ? "The dashboard server did not answer." : error instanceof Error ? error.message : "The dashboard server did not answer.", "circle-exclamation-point")
+      } finally {
+        pending.current--
+        if (!pending.current) load()
+      }
     })
-      .then((r) => r.json())
-      .then((d: { ok?: boolean; error?: string }) => {
-        if (d?.ok) {
-          // A preset rewrites the three modes it owns, and the combo row reads the derived level; read the saved state back.
-          load()
-          onSaved()
-          toast(`${row.label} saved`, `Applies to new ${host} sessions`, "check")
-        } else {
-          rollback()
-          toast("Could not save", d?.error ?? "Unknown level", "circle-exclamation-point")
-        }
-      })
-      .catch(() => {
-        rollback()
-        toast("Could not save", "The dashboard server did not answer.", "circle-exclamation-point")
-      })
+  }
+
+  const save = (row: (typeof DEFAULT_ROWS_UI)[number], id: string): void => {
+    saveValue(row.field, row.field === "rtkDefault" ? id === "on" : id, row.label, false)
   }
 
   // The sync interval is one schedule for every agent, so it is saved without a host.
-  const saveSync = (id: string): void => {
-    const revision = (revisions.current.codegraphSync ?? 0) + 1
-    revisions.current.codegraphSync = revision
-    const previous = current.codegraphSync
-    const rollback = (): void => {
-      setCurrent((c) => revisions.current.codegraphSync === revision ? { ...c, codegraphSync: previous } : c)
-    }
-    setCurrent((c) => ({ ...c, codegraphSync: id }))
-    void fetch("/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ codegraphSync: id }),
-    })
-      .then((r) => r.json())
-      .then((d: { ok?: boolean; error?: string }) => {
-        if (d?.ok) {
-          load()
-          onSaved()
-          toast("CodeGraph sync saved", "Applies to every agent", "check")
-        } else {
-          rollback()
-          toast("Could not save", d?.error ?? "Unknown sync mode", "circle-exclamation-point")
-        }
-      })
-      .catch(() => {
-        rollback()
-        toast("Could not save", "The dashboard server did not answer.", "circle-exclamation-point")
-      })
-  }
+  const saveSync = (id: string): void => saveValue("codegraphSync", id, "CodeGraph sync", true)
 
   return (
     <div className="grid gap-5">
@@ -556,10 +535,11 @@ export function HostDrawer({
               <Icon name="circle-exclamation-point" className="size-4" />
               <AlertTitle>Headroom for OMP is session-only</AlertTitle>
               <AlertDescription>
-                Turn on the shared Headroom default and a new OMP session uses a session-only transport for
-                supported OpenAI Completions and Responses, Anthropic Messages, Google Generative AI and Codex
-                requests. Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it;
-                routing does not guarantee compression. Permanent OMP routes stay disabled; any existing OMP
+                Turn on the shared Headroom default and a new OMP session uses a session-only transport to
+                compress supported OpenAI Completions and Responses, Anthropic, Google and Codex payloads
+                without replacing providers. Custom providers without payload events, Vertex, unsupported APIs,
+                judgment and discovery or prewarm requests may bypass compression; response-dependent streaming
+                features are limited. Permanent OMP routes stay disabled; any existing OMP
                 proxy route remains configured and may send prompts and credentials to the wrong upstream, so
                 restore its original endpoint.
               </AlertDescription>
@@ -572,7 +552,7 @@ export function HostDrawer({
             </div>
           ) : installed ? (
             <div className="rounded-lg bg-track/40 p-4">
-              <AgentModes host={hostId} onSaved={onSaved} />
+              <AgentModes key={hostId} host={hostId} onSaved={onSaved} />
             </div>
           ) : (
             <p className="m-0 text-[11px] leading-relaxed text-dim">
@@ -1093,8 +1073,9 @@ export function HeadroomDrawer({
             <p className="m-0 text-[13px] font-semibold">Shared session default</p>
             <p className="m-0 text-[10px] leading-relaxed text-dim">
               This is a default, not the current session state. For OMP it enables a session-only transport
-              for supported OpenAI, Anthropic, Google Generative AI and Codex requests; Vertex, unsupported
-              APIs, judgment and discovery or prewarm requests may bypass it. Compression is not guaranteed.
+              for payload compression without replacing providers. Custom providers without payload events, Vertex,
+              unsupported APIs, judgment and discovery or prewarm requests may bypass it; response-dependent
+              streaming features are limited. Compression is not guaranteed.
               Permanent OMP routes stay disabled. Existing OMP proxy routes may still send traffic.
             </p>
             {health === null ? (

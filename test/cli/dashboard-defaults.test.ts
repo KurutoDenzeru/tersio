@@ -467,6 +467,55 @@ test('MCP optionally serves the dashboard and closes it when stdin ends', async 
   await expect(exerciseMcp(['mcp', '--dashboard', '--port', '0'], 'dashboard')).resolves.toBeUndefined();
 }, 25_000);
 
+test.skipIf(!bunRuntime() || process.platform !== 'linux')(
+  'MCP opens its embedded dashboard or a verified existing dashboard, never another service',
+  async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-mcp-open-'));
+    const bin = path.join(home, 'bin');
+    const opened = path.join(home, 'opened');
+    fakeExecutable(bin, 'xdg-open', `printf '%s\\n' "$1" >> "${opened}"`, '');
+    const env = { ...serverEnv(home), PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+    const program = sourceCli();
+    const launch = (port: number) => spawn(program.runtime, [program.entry, 'mcp', '--dashboard', '--open', '--port', String(port)], { cwd: root, env });
+    const stop = async (child: ChildProcess) => {
+      child.stdin?.end();
+      await new Promise<void>((resolve) => child.once('close', () => resolve()));
+    };
+    let existing: ChildProcess | undefined;
+    const blocker = http.createServer((_req, res) => res.end('not tersio'));
+    try {
+      const embedded = launch(0);
+      try {
+        await vi.waitFor(() => expect(existsSync(opened)).toBe(true), { timeout: 10_000 });
+        expect(readFileSync(opened, 'utf8')).toMatch(/^http:\/\/127\.0\.0\.1:\d+/);
+      } finally { await stop(embedded); }
+      writeFileSync(opened, '');
+      const dashboard = await startDashboard(home, env, true);
+      existing = dashboard.child;
+      const reused = launch(Number(new URL(dashboard.url).port));
+      try {
+        await vi.waitFor(() => expect(readFileSync(opened, 'utf8')).toContain(dashboard.url), { timeout: 10_000 });
+      } finally { await stop(reused); }
+      writeFileSync(opened, '');
+      await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+      const address = blocker.address();
+      if (!address || typeof address === 'string') throw new Error('No TCP address');
+      const foreign = launch(address.port);
+      let stderr = '';
+      foreign.stderr?.on('data', (chunk) => { stderr += String(chunk); });
+      try {
+        await vi.waitFor(() => expect(stderr).toContain('[warn] MCP dashboard unavailable:'), { timeout: 10_000 });
+        expect(readFileSync(opened, 'utf8')).toBe('');
+      } finally { await stop(foreign); }
+    } finally {
+      if (existing) await stopDashboard(existing);
+      if (blocker.listening) await closeBlocker(blocker);
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
 test.skipIf(!bunRuntime()).each([0, 1])(
   'MCP doctor repair keeps stdout valid during npm exit %i',
   async (repairExitCode) => {

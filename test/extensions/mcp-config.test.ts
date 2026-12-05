@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import {
+  enabledTersioMcpEntry,
   ensureTersioMcp,
   removeTersioMcp,
   spliceTopLevelKey,
@@ -18,6 +19,19 @@ beforeEach(() => {
   for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME']) vi.stubEnv(name, undefined);
 });
 afterEach(() => vi.unstubAllEnvs());
+
+test('only an enabled Tersio MCP entry opts into dashboard startup', () => {
+  withHome((home) => {
+    const file = path.join(home, '.omp', 'agent', 'mcp.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, '{ // comment\n "mcpServers": { "other": { "args": ["--dashboard"] }, "tersio": { "command": "tersio", "args": ["mcp", "--dashboard", "--port", "4567"], }, }, }');
+    expect(enabledTersioMcpEntry('omp')).toMatchObject({ args: ['mcp', '--dashboard', '--port', '4567'] });
+    writeFileSync(file, '{"mcpServers":{"tersio":{"args":["mcp","--dashboard"]}},"disabledServers":["tersio"]}');
+    expect(enabledTersioMcpEntry('omp')).toBeNull();
+    writeFileSync(file, '{"mcpServers":{"other":{"args":["--dashboard"]}}}');
+    expect(enabledTersioMcpEntry('omp')).toBeNull();
+  });
+});
 
 /**
  * The entry, in whichever shape this machine produces: bun on PATH runs the entry point directly,

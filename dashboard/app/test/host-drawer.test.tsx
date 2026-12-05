@@ -32,8 +32,8 @@ test("the OMP drawer explains the session-only gateway without a duplicate contr
   const alert = title.closest('[role="alert"]')?.textContent
   expect(alert).toContain("existing OMP proxy route remains configured")
   expect(alert).toContain("Permanent OMP routes stay disabled")
-  expect(alert).toContain("Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it")
-  expect(alert).toContain("routing does not guarantee compression")
+  expect(alert).toContain("Custom providers without payload events, Vertex, unsupported APIs")
+  expect(alert).toContain("streaming features are limited")
   expect(screen.queryByRole("combobox", { name: "Headroom default for omp" })).toBeNull()
 })
 
@@ -124,19 +124,17 @@ test.each([false, true])("an older rejected save cannot roll back a newer repeat
   await choose("Lite")
   await choose("Full")
   await choose("Lite")
-  expect(pending).toHaveLength(3)
-
-  if (savedLast) {
-    saved = "lite"
-    await act(async () => pending[2]({ ok: true }))
-    await waitFor(() => expect(onSaved).toHaveBeenCalled())
-  }
+  await waitFor(() => expect(pending).toHaveLength(1))
   await act(async () => pending[0]({ ok: false, error: "Rejected" }))
   expect(select.textContent).toContain("Lite")
-  if (!savedLast) {
-    await act(async () => pending[2]({ ok: false, error: "Rejected" }))
-    expect(select.textContent).toContain("Full")
-  }
+  await waitFor(() => expect(pending).toHaveLength(2))
+  saved = "full"
+  await act(async () => pending[1]({ ok: true }))
+  await waitFor(() => expect(pending).toHaveLength(3))
+  if (savedLast) saved = "lite"
+  await act(async () => pending[2](savedLast ? { ok: true } : { ok: false, error: "Rejected" }))
+  await waitFor(() => expect(select.textContent).toContain(savedLast ? "Lite" : "Full"))
+  expect(onSaved).toHaveBeenCalled()
 })
 
 test.each([false, true])("OMP route switch permits only restoration (routed: %s)", async (routed) => {
