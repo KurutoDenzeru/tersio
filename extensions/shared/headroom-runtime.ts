@@ -792,6 +792,28 @@ export async function waitForSharedPortRelease(port: number, budgetMs = 8_000): 
   return false;
 }
 
+/**
+ * How a start treats the proxies already running: a session child is ours and irrelevant, a proxy on
+ * another port is someone else's, and a proxy on this port may be mid-boot.
+ */
+export function classifyRunningProxies(
+  pids: number[],
+  port: number,
+  sessionPids: Iterable<number>,
+): { elsewhere: number[]; starting: number[] } {
+  const session = new Set(sessionPids);
+  const elsewhere: number[] = [];
+  const starting: number[] = [];
+  for (const pid of pids) {
+    if (session.has(pid)) continue;
+    const own = proxyPortOf(currentProxyArgv(pid));
+    if (own === null) starting.push(pid);
+    else if (own === port) starting.push(pid);
+    else elsewhere.push(pid);
+  }
+  return { elsewhere, starting };
+}
+
 /** Start headroom's runtime once, or report why it could not answer. Concurrent starts use the same lock. */
 export async function ensureHeadroomRuntime(
   bin: string,
@@ -830,19 +852,14 @@ export async function ensureHeadroomRuntime(
     // mid-boot: it takes about nine seconds to bind, and starting a second beside it doubles the memory.
     // A pid whose port cannot be read is not attributable, so it blocks a start as well.
     // A session-gateway child runs on its own random port by design: it is ours, not a stranger.
-    const sessionChildren = new Set(sessionGatewayChildPids());
-    const elsewhere = running.filter((pid) => {
-      if (sessionChildren.has(pid)) return false;
-      const own = proxyPortOf(currentProxyArgv(pid));
-      return own !== null && own !== port;
-    });
+    const { elsewhere, starting } = classifyRunningProxies(running, port, sessionGatewayChildPids());
     if (elsewhere.length > 0) {
       return {
         ok: false,
         detail: `a headroom proxy is already running on another port — inspect it before starting one on ${headroomProxyUrl()}`,
       };
     }
-    if (running.length > 0) {
+    if (starting.length > 0) {
       return (await waitForRuntime())
         ? readyRuntime(upstreams, 'headroom proxy was already starting on this port')
         : { ok: false, detail: `a headroom proxy on ${headroomProxyUrl()} never answered` };
