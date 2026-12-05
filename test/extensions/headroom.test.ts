@@ -584,7 +584,7 @@ test('a shared-port start waits for a Tersio bridge to step aside, not for a for
   const startedAt = Date.now();
   const pending = waitForSharedPortRelease(bridgePort, 5_000);
   setTimeout(() => bridge.close(), 400);
-  await pending;
+  expect(await pending).toBe(true);
   expect(Date.now() - startedAt).toBeGreaterThanOrEqual(300);
 
   const foreign = createServer((_req, res) => {

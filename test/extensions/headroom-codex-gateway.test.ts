@@ -10,6 +10,7 @@ import {
   startCodexGateway as startGateway,
   windowsOwnershipCheck,
 } from '../../extensions/shared/headroom-codex-gateway.ts';
+import { ompDashboardPort } from '../../extensions/shared/headroom-proxy.ts';
 import type { CodexGateway } from '../../extensions/shared/headroom-codex-gateway.ts';
 
 
@@ -327,6 +328,9 @@ test('a claim for another proxy port never moves the dashboard', async () => {
 test('a taken dashboard port starts the dashboard on the yield port', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-taken-'));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home');
+  mkdirSync(home, { recursive: true });
+  vi.stubEnv('TERSIO_HOME', home);
   const shared = await freePort();
   const dedicated = await freePort();
   const blocker = net.createServer();
@@ -425,4 +429,35 @@ test('a dead Headroom child makes the gate fail closed instead of falling back',
   });
   await expect(gate.compress({ messages: [] }, 'model'))
     .rejects.toThrow(/the Headroom child (has exited|is not accepting connections)|ownership could not be verified/);
+});
+
+test('a claim older than any start cannot move the dashboard even with a live pid', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-old-claim-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home');
+  mkdirSync(home, { recursive: true });
+  vi.stubEnv('TERSIO_HOME', home);
+  const shared = await freePort();
+  const dedicated = await freePort();
+  const started = await startCodexGateway({
+    bin: fakeHeadroom(dir),
+    dashboardPort: shared,
+    dashboardYieldPort: dedicated,
+    ownershipCheck: async () => 'owned',
+    readyTimeoutMs: 8_000,
+  });
+  expect(started.ok, started.detail).toBe(true);
+  cleanup.push(() => started.gateway!.close());
+  writeFileSync(path.join(home, 'headroom-proxy-request'), `${process.pid}:${shared}:${Date.now() - 10 * 60_000}`);
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  expect((await fetch(`http://127.0.0.1:${shared}/dashboard/`)).status).toBe(200);
+}, 30_000);
+
+test('the yield port never takes the shared port the proxy owns', async () => {
+  vi.stubEnv('TERSIO_OMP_HEADROOM_DASHBOARD_PORT', '8787');
+  try {
+    expect(ompDashboardPort(8787)).not.toBe(8787);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
