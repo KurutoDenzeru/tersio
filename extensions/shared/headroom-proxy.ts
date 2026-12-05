@@ -23,10 +23,10 @@ export function headroomProxyClaimFile(): string {
   return path.join(tersioHome(), 'headroom-proxy-request');
 }
 
-export function claimHeadroomProxyPort(): void {
+export function claimHeadroomProxyPort(port: number): void {
   try {
     fs.mkdirSync(path.dirname(headroomProxyClaimFile()), { recursive: true });
-    fs.writeFileSync(headroomProxyClaimFile(), `${process.pid}:${Date.now()}`);
+    fs.writeFileSync(headroomProxyClaimFile(), `${process.pid}:${port}:${Date.now()}`);
   } catch {
     /* a claim that will not write only leaves the bridge where it is */
   }
@@ -40,11 +40,15 @@ export function releaseHeadroomProxyPort(): void {
   }
 }
 
-/** True while the claiming process is alive; a crashed start leaves a stale claim that cannot demote the bridge. */
-export function headroomProxyPortClaimed(): boolean {
+/**
+ * True while the claiming process is alive and the claim names `port`; a crashed start leaves a
+ * stale claim that cannot demote the bridge, and a claim for another port is not this bridge's.
+ */
+export function headroomProxyPortClaimed(port: number): boolean {
   try {
-    const pid = Number(fs.readFileSync(headroomProxyClaimFile(), 'utf8').split(':', 1)[0]);
-    if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+    const [rawPid, rawPort] = fs.readFileSync(headroomProxyClaimFile(), 'utf8').split(':');
+    const pid = Number(rawPid);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || Number(rawPort) !== port) return false;
     process.kill(pid, 0);
     return true;
   } catch {

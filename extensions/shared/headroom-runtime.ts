@@ -844,7 +844,7 @@ export async function ensureHeadroomRuntime(
     }
     const result = await (async () => {
       // A session bridge on the shared port yields it; the claim stays until this start settles.
-      claimHeadroomProxyPort();
+      claimHeadroomProxyPort(port);
       try {
         await waitForSharedPortRelease(port);
         return await startRuntime(bin, upstreams);

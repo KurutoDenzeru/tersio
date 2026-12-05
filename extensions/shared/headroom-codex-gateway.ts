@@ -553,7 +553,7 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
   const openDashboard = async (): Promise<string | undefined> => {
     await dashboardClosing;
     if (dashboard || dashboardPort === undefined) return undefined;
-    const server = http.createServer((request, response) => {
+    const handleDashboard = (request: http.IncomingMessage, response: http.ServerResponse): void => {
       response.setHeader('connection', 'close');
       response.setHeader('x-tersio-omp-dashboard', '1');
       let url: URL;
@@ -604,17 +604,25 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
         if (write) request.pipe(outgoing);
         else outgoing.end();
       }).catch(() => response.writeHead(502).end());
-    });
-    const error = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
-      server.once('error', resolve);
-      server.listen(dashboardPort, '127.0.0.1', () => resolve(null));
-    });
-    if (error) {
-      return `Headroom dashboard port ${dashboardPort} is unavailable; this session uses its private proxy and the dashboard may show another session`;
+    };
+    const listen = async (port: number): Promise<NodeJS.ErrnoException | null> => {
+      const server = http.createServer(handleDashboard);
+      const error = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
+        server.once('error', resolve);
+        server.listen(port, '127.0.0.1', () => resolve(null));
+      });
+      if (error) return error;
+      dashboard = server;
+      server.unref();
+      return null;
+    };
+    if (!await listen(dashboardPort)) return undefined;
+    const fallback = options.dashboardYieldPort;
+    if (fallback !== undefined && fallback !== dashboardPort && !await listen(fallback)) {
+      dashboardPort = fallback;
+      return `Headroom dashboard port ${sharedDashboardPort} is in use; the dashboard is on http://127.0.0.1:${fallback}/dashboard/`;
     }
-    dashboard = server;
-    server.unref();
-    return undefined;
+    return `Headroom dashboard port ${dashboardPort} is unavailable; this session uses its private proxy and the dashboard may show another session`;
   };
   const closeDashboard = (): Promise<void> => {
     if (!dashboard) return dashboardClosing;
@@ -643,7 +651,13 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
   };
   if (options.dashboardYieldPort !== undefined && options.dashboardYieldPort !== sharedDashboardPort) {
     yieldTimer = setInterval(() => {
-      if (!headroomProxyPortClaimed()) return;
+      // Only a bridge on the shared port has anything to hand over.
+      if (dashboardPort !== sharedDashboardPort) {
+        clearInterval(yieldTimer);
+        yieldTimer = undefined;
+        return;
+      }
+      if (!headroomProxyPortClaimed(sharedDashboardPort ?? 0)) return;
       if (yieldTimer) clearInterval(yieldTimer);
       yieldTimer = undefined;
       void yieldDashboardPort();
