@@ -1043,7 +1043,9 @@ async function bodyOf(req: http.IncomingMessage): Promise<Record<string, unknown
 export function openBrowser(url: string): void {
   const [cmd, argv] = openCommand(url);
   const child = spawn(cmd, argv, { detached: true, stdio: 'ignore' });
-  child.on('error', () => { });
+  child.on('error', (error: Error) => {
+    process.stderr.write(`[warn] could not open the browser: ${error.message.replace(/[\r\n]+/g, ' ')}\n`);
+  });
   child.unref();
 }
 
