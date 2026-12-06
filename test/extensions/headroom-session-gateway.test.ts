@@ -7,15 +7,15 @@ import { afterEach, expect, test, vi } from 'vitest';
 import {
   linuxOwnershipCheck,
   macOwnershipCheck,
-  startCodexGateway as startGateway,
+  startSessionGateway as startGateway,
   windowsOwnershipCheck,
-} from '../../extensions/shared/headroom-codex-gateway.ts';
+} from '../../extensions/shared/headroom-session-gateway.ts';
 import { ompDashboardPort } from '../../extensions/shared/headroom-proxy.ts';
-import type { CodexGateway } from '../../extensions/shared/headroom-codex-gateway.ts';
+import type { SessionGateway } from '../../extensions/shared/headroom-session-gateway.ts';
 
 
 const cleanup: Array<() => Promise<void> | void> = [];
-const startCodexGateway: typeof startGateway = (options) =>
+const startSessionGateway: typeof startGateway = (options) =>
   process.platform === 'win32' && options.bin.endsWith('.mjs')
     ? startGateway({ ...options, bin: process.execPath, argsPrefix: [options.bin] })
     : startGateway(options);
@@ -83,17 +83,17 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-async function gateway(bin: string, options: Parameters<typeof startCodexGateway>[0] extends infer T ? Omit<T, 'bin'> : never = {}) {
-  const started = await startCodexGateway({ bin, readyTimeoutMs: 8_000, ...options });
+async function gateway(bin: string, options: Parameters<typeof startSessionGateway>[0] extends infer T ? Omit<T, 'bin'> : never = {}) {
+  const started = await startSessionGateway({ bin, readyTimeoutMs: 8_000, ...options });
   expect(started.ok, started.detail).toBe(true);
-  const value = started.gateway as CodexGateway;
+  const value = started.gateway as SessionGateway;
   cleanup.push(() => value.close());
   return value;
 }
 
 
 test('a missing Headroom binary is an explicit startup error', async () => {
-  const started = await startCodexGateway({
+  const started = await startSessionGateway({
     bin: path.join(tmpdir(), 'tersio-missing-headroom-binary'),
     readyTimeoutMs: 500,
   });
@@ -168,7 +168,7 @@ test('a TCP gate refuses to forward until the connection is proven owned by the 
   trusted = false;
   await expect(owned.compress({ messages: [] }, 'model')).rejects.toThrow('not the Headroom child');
 
-  const unowned = await startCodexGateway({
+  const unowned = await startSessionGateway({
     bin,
     transport: 'tcp',
     readyTimeoutMs: 8_000,
@@ -177,7 +177,7 @@ test('a TCP gate refuses to forward until the connection is proven owned by the 
   expect(unowned.ok).toBe(false);
   expect(unowned.detail).toContain('not the Headroom child');
 
-  const unknown = await startCodexGateway({
+  const unknown = await startSessionGateway({
     bin,
     transport: 'tcp',
     readyTimeoutMs: 8_000,
@@ -197,7 +197,7 @@ test('a fixed TCP port starts the owned child and rejects a conflicting listener
   const bin = path.join(dir, 'marker-headroom.mjs');
   writeFileSync(bin, `#!/usr/bin/env node\nimport { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'spawned');\n`);
   chmodSync(bin, 0o755);
-  const conflict = await startCodexGateway({ bin, port });
+  const conflict = await startSessionGateway({ bin, port });
   expect(conflict.ok).toBe(false);
   expect(conflict.detail).toContain(`${port} is already in use`);
   expect(existsSync(marker)).toBe(false);
@@ -217,7 +217,7 @@ test('dashboard exposes only read-only routes and a second session keeps its pri
   const dashboardPort = (reservation.address() as net.AddressInfo).port;
   await new Promise<void>((resolve) => reservation.close(() => resolve()));
   const bin = fakeHeadroom(dir);
-  const first = await startCodexGateway({ bin, dashboardPort, ownershipCheck: async () => 'owned', readyTimeoutMs: 8_000 });
+  const first = await startSessionGateway({ bin, dashboardPort, ownershipCheck: async () => 'owned', readyTimeoutMs: 8_000 });
   expect(first.ok, first.detail).toBe(true);
   cleanup.push(() => first.gateway!.close());
   const url = `http://127.0.0.1:${dashboardPort}`;
@@ -239,7 +239,7 @@ test('dashboard exposes only read-only routes and a second session keeps its pri
   expect((await fetch(`${url}/v1/models`)).status).toBe(403);
   expect((await fetch(`${url}/v1/compress`, { method: 'POST', body: '{}' })).status).toBe(403);
   expect((await fetch(`${url}/dashboard/settings`, { method: 'POST' })).status).toBe(403);
-  const second = await startCodexGateway({ bin, dashboardPort, ownershipCheck: async () => 'owned', readyTimeoutMs: 8_000 });
+  const second = await startSessionGateway({ bin, dashboardPort, ownershipCheck: async () => 'owned', readyTimeoutMs: 8_000 });
   expect(second.ok, second.detail).toBe(true);
   cleanup.push(() => second.gateway!.close());
   expect(second.warning).toContain('dashboard may show another session');
@@ -260,7 +260,7 @@ test('the dashboard yields the shared port when a proxy start claims it', async 
   const shared = await freePort();
   const dedicated = await freePort();
   const moves: string[] = [];
-  const started = await startCodexGateway({
+  const started = await startSessionGateway({
     bin: fakeHeadroom(dir),
     dashboardPort: shared,
     dashboardYieldPort: dedicated,
@@ -287,7 +287,7 @@ test('a claim from a dead start never moves the dashboard', async () => {
   vi.stubEnv('TERSIO_HOME', home);
   const shared = await freePort();
   const dedicated = await freePort();
-  const started = await startCodexGateway({
+  const started = await startSessionGateway({
     bin: fakeHeadroom(dir),
     dashboardPort: shared,
     dashboardYieldPort: dedicated,
@@ -310,7 +310,7 @@ test('a claim for another proxy port never moves the dashboard', async () => {
   vi.stubEnv('TERSIO_HOME', home);
   const shared = await freePort();
   const dedicated = await freePort();
-  const started = await startCodexGateway({
+  const started = await startSessionGateway({
     bin: fakeHeadroom(dir),
     dashboardPort: shared,
     dashboardYieldPort: dedicated,
@@ -336,7 +336,7 @@ test('a taken dashboard port starts the dashboard on the yield port', async () =
   const blocker = net.createServer();
   await new Promise<void>((resolve) => blocker.listen(shared, '127.0.0.1', () => resolve()));
   cleanup.push(async () => new Promise<void>((resolve) => blocker.close(() => resolve())));
-  const started = await startCodexGateway({
+  const started = await startSessionGateway({
     bin: fakeHeadroom(dir),
     dashboardPort: shared,
     dashboardYieldPort: dedicated,
@@ -439,7 +439,7 @@ test('a claim older than any start cannot move the dashboard even with a live pi
   vi.stubEnv('TERSIO_HOME', home);
   const shared = await freePort();
   const dedicated = await freePort();
-  const started = await startCodexGateway({
+  const started = await startSessionGateway({
     bin: fakeHeadroom(dir),
     dashboardPort: shared,
     dashboardYieldPort: dedicated,
@@ -471,7 +471,7 @@ test('a move with both ports taken reports the lost dashboard', async () => {
   const shared = await freePort();
   const dedicated = await freePort();
   const warnings: string[] = [];
-  const started = await startCodexGateway({
+  const started = await startSessionGateway({
     bin: fakeHeadroom(dir),
     dashboardPort: shared,
     dashboardYieldPort: dedicated,

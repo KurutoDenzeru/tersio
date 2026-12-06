@@ -1,5 +1,6 @@
 // Session-only Headroom compressor. A dedicated child serves one private transport; this process
-// owns it, and the OMP payload hook calls it without replacing providers. No models.yml route, no backups.
+// owns it, and a host's provider-payload hook calls it without replacing providers. No route edits,
+// no backups, and no knowledge of which host is asking.
 import { execFile, execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { spawn } from 'node:child_process';
@@ -13,7 +14,7 @@ import path from 'node:path';
 import { withResolvers } from './utils.ts';
 import { headroomProxyPortClaimed, registerSessionGatewayChild, unregisterSessionGatewayChild } from './headroom-proxy.ts';
 
-export interface CodexGateway {
+export interface SessionGateway {
   childPid: number;
   /** Compress through the owned child without exposing inference forwarding. */
   compress(payload: Record<string, unknown>, model: string, signal?: AbortSignal, sessionId?: string): Promise<Record<string, unknown>>;
@@ -25,11 +26,11 @@ export interface CodexGateway {
   close(): Promise<void>;
 }
 
-export interface CodexGatewayResult {
+export interface SessionGatewayResult {
   ok: boolean;
   detail: string;
   warning?: string;
-  gateway?: CodexGateway;
+  gateway?: SessionGateway;
 }
 
 export type ConnectionOwnership = 'owned' | 'unowned' | 'unverifiable';
@@ -41,7 +42,7 @@ export interface PortTuple {
   remotePort: number;
 }
 
-export interface CodexGatewayOptions {
+export interface SessionGatewayOptions {
   bin: string;
   /** Test seam; production OMP uses a private child transport. */
   transport?: 'uds' | 'tcp';
@@ -307,7 +308,7 @@ function copyResponseHeaders(response: IncomingMessage): http.OutgoingHttpHeader
 }
 
 
-export async function startCodexGateway(options: CodexGatewayOptions): Promise<CodexGatewayResult> {
+export async function startSessionGateway(options: SessionGatewayOptions): Promise<SessionGatewayResult> {
   // TCP loopback on a random port: own endpoint for inference, and Headroom's dashboard settings
   // still see a loopback peer when the bridge on the shared port forwards to it.
   const transport = options.transport ?? 'tcp';
@@ -459,7 +460,7 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
   };
 
 
-  const compress: CodexGateway['compress'] = async (payload, model, signal, sessionId) => {
+  const compress: SessionGateway['compress'] = async (payload, model, signal, sessionId) => {
     signal?.throwIfAborted();
     const deadline = AbortSignal.timeout(15_000);
     const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -681,7 +682,7 @@ export async function startCodexGateway(options: CodexGatewayOptions): Promise<C
   // The diagnostic pipe must not keep an otherwise finished OMP process alive.
   (child.stderr as (typeof child.stderr & { unref?: () => void }))?.unref?.();
 
-  const gateway: CodexGateway = {
+  const gateway: SessionGateway = {
     childPid: child.pid ?? 0,
     compress,
     alive: () => child.exitCode === null && child.signalCode === null,

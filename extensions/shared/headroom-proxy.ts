@@ -248,6 +248,11 @@ export function headroomHostDurable(host: string): boolean {
   return hostCap(host)?.headroomDurable === true;
 }
 
+/** True when Headroom reaches the host through a session-scoped local gateway, so no provider line moves. */
+export function headroomHostGateway(host: string): boolean {
+  return hostCap(host)?.headroomGateway === true;
+}
+
 /** omp's agent state directory, honoring the relocation variable headroom's own helper reads. */
 export function ompAgentDir(): string {
   const dir = resolveOmpAgentDir();

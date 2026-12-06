@@ -47,7 +47,7 @@ export const TREE_FILES: readonly string[] = [
   'shared/headroom-routing.ts',
   'shared/headroom-routes.ts',
   'shared/headroom-runtime.ts',
-  'shared/headroom-codex-gateway.ts',
+  'shared/headroom-session-gateway.ts',
   'shared/jsonc-edit.ts',
   'shared/host-caps.ts',
   'shared/mcp-config.ts',
