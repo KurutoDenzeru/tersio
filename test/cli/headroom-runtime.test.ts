@@ -28,6 +28,22 @@ function isolatedEnv(home: string, executablePath: string): NodeJS.ProcessEnv {
   return { HOME: home, USERPROFILE: home, TERSIO_HOME: path.join(home, '.tersio'), PATH: executablePath };
 }
 
+/** Everything the process can see right now, as a value that survives a later in-place rewrite. */
+function snapshotEnv(): NodeJS.ProcessEnv {
+  return { ...process.env };
+}
+
+/**
+ * Replace the environment in place and hand back the previous one.
+ * Assigning `process.env` swaps only the JS object: a child process keeps the
+ * inherited block, so the fixture PATH carrying the fake tools never reaches it.
+ */
+function useEnv(next: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const previous = snapshotEnv();
+  for (const name of Object.keys(process.env)) delete process.env[name];
+  Object.assign(process.env, next);
+  return previous;
+}
 
 describe('headroom runtime', () => {
   const before = process.env.TERSIO_HEADROOM_PROXY_URL;
@@ -123,7 +139,7 @@ describe('headroom runtime', () => {
 
   test.skipIf(process.platform === 'win32')('a shell that only mentions the pattern is not counted as a proxy', async () => {
     await withHome(async (home) => {
-      const previousEnv = process.env;
+      const previousEnv = snapshotEnv();
       const shell = spawn('/bin/sh', ['-c', 'read line', 'headroom proxy'], {
         stdio: ['pipe', 'ignore', 'ignore'],
         env: {},
@@ -133,11 +149,11 @@ describe('headroom runtime', () => {
         const dir = path.join(home, 'bin');
         mkdirSync(dir, { recursive: true });
         writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${shell.pid}\n`, { mode: 0o700 });
-        process.env = isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`);
+        useEnv(isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`));
         expect(headroomProxyPids()).toEqual([]);
       } finally {
         shell.kill('SIGKILL');
-        process.env = previousEnv;
+        useEnv(previousEnv);
       }
     });
   });
@@ -238,7 +254,7 @@ describe('headroom runtime', () => {
 
 test.skipIf(process.platform === 'win32')('finds module and console-script proxy launchers', async () => {
   await withHome(async (home) => {
-    const previousEnv = process.env;
+    const previousEnv = snapshotEnv();
     const env = { PATH: previousEnv.PATH };
     const moduleProxy = spawn('python3', [
       '-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', '65000',
@@ -252,7 +268,7 @@ test.skipIf(process.platform === 'win32')('finds module and console-script proxy
       const dir = path.join(home, 'bin');
       mkdirSync(dir, { recursive: true });
       writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${moduleProxy.pid} ${scriptProxy.pid}\n`, { mode: 0o700 });
-      process.env = isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`);
+      useEnv(isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`));
       expect(headroomProxyPids()).toEqual([moduleProxy.pid, scriptProxy.pid]);
       expect(headroomProxyPids(65000)).toEqual([moduleProxy.pid]);
       expect(headroomProxyPids(65001)).toEqual([scriptProxy.pid]);
@@ -261,14 +277,14 @@ test.skipIf(process.platform === 'win32')('finds module and console-script proxy
     } finally {
       moduleProxy.kill('SIGKILL');
       scriptProxy.kill('SIGKILL');
-      process.env = previousEnv;
+      useEnv(previousEnv);
     }
   });
 });
 
 test.skipIf(process.platform !== 'linux')('live Foundry target overrides the public Anthropic default', async () => {
   await withHome(async (home) => {
-    const previousEnv = process.env;
+    const previousEnv = snapshotEnv();
     const foundry = 'https://resource.services.ai.azure.com/anthropic';
     const proxy = spawn('python3', [
       '-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', '65000',
@@ -280,24 +296,24 @@ test.skipIf(process.platform !== 'linux')('live Foundry target overrides the pub
       const dir = path.join(home, 'bin');
       mkdirSync(dir, { recursive: true });
       writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${proxy.pid}\n`, { mode: 0o700 });
-      process.env = {
+      useEnv({
         ...isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`),
         TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:65000/',
-      };
+      });
       expect(liveHeadroomUpstreams(65000)?.anthropic).toBe(foundry);
       expect((await ensureHeadroomRuntime('unused', { anthropic: 'https://api.anthropic.com' })).ok).toBe(false);
       expect((await ensureHeadroomRuntime('unused', { anthropic: foundry })).ok).toBe(true);
     } finally {
       fetch.mockRestore();
       proxy.kill('SIGKILL');
-      process.env = previousEnv;
+      useEnv(previousEnv);
     }
   });
 });
 
 test.skipIf(process.platform !== 'linux')('an implicit Anthropic target is not assumed public for Copilot', async () => {
   await withHome(async (home) => {
-    const previousEnv = process.env;
+    const previousEnv = snapshotEnv();
     const proxy = spawn('python3', [
       '-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', '65000',
       '--openai-api-url', 'https://api.githubcopilot.com',
@@ -307,34 +323,34 @@ test.skipIf(process.platform !== 'linux')('an implicit Anthropic target is not a
       const dir = path.join(home, 'bin');
       mkdirSync(dir, { recursive: true });
       writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${proxy.pid}\n`, { mode: 0o700 });
-      process.env = isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`);
+      useEnv(isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`));
       expect(liveHeadroomUpstreams(65000, ['anthropic'])).toBeNull();
       expect(liveHeadroomUpstreams(65000, ['openai'])).toEqual({ openai: 'https://api.githubcopilot.com' });
     } finally {
       proxy.kill('SIGKILL');
-      process.env = previousEnv;
+      useEnv(previousEnv);
     }
   });
 });
 
 test.skipIf(process.platform === 'win32')('process discovery skips an exited PID', async () => {
   await withHome(async (home) => {
-    const previousEnv = process.env;
+    const previousEnv = snapshotEnv();
     try {
       const dir = path.join(home, 'bin');
       mkdirSync(dir, { recursive: true });
       writeFileSync(path.join(dir, 'pgrep'), '#!/bin/sh\nprintf "2147483647\\n"\n', { mode: 0o700 });
-      process.env = isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`);
+      useEnv(isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`));
       expect(inspectHeadroomProxyPids()).toEqual([]);
     } finally {
-      process.env = previousEnv;
+      useEnv(previousEnv);
     }
   });
 });
 
 test('startup checks OMP routes again after acquiring the lock', async () => {
   await withHome(async (home) => {
-    const previousEnv = process.env;
+    const previousEnv = snapshotEnv();
     const modelFile = path.join(home, '.omp', 'agent', 'models.json');
     let checks = 0;
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
@@ -345,16 +361,16 @@ test('startup checks OMP routes again after acquiring the lock', async () => {
       return { ok: false } as Response;
     });
     try {
-      process.env = {
+      useEnv({
         ...isolatedEnv(home, previousEnv.PATH ?? ''),
         TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:9911/',
-      };
+      });
       const result = await ensureHeadroomRuntime('unused');
       expect(result.ok).toBe(false);
       expect(result.detail).toContain('OMP still has Headroom proxy routes');
     } finally {
       fetch.mockRestore();
-      process.env = previousEnv;
+      useEnv(previousEnv);
     }
   });
 }, 10_000);
@@ -377,7 +393,7 @@ test.skipIf(process.platform === 'win32').each([
   { kind: 'new start', readyAfter: 5 },
 ])('readiness race verifies live upstream after $kind', async ({ kind, readyAfter }) => {
   await withHome(async (home) => {
-    const previousEnv = process.env;
+    const previousEnv = snapshotEnv();
     const port = 49139;
     const actual = 'https://actual.example/v1';
     const proxy = spawn('python3', [
@@ -392,11 +408,11 @@ test.skipIf(process.platform === 'win32').each([
       mkdirSync(dir, { recursive: true });
       const condition = kind === 'new start' ? `[ -f "${detected}" ] || exit 1\n` : '';
       writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\n${condition}echo ${proxy.pid}\n`, { mode: 0o700 });
-      process.env = {
+      useEnv({
         ...isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`),
         TERSIO_HEADROOM_PROXY_URL: `http://127.0.0.1:${port}/`,
         TERSIO_HEADROOM_WAIT_MS: '1000',
-      };
+      });
       if (kind === 'held lock') {
         mkdirSync(process.env.TERSIO_HOME!, { recursive: true });
         writeFileSync(path.join(process.env.TERSIO_HOME!, 'headroom-start.lock'), `${process.pid}:fixture`);
@@ -418,21 +434,21 @@ test.skipIf(process.platform === 'win32').each([
     } finally {
       restoreFetch();
       proxy.kill('SIGKILL');
-      process.env = previousEnv;
+      useEnv(previousEnv);
     }
   });
 }, 10_000);
 
 test.skipIf(process.platform === 'win32')('a failed process scan cannot start a second proxy', async () => {
   await withHome(async (home) => {
-    const previousEnv = process.env;
+    const previousEnv = snapshotEnv();
     const dir = path.join(home, 'bin');
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'pgrep'), '#!/bin/sh\nexit 2\n', { mode: 0o700 });
-    process.env = {
+    useEnv({
       ...isolatedEnv(home, dir),
       TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:1/',
-    };
+    });
     const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
     try {
       const result = await ensureHeadroomRuntime(path.join(dir, 'headroom'));
@@ -440,7 +456,7 @@ test.skipIf(process.platform === 'win32')('a failed process scan cannot start a 
       expect(result.detail).toContain('cannot inspect running headroom proxies safely');
     } finally {
       fetch.mockRestore();
-      process.env = previousEnv;
+      useEnv(previousEnv);
     }
   });
 });
@@ -539,7 +555,7 @@ test.skipIf(process.platform === 'win32')(
     const log = path.join(home, 'starts.jsonl');
     const done = path.join(home, 'finished');
     const binary = path.join(binDir, 'headroom');
-    const previousEnv = process.env;
+    const previousEnv = snapshotEnv();
     type Start = { args: string[]; env: Record<string, string> };
     const starts = (): Start[] =>
       existsSync(log)
@@ -596,14 +612,14 @@ if (args.includes('--hold')) {
 `,
         { mode: 0o700 },
       );
-      process.env = {
+      useEnv({
         ...isolatedEnv(home, `${binDir}${path.delimiter}${previousEnv.PATH ?? ''}`),
         TERSIO_HEADROOM_WAIT_MS: '120',
         TERSIO_HEADROOM_PROXY_URL: `http://127.0.0.1:${port}/`,
         HEADROOM_TELEMETRY: 'on',
         HEADROOM_BEACON: 'on',
         DO_NOT_TRACK: '0',
-      };
+      });
       const oldUpstream = 'http://127.0.0.1:3424/v1';
       const requestedUpstream = 'http://127.0.0.1:3425/v1';
       const profiles = ['newer', 'older'].map((profile, index) => {
@@ -627,7 +643,11 @@ if (args.includes('--hold')) {
         return { file, manifest };
       });
 
+      // Two stub launches run in sequence before the port answers, so the first start needs a budget
+      // that survives a loaded runner. One 120ms poll covered a single spawn and nothing more.
+      process.env.TERSIO_HEADROOM_WAIT_MS = '4000';
       const started = await ensureHeadroomRuntime(binary, { openai: requestedUpstream });
+      process.env.TERSIO_HEADROOM_WAIT_MS = '120';
       expect(started.ok).toBe(false);
       expect(started.detail).toContain('upstreams could not be inspected');
       expect(starts().map((start) => start.env.PROFILE_ID)).toEqual(['newer', 'older']);
@@ -688,7 +708,7 @@ if (args.includes('--hold')) {
       const closed = once(server, 'close');
       server.close();
       await closed;
-      process.env = previousEnv;
+      useEnv(previousEnv);
       rmSync(home, { recursive: true, force: true });
     }
   },
@@ -697,7 +717,7 @@ if (args.includes('--hold')) {
 
 test.skipIf(process.platform === 'win32')('a session child and its bridge do not block the proxy start', async () => {
   await withHome(async (home) => {
-    const previousEnv = process.env;
+    const previousEnv = snapshotEnv();
     const reservation = http.createServer();
     await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
     const port = (reservation.address() as { port: number }).port;
@@ -731,11 +751,11 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 `, { mode: 0o700 });
     try {
       await Promise.all([once(child, 'spawn'), new Promise<void>((resolve) => bridge.listen(port, '127.0.0.1', resolve))]);
-      process.env = {
+      useEnv({
         ...isolatedEnv(home, `${binDir}${path.delimiter}${previousEnv.PATH ?? ''}`),
         TERSIO_HEADROOM_PROXY_URL: `http://127.0.0.1:${port}/`,
         TERSIO_HEADROOM_WAIT_MS: '6000',
-      };
+      });
       mkdirSync(process.env.TERSIO_HOME!, { recursive: true });
       mkdirSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children'), { recursive: true });
       writeFileSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children', String(child.pid)), '');
@@ -759,7 +779,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     } finally {
       bridge.close();
       child.kill('SIGKILL');
-      process.env = previousEnv;
+      useEnv(previousEnv);
     }
   });
 }, 30_000);
