@@ -216,7 +216,7 @@ test.skipIf(!sqliteAvailable())('Headroom reads the OMP model catalog from the a
       sqliteExec(
         path.join(dir, 'models.db'),
         `create table model_cache (provider_id text, models text);
-         insert into model_cache values ('example', '[{\"id\":\"demo\",\"api\":\"openai-completions\",\"baseUrl\":\"https://${host}.test/v1\"}]');`,
+         insert into model_cache values ('example', '[{"id":"demo","api":"openai-completions","baseUrl":"https://${host}.test/v1"}]');`,
       );
     };
     seed(agentDir, 'profile');
