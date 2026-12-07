@@ -69,8 +69,8 @@ function childEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
-    if (/^HEADROOM_/.test(key) && key !== 'HEADROOM_ALLOWED_BASE_URLS') continue;
-    if (/^(OPENAI|ANTHROPIC|GEMINI|VERTEX|CLOUDCODE)_TARGET_/.test(key)) continue;
+    if (key.startsWith('HEADROOM_') && key !== 'HEADROOM_ALLOWED_BASE_URLS') continue;
+    if (['OPENAI', 'ANTHROPIC', 'GEMINI', 'VERTEX', 'CLOUDCODE'].some((prefix) => key.startsWith(`${prefix}_TARGET_`))) continue;
     env[key] = value;
   }
   env.HEADROOM_TELEMETRY = 'off';
@@ -164,7 +164,7 @@ function procAddress(address: string, port: number): string | null {
   const ipv4 = address.replace(/^::ffff:/i, '').split('.');
   if (ipv4.length !== 4 || ipv4.some((part) => !/^\d+$/.test(part) || Number(part) > 255)) return null;
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  const bytes = ipv4.map((part) => Number(part).toString(16).padStart(2, '0')).reverse().join('').toUpperCase();
+  const bytes = ipv4.map((part) => Number(part).toString(16).padStart(2, '0')).toReversed().join('').toUpperCase();
   return `${bytes}:${port.toString(16).padStart(4, '0').toUpperCase()}`;
 }
 
@@ -514,66 +514,66 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
   let dashboardClosing: Promise<void> = Promise.resolve();
   const sharedDashboardPort = options.dashboardPort;
   let dashboardPort = options.dashboardPort;
+  const handleDashboard = (request: http.IncomingMessage, response: http.ServerResponse): void => {
+    response.setHeader('connection', 'close');
+    response.setHeader('x-tersio-omp-dashboard', '1');
+    let url: URL;
+    try {
+      url = new URL(request.url ?? '/', 'http://localhost');
+    } catch {
+      response.writeHead(400).end();
+      return;
+    }
+    // DNS rebinding and cross-site writes: the bridge only serves the local dashboard.
+    const hostname = (request.headers.host ?? '').replace(/:\d+$/, '');
+    const loopbackHost = hostname === 'localhost' || hostname === '127.0.0.1';
+    const origin = request.headers.origin;
+    const loopbackOrigin = origin === undefined || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin);
+    const read = request.method === 'GET' && (url.pathname === '/dashboard' || url.pathname.startsWith('/dashboard/') ||
+      ['/health', '/settings', '/settings/schema', '/stats', '/stats-lifetime', '/stats-history'].includes(url.pathname));
+    const write = request.method === 'POST' && loopbackOrigin && ['/settings', '/settings/apply'].includes(url.pathname);
+    if (!loopbackHost || !(read || write) || url.pathname.includes('%')) {
+      response.writeHead(403).end();
+      return;
+    }
+    void connectChild().then((connected) => {
+      if ('error' in connected) {
+        response.writeHead(502).end();
+        return;
+      }
+      const agent = new http.Agent({ keepAlive: false });
+      agent.createConnection = () => connected.socket;
+      const headers: http.OutgoingHttpHeaders = {};
+      if (write) {
+        for (const name of ['content-type', 'content-length']) {
+          const value = request.headers[name];
+          if (value !== undefined) headers[name] = value;
+        }
+      }
+      const outgoing = http.request(
+        { ...connectOptions(`${url.pathname}${url.search}`, request.method ?? 'GET'), agent, headers },
+        (incoming) => {
+          response.writeHead(incoming.statusCode ?? 502, copyResponseHeaders(incoming));
+          incoming.pipe(response);
+        },
+      );
+      outgoing.on('error', () => {
+        if (!response.headersSent) response.writeHead(502);
+        response.end();
+      });
+      connected.socket.resume();
+      if (write) request.pipe(outgoing);
+      else outgoing.end();
+    }).catch(() => response.writeHead(502).end());
+  };
   const openDashboard = async (): Promise<string | undefined> => {
     await dashboardClosing;
     if (dashboard || dashboardPort === undefined) return undefined;
-    const handleDashboard = (request: http.IncomingMessage, response: http.ServerResponse): void => {
-      response.setHeader('connection', 'close');
-      response.setHeader('x-tersio-omp-dashboard', '1');
-      let url: URL;
-      try {
-        url = new URL(request.url ?? '/', 'http://localhost');
-      } catch {
-        response.writeHead(400).end();
-        return;
-      }
-      // DNS rebinding and cross-site writes: the bridge only serves the local dashboard.
-      const hostname = (request.headers.host ?? '').replace(/:\d+$/, '');
-      const loopbackHost = hostname === 'localhost' || hostname === '127.0.0.1';
-      const origin = request.headers.origin;
-      const loopbackOrigin = origin === undefined || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin);
-      const read = request.method === 'GET' && (url.pathname === '/dashboard' || url.pathname.startsWith('/dashboard/') ||
-        ['/health', '/settings', '/settings/schema', '/stats', '/stats-lifetime', '/stats-history'].includes(url.pathname));
-      const write = request.method === 'POST' && loopbackOrigin && ['/settings', '/settings/apply'].includes(url.pathname);
-      if (!loopbackHost || !(read || write) || url.pathname.includes('%')) {
-        response.writeHead(403).end();
-        return;
-      }
-      void connectChild().then((connected) => {
-        if ('error' in connected) {
-          response.writeHead(502).end();
-          return;
-        }
-        const agent = new http.Agent({ keepAlive: false });
-        agent.createConnection = () => connected.socket;
-        const headers: http.OutgoingHttpHeaders = {};
-        if (write) {
-          for (const name of ['content-type', 'content-length']) {
-            const value = request.headers[name];
-            if (value !== undefined) headers[name] = value;
-          }
-        }
-        const outgoing = http.request(
-          { ...connectOptions(`${url.pathname}${url.search}`, request.method ?? 'GET'), agent, headers },
-          (incoming) => {
-            response.writeHead(incoming.statusCode ?? 502, copyResponseHeaders(incoming));
-            incoming.pipe(response);
-          },
-        );
-        outgoing.on('error', () => {
-          if (!response.headersSent) response.writeHead(502);
-          response.end();
-        });
-        connected.socket.resume();
-        if (write) request.pipe(outgoing);
-        else outgoing.end();
-      }).catch(() => response.writeHead(502).end());
-    };
-    const listen = async (port: number): Promise<NodeJS.ErrnoException | null> => {
+    const listen = async (listenPort: number): Promise<NodeJS.ErrnoException | null> => {
       const server = http.createServer(handleDashboard);
       const error = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
         server.once('error', resolve);
-        server.listen(port, '127.0.0.1', () => resolve(null));
+        server.listen(listenPort, '127.0.0.1', () => resolve(null));
       });
       if (error) return error;
       dashboard = server;

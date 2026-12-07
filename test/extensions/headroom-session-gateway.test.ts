@@ -135,22 +135,22 @@ test('compression fails closed on unusable results and cancellation', async () =
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const gate = await gateway(fakeHeadroom(dir));
   for (const model of ['http-error', 'invalid-json', 'wrong-shape', 'obligation', 'headers', 'wrong-model', 'invalid-body', 'invalid-messages']) {
-    await expect(gate.compress({ model, messages: [] }, 'fallback')).rejects.toThrow();
+    await expect(gate.compress({ model, messages: [] }, 'fallback')).rejects.toThrow(/^Headroom: /);
   }
   await expect(gate.compress({ messages: [], input: [] }, 'fallback')).rejects.toThrow('ambiguous');
   const aborted = new AbortController();
   aborted.abort();
-  await expect(gate.compress({ messages: [] }, 'fallback', aborted.signal)).rejects.toThrow();
+  await expect(gate.compress({ messages: [] }, 'fallback', aborted.signal)).rejects.toThrow(/abort/i);
   const pending = new AbortController();
   const waitStarted = path.join(dir, 'wait-started');
-  const request = gate.compress({ model: 'wait', messages: [] }, 'fallback', pending.signal);
+  const waiting = gate.compress({ model: 'wait', messages: [] }, 'fallback', pending.signal);
   await vi.waitFor(() => expect(existsSync(waitStarted)).toBe(true), { timeout: 20_000 });
   pending.abort();
-  await expect(request).rejects.toThrow();
+  await expect(waiting).rejects.toThrow(/abort/i);
   const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
   const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => nativeTimeout(50));
   try {
-    await expect(gate.compress({ model: 'wait', messages: [] }, 'fallback')).rejects.toThrow();
+    await expect(gate.compress({ model: 'wait', messages: [] }, 'fallback')).rejects.toThrow(/abort/i);
   } finally {
     timeout.mockRestore();
   }
@@ -274,7 +274,7 @@ test('the dashboard yields the shared port when a proxy start claims it', async 
     expect((await fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).status).toBe(200);
   }, { timeout: 10_000, interval: 200 });
   expect(moves).toEqual([`http://127.0.0.1:${dedicated}/dashboard/`]);
-  await expect(fetch(`http://127.0.0.1:${shared}/dashboard/`)).rejects.toThrow();
+  await expect(fetch(`http://127.0.0.1:${shared}/dashboard/`)).rejects.toThrow(/fetch failed|ECONNREFUSED/i);
 }, 30_000);
 
 test('a claim from a dead start never moves the dashboard', async () => {
@@ -297,7 +297,7 @@ test('a claim from a dead start never moves the dashboard', async () => {
   writeFileSync(path.join(home, 'headroom-proxy-request'), `999999:${shared}:${Date.now()}`);
   await new Promise((resolve) => setTimeout(resolve, 2_500));
   expect((await fetch(`http://127.0.0.1:${shared}/dashboard/`)).status).toBe(200);
-  await expect(fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).rejects.toThrow();
+  await expect(fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).rejects.toThrow(/fetch failed|ECONNREFUSED/i);
 }, 30_000);
 
 test('a claim for another proxy port never moves the dashboard', async () => {
@@ -320,7 +320,7 @@ test('a claim for another proxy port never moves the dashboard', async () => {
   writeFileSync(path.join(home, 'headroom-proxy-request'), `${process.pid}:${shared + 1}:${Date.now()}`);
   await new Promise((resolve) => setTimeout(resolve, 2_500));
   expect((await fetch(`http://127.0.0.1:${shared}/dashboard/`)).status).toBe(200);
-  await expect(fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).rejects.toThrow();
+  await expect(fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).rejects.toThrow(/fetch failed|ECONNREFUSED/i);
 }, 30_000);
 
 test('a taken dashboard port starts the dashboard on the yield port', async () => {
@@ -394,12 +394,12 @@ test('closing the transport kills an unresponsive child before the OMP 2000 ms h
   const started = performance.now();
   await gate.close();
   expect(performance.now() - started).toBeLessThan(2_000);
-  expect(() => process.kill(gate.childPid, 0)).toThrow();
+  expect(() => process.kill(gate.childPid, 0)).toThrow(/ESRCH/);
 }, 6_000);
 
 test('the Windows four-tuple check fails closed on ambiguity, errors and a foreign owner', async () => {
   const info = { localAddress: '127.0.0.1', localPort: 5000, remoteAddress: '127.0.0.1', remotePort: 6000 };
-  const run = (output: string) => vi.fn(async () => output);
+  const run = (output: string) => vi.fn<() => Promise<string>>(async () => output);
   expect(await windowsOwnershipCheck(info, 42, run('OWNED'), 'win32')).toBe('owned');
   expect(await windowsOwnershipCheck(info, 42, run('UNOWNED'), 'win32')).toBe('unowned');
   expect(await windowsOwnershipCheck(info, 42, run('AMBIGUOUS'), 'win32')).toBe('unverifiable');
@@ -486,7 +486,7 @@ test('a move with both ports taken reports the lost dashboard', async () => {
   await vi.waitFor(() => expect(warnings).toHaveLength(1), { timeout: 10_000, interval: 200 });
   expect(warnings[0]).toContain('dashboard stopped');
   // The claimed port must stay free for the proxy.
-  await expect(fetch(`http://127.0.0.1:${shared}/dashboard/`)).rejects.toThrow();
+  await expect(fetch(`http://127.0.0.1:${shared}/dashboard/`)).rejects.toThrow(/fetch failed|ECONNREFUSED/i);
 }, 30_000);
 
 test('the yield port search never returns the excluded port at the upper bound', () => {
