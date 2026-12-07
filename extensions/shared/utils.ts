@@ -1,8 +1,8 @@
 // Shared helpers for the installer and AI add-ons updater. Node built-ins only — must stay dependency-free.
 
-import {createHash} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
-import {accessSync, constants, createWriteStream, existsSync, mkdirSync, renameSync, statSync} from 'node:fs';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { accessSync, constants, createWriteStream, existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import https from 'node:https';
 import os from 'node:os';
@@ -141,7 +141,10 @@ export function ompPluginsDir(): string | null {
   if (!agentDir) return null;
   const root = path.join(homeDir(), process.env.PI_CONFIG_DIR || '.omp');
   const hostProfile = ompHostProfile();
-  const profile = hostProfile !== undefined ? hostProfile : (ompMcpProfileArg() ?? (process.env.OMP_PROFILE ?? process.env.PI_PROFILE)?.trim());
+  const profile =
+    hostProfile !== undefined
+      ? hostProfile
+      : (ompMcpProfileArg() ?? (process.env.OMP_PROFILE ?? process.env.PI_PROFILE)?.trim());
   const configRoot = profile && profile !== 'default' ? path.join(root, 'profiles', profile) : root;
   const dataDir = ompAgentDataDir(agentDir);
   return path.join(dataDir === agentDir ? configRoot : dataDir, 'plugins');
@@ -376,25 +379,25 @@ export function codexPresent(): boolean {
   const markers =
     process.platform === 'darwin'
       ? [
-        '/Applications/ChatGPT.app',
-        path.join(home, 'Applications', 'ChatGPT.app'),
-        '/Applications/Codex.app',
-        path.join(home, 'Applications', 'Codex.app'),
-        path.join(home, 'Library', 'Application Support', 'ChatGPT'),
-      ]
+          '/Applications/ChatGPT.app',
+          path.join(home, 'Applications', 'ChatGPT.app'),
+          '/Applications/Codex.app',
+          path.join(home, 'Applications', 'Codex.app'),
+          path.join(home, 'Library', 'Application Support', 'ChatGPT'),
+        ]
       : process.platform === 'win32'
         ? [
-          path.join(local, 'Programs', 'ChatGPT'),
-          path.join(local, 'Programs', 'Codex'),
-          path.join(home, 'AppData', 'Roaming', 'ChatGPT'),
-        ]
+            path.join(local, 'Programs', 'ChatGPT'),
+            path.join(local, 'Programs', 'Codex'),
+            path.join(home, 'AppData', 'Roaming', 'ChatGPT'),
+          ]
         : [
-          '/opt/ChatGPT',
-          '/opt/Codex',
-          '/usr/lib/chatgpt',
-          path.join(home, '.local', 'share', 'ChatGPT'),
-          path.join(home, '.config', 'ChatGPT'),
-        ];
+            '/opt/ChatGPT',
+            '/opt/Codex',
+            '/usr/lib/chatgpt',
+            path.join(home, '.local', 'share', 'ChatGPT'),
+            path.join(home, '.config', 'ChatGPT'),
+          ];
   return markers.some((marker) => existsSync(marker));
 }
 
@@ -409,7 +412,7 @@ export function openCommand(target: string): [string, string[]] {
 // Walk up to the nearest package.json; identical for the source and compiled trees.
 export function findPackageRoot(fromDir: string): string {
   let dir = fromDir;
-  for (; ;) {
+  for (;;) {
     if (existsSync(path.join(dir, 'package.json'))) return dir;
     const parent = path.dirname(dir);
     if (parent === dir) throw new Error('package root not found');
@@ -654,7 +657,7 @@ export async function fileContains(filePath: string, needleText: string): Promis
   } catch {
     return false;
   } finally {
-    await handle?.close().catch(() => { });
+    await handle?.close().catch(() => {});
   }
 }
 
