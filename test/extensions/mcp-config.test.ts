@@ -705,7 +705,7 @@ test('OpenCode removal leaves every file untouched when staging fails', () => {
       failure.mockRestore();
     }
     expect(files.map((file) => readFileSync(file, 'utf8'))).toEqual(contents);
-    expect(fs.readdirSync(dir).sort()).toEqual(['opencode.json', 'opencode.jsonc']);
+    expect(fs.readdirSync(dir).toSorted()).toEqual(['opencode.json', 'opencode.jsonc']);
   });
 });
 
@@ -729,7 +729,7 @@ test('OpenCode removal rolls back earlier files if a later replacement fails', (
       failure.mockRestore();
     }
     expect(files.map((file) => readFileSync(file, 'utf8'))).toEqual(contents);
-    expect(fs.readdirSync(dir).sort()).toEqual(['opencode.json', 'opencode.jsonc']);
+    expect(fs.readdirSync(dir).toSorted()).toEqual(['opencode.json', 'opencode.jsonc']);
   });
 });
 
