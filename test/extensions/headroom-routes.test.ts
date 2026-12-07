@@ -575,7 +575,7 @@ test('dashboard refuses runtime and route starts but still restores an OMP route
     mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'models.yml');
     writeFileSync(file, 'providers:\n  commandcode:\n    # tersio-headroom-upstream: https://provider.example/v1\n    baseUrl: http://127.0.0.1:8787/v1\n');
-    const ensureRuntime = vi.fn(async () => ({ ok: true, detail: 'started' }));
+    const ensureRuntime = vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'started' }));
     const responses: Array<{ code: number; body: Record<string, unknown> }> = [];
     let body: Record<string, unknown> = {};
     const ctx: HeadroomRouteCtx = {

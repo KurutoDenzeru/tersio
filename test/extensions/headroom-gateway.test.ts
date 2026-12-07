@@ -120,7 +120,7 @@ test('all profile routes can be restored without touching a manual route', () =>
     writeFileSync(files[1]!, managed('https://work.test/v1'));
     const manual = 'providers:\n  other:\n    baseUrl: "http://localhost:8787/v1"\n';
     writeFileSync(files[2]!, manual);
-    expect(ompRoutedModelsFiles(8787).sort()).toEqual([...files].sort());
+    expect(ompRoutedModelsFiles(8787).toSorted()).toEqual(files.toSorted());
     for (const file of ompProfileModelsFiles()) restoreOmpGateway(8787, file);
     expect(readFileSync(files[0]!, 'utf8')).toContain('baseUrl: https://default.test/v1');
     expect(readFileSync(files[1]!, 'utf8')).toContain('baseUrl: https://work.test/v1');

@@ -37,9 +37,9 @@ afterEach(() => vi.unstubAllEnvs());
 vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../extensions/shared/headroom-runtime.ts')>()),
   liveHeadroomUpstreams: () => null,
-  ensureHeadroomRuntime: vi.fn(async () => ({ ok: true, detail: 'fixture' })),
-  touchHeadroomLease: vi.fn(),
-  releaseHeadroomLease: vi.fn(async () => ({ ok: true, detail: 'fixture' })),
+  ensureHeadroomRuntime: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'fixture' })),
+  touchHeadroomLease: vi.fn<() => void>(),
+  releaseHeadroomLease: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'fixture' })),
 }));
 
 type CommandHandler = (args: string, ctx: TestCtx) => Promise<void>;

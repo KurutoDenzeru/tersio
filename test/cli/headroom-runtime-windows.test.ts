@@ -13,7 +13,7 @@ import { withHome } from '../helpers/env.ts';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
-  return { ...actual, execFileSync: vi.fn(), spawn: vi.fn() };
+  return { ...actual, execFileSync: vi.fn<(...args: unknown[]) => string>(), spawn: vi.fn<(...args: unknown[]) => ChildProcess>() };
 });
 
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -138,8 +138,8 @@ test('a fresh Windows start accepts its inspected requested upstream', async () 
       mockProcesses(() => ++scans === 1 ? [] : [31], () =>
         '"C:\\Headroom\\headroom.exe" proxy --port=9911 --openai-api-url="https://actual.example/v1"');
       vi.mocked(spawn).mockReturnValue({
-        on: vi.fn(),
-        unref: vi.fn(),
+        on: vi.fn<() => void>(),
+        unref: vi.fn<() => void>(),
         exitCode: null,
         signalCode: null,
       } as unknown as ChildProcess);
@@ -170,7 +170,7 @@ test('a secret environment URL is never copied into startup arguments', async ()
       vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({ ok: ++checks >= 5 }) as Response);
       mockProcesses(() => [], () => '');
       vi.mocked(spawn).mockReturnValue({
-        on: vi.fn(), unref: vi.fn(), exitCode: null, signalCode: null,
+        on: vi.fn<() => void>(), unref: vi.fn<() => void>(), exitCode: null, signalCode: null,
       } as unknown as ChildProcess);
       const result = await ensureHeadroomRuntime('fixture-headroom.exe');
       expect(result.ok, result.detail).toBe(true);
@@ -235,8 +235,8 @@ test('a failed post-exit scan cannot start the next deployment', async () => {
         throw new Error('process scan unavailable');
       }, () => '');
       vi.mocked(spawn).mockReturnValue({
-        on: vi.fn(),
-        unref: vi.fn(),
+        on: vi.fn<() => void>(),
+        unref: vi.fn<() => void>(),
         exitCode: 1,
         signalCode: null,
       } as unknown as ChildProcess);
