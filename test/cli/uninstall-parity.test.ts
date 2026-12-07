@@ -17,12 +17,12 @@ import { withHome } from '../helpers/env.ts';
 
 const controls = vi.hoisted(() => ({
   pids: vi.fn<() => number[] | null>(() => []),
-  up: vi.fn(async () => false),
-  exec: vi.fn(async () => ({ stdout: '', stderr: '' })),
+  up: vi.fn<() => Promise<boolean>>(async () => false),
+  exec: vi.fn<() => Promise<{ stdout: string; stderr: string }>>(async () => ({ stdout: '', stderr: '' })),
   hosts: vi.fn<() => HostsModule.HostEntry[]>(() => []),
-  log: vi.fn(),
-  codexRestore: vi.fn(async () => ({ ok: true, detail: 'restored' })),
-  claudeRestore: vi.fn(async () => ({ ok: true, detail: 'restored' })),
+  log: vi.fn<() => void>(),
+  codexRestore: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'restored' })),
+  claudeRestore: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'restored' })),
   failMcp: false,
 }));
 
