@@ -171,12 +171,12 @@ function mcpState(host: string): {
       if (Object.hasOwn(data, 'disabledServers')) disabledSource = file;
     }
   }
-  const entry = server && typeof server === 'object' && !Array.isArray(server)
+  const serverEntry = server && typeof server === 'object' && !Array.isArray(server)
     ? server as Record<string, unknown>
     : null;
   const disabledByList = Array.isArray(disabledServers) && disabledServers.includes(SERVER);
   const enabledByList = Array.isArray(enabledServers) && enabledServers.includes(SERVER);
-  const disabled = present && (disabledByList || (entry?.enabled === false && !enabledByList));
+  const disabled = present && (disabledByList || (serverEntry?.enabled === false && !enabledByList));
   return {
     server,
     present,
