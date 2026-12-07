@@ -694,9 +694,10 @@ function computeDoctorRows(): DoctorRow[] {
     if (!tersioMcpConfigured(host.id)) {
       warning(
         `${host.label} MCP`,
-        (host.id === 'opencode' ? 'global config: ' : '') + (tersioMcpSupported(host.id)
-          ? `MCP server not wired — tersio install --host ${host.id}`
-          : 'MCP entry missing from the bundle patch'),
+        (host.id === 'opencode' ? 'global config: ' : '') +
+          (tersioMcpSupported(host.id)
+            ? `MCP server not wired — tersio install --host ${host.id}`
+            : 'MCP entry missing from the bundle patch'),
         host.id,
       );
     }
@@ -760,7 +761,9 @@ function computeDoctorRows(): DoctorRow[] {
     addon(
       '🧠 Ponytail',
       ponytailVer !== null,
-      ponytailVer && ponytailAge && ponytailAt ? `${ponytailVer} (updated ${ponytailAge} · ${ponytailAt})` : ponytailPkg,
+      ponytailVer && ponytailAge && ponytailAt
+        ? `${ponytailVer} (updated ${ponytailAge} · ${ponytailAt})`
+        : ponytailPkg,
     );
   }
   const tree = checkHostTrees(
@@ -807,9 +810,7 @@ type SaveDefaultsResult =
   | { ok: true; profile: Record<string, unknown>; warning?: string }
   | { ok: false; error: string };
 
-function saveDefaults(
-  body: Record<string, unknown>,
-): Promise<SaveDefaultsResult> {
+function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult> {
   const run = async (): Promise<SaveDefaultsResult> => {
     const HOST_SCOPES = ['omp', 'pi', 'opencode', 'pig', 'dsh', 'codex', 'claude'] as const;
     const hostScope =
@@ -1587,29 +1588,29 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       const body = file
         ? readSessionTrace(file)
         : {
-          sessionFile: '',
-          project: '',
-          title: '',
-          cwd: '',
-          startedAt: 0,
-          endedAt: 0,
-          tracks: [],
-          markers: [],
-          summary: {
-            wallMs: 0,
-            modelMs: 0,
-            toolMs: 0,
-            idleMs: 0,
-            turns: 0,
-            requests: 0,
-            toolCalls: 0,
-            agents: 0,
-            totalTokens: 0,
-            costUsd: 0,
-          },
-          toolStats: [],
-          truncated: false,
-        };
+            sessionFile: '',
+            project: '',
+            title: '',
+            cwd: '',
+            startedAt: 0,
+            endedAt: 0,
+            tracks: [],
+            markers: [],
+            summary: {
+              wallMs: 0,
+              modelMs: 0,
+              toolMs: 0,
+              idleMs: 0,
+              turns: 0,
+              requests: 0,
+              toolCalls: 0,
+              agents: 0,
+              totalTokens: 0,
+              costUsd: 0,
+            },
+            toolStats: [],
+            truncated: false,
+          };
       json(res, 200, body);
       return;
     }

@@ -233,21 +233,21 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   };
   const rtkVersionProbe: Promise<string | null> = rtkBin
     ? execP(rtkBin, ['--version'], { timeout: 5000 }).then(
-      (r) => r.stdout.trim() || r.stderr.trim() || null,
-      (e) => {
-        const err = e as { stdout?: string; stderr?: string };
-        return err.stdout?.trim() || err.stderr?.trim() || null;
-      },
-    )
+        (r) => r.stdout.trim() || r.stderr.trim() || null,
+        (e) => {
+          const err = e as { stdout?: string; stderr?: string };
+          return err.stdout?.trim() || err.stderr?.trim() || null;
+        },
+      )
     : Promise.resolve(null);
   const headroomVersionProbe: Promise<string | null> = headroomBin
     ? execP(headroomBin, ['--version'], { timeout: 5000 }).then(
-      (r) => r.stdout.trim() || r.stderr.trim() || null,
-      (e) => {
-        const err = e as { stdout?: string; stderr?: string };
-        return err.stdout?.trim() || err.stderr?.trim() || null;
-      },
-    )
+        (r) => r.stdout.trim() || r.stderr.trim() || null,
+        (e) => {
+          const err = e as { stdout?: string; stderr?: string };
+          return err.stdout?.trim() || err.stderr?.trim() || null;
+        },
+      )
     : Promise.resolve(null);
   // A manager that lost its daemonized process reads stopped, while the orphan still holds the port.
   const opencodeServiceProbe: Promise<{ status: string; live: boolean } | null> = opencodeBin
@@ -320,7 +320,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   }
   if (!ompDir) warnLine('Oh My Pi profile', 'Invalid OMP profile; OMP checks are unavailable', true);
 
-
   section('Platform');
   // The CLI boots on node, then hands off to bun; bun reports its compat number in process.version, so a bare `node vX` would name the wrong runtime.
   const runtime = process.versions.bun ? `bun ${process.versions.bun}` : `node ${process.version}`;
@@ -341,15 +340,20 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     if (!tersioMcpConfigured(host.id)) {
       warnLine(
         `${host.label} MCP`,
-        mcpScope + (hostCap(host.id)?.mcp != null
-          ? `not wired — run: tersio install --host ${host.id}`
-          : 'the bundle patch did not mount'),
+        mcpScope +
+          (hostCap(host.id)?.mcp != null
+            ? `not wired — run: tersio install --host ${host.id}`
+            : 'the bundle patch did not mount'),
         true,
       );
     } else {
       const missingPath = tersioMcpMissingPath(host.id);
       if (missingPath)
-        warnLine(`${host.label} MCP`, `${mcpScope}configured path does not exist: ${missingPath} — check ${tersioMcpFile(host.id, missingPath)}`, true);
+        warnLine(
+          `${host.label} MCP`,
+          `${mcpScope}configured path does not exist: ${missingPath} — check ${tersioMcpFile(host.id, missingPath)}`,
+          true,
+        );
     }
   }
 
@@ -477,7 +481,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     warnLine(
       'Ponytail per-host bodies',
       `stale in ${ponytailStale.length} file${ponytailStale.length === 1 ? '' : 's'}: ${ponytailStale.slice(0, 6).join(', ')}` +
-      `${ponytailStale.length > 6 ? ` +${ponytailStale.length - 6} more` : ''} — run: tersio install --host <host>`,
+        `${ponytailStale.length > 6 ? ` +${ponytailStale.length - 6} more` : ''} — run: tersio install --host <host>`,
     );
   }
   // Offline-safe: the registry call is best-effort, and silence means no row rather than a stale one.
@@ -502,21 +506,21 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     warnLine(
       'Per-host add-on files',
       `stale in ${treeStale.length} file${treeStale.length === 1 ? '' : 's'}: ${treeStale.slice(0, 6).join(', ')}` +
-      `${treeStale.length > 6 ? ` +${treeStale.length - 6} more` : ''} — ${cavemanBodyHint()}`,
+        `${treeStale.length > 6 ? ` +${treeStale.length - 6} more` : ''} — ${cavemanBodyHint()}`,
     );
   }
   if (treeMissing.length > 0) {
     warnLine(
       'Per-host add-on files',
       `never installed in ${treeMissing.length} file${treeMissing.length === 1 ? '' : 's'}: ${treeMissing.join(', ')}` +
-      ` — run: tersio install --host <host>`,
+        ` — run: tersio install --host <host>`,
     );
   }
   if (treeOrphan.length > 0) {
     warnLine(
       'Per-host add-on files',
       `orphaned in ${treeOrphan.length} file${treeOrphan.length === 1 ? '' : 's'}: ${treeOrphan.join(', ')}` +
-      ` — run: tersio doctor --fix extensions`,
+        ` — run: tersio doctor --fix extensions`,
     );
   }
 

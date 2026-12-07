@@ -259,14 +259,14 @@ export async function routeCodexHeadroom(proxyUrl: string = headroomProxyUrl()):
     writeCodexBackup(
       held
         ? {
-          ...inferred,
-          ...held,
-          provider: routableCodexProvider(held.provider) ?? inferred.provider,
-          providerBaseUrl: held.providerBaseUrl ?? inferred.providerBaseUrl,
-          providerBaseUrlPresent: held.providerBaseUrlPresent === true || inferred.providerBaseUrlPresent === true,
-          modelProviderPresent: held.modelProviderPresent || inferred.modelProviderPresent,
-          openaiBaseUrlPresent: held.openaiBaseUrlPresent || inferred.openaiBaseUrlPresent,
-        }
+            ...inferred,
+            ...held,
+            provider: routableCodexProvider(held.provider) ?? inferred.provider,
+            providerBaseUrl: held.providerBaseUrl ?? inferred.providerBaseUrl,
+            providerBaseUrlPresent: held.providerBaseUrlPresent === true || inferred.providerBaseUrlPresent === true,
+            modelProviderPresent: held.modelProviderPresent || inferred.modelProviderPresent,
+            openaiBaseUrlPresent: held.openaiBaseUrlPresent || inferred.openaiBaseUrlPresent,
+          }
         : inferred,
     );
   }
@@ -552,14 +552,14 @@ function opencodeEndpoint(data: Record<string, unknown>, provider: string): { ke
     map === 'providers'
       ? [['settings.baseURL', settings.baseURL]]
       : [
-        ['options.baseURL', options.baseURL],
-        ['options.baseUrl', options.baseUrl],
-        ['options.base_url', options.base_url],
-        ['baseURL', record.baseURL],
-        ['baseUrl', record.baseUrl],
-        ['base_url', record.base_url],
-        ['api', record.api],
-      ];
+          ['options.baseURL', options.baseURL],
+          ['options.baseUrl', options.baseUrl],
+          ['options.base_url', options.base_url],
+          ['baseURL', record.baseURL],
+          ['baseUrl', record.baseUrl],
+          ['base_url', record.base_url],
+          ['api', record.api],
+        ];
   for (const [key, value] of candidates) {
     if (typeof value === 'string' && value.trim() !== '') return { key: `${map}.${provider}.${key}`, original: value };
   }
@@ -803,10 +803,7 @@ export function headroomRoutePreflight(host: string): NativeRouteResult | null {
 }
 
 /** Point one agent at the proxy, through whichever writer that agent's config needs. */
-export async function routeHostOn(
-  host: string,
-  proxyUrl: string = headroomProxyUrl(),
-): Promise<NativeRouteResult> {
+export async function routeHostOn(host: string, proxyUrl: string = headroomProxyUrl()): Promise<NativeRouteResult> {
   if (host === 'codex') return routeCodexHeadroom(proxyUrl);
   if (host === 'claude') return routeClaudeHeadroom(proxyUrl);
   const gateway = headroomRoutePreflight(host);
@@ -901,7 +898,7 @@ export function removeNativeRoute(host: NativeRouteHost): NativeRouteResult {
   return failed.length === 0
     ? { ok: true, detail: `${host}: endpoint restored` }
     : {
-      ok: false,
-      detail: `${host}: ${failed.length} endpoint${failed.length === 1 ? '' : 's'} could not be restored`,
-    };
+        ok: false,
+        detail: `${host}: ${failed.length} endpoint${failed.length === 1 ? '' : 's'} could not be restored`,
+      };
 }
