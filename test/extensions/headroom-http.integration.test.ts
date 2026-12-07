@@ -166,6 +166,7 @@ test.skipIf(process.platform === 'win32')('drains canceled clients but reports b
   const forwarder = http.createServer((req, res) => forwardToSocket(socket, req, res, record));
   // Real sockets need a wall-clock watchdog.
   const signal = AbortSignal.timeout(5_000);
+  let cleanupFailure: unknown;
   try {
     backend.listen(socket);
     await once(backend, 'listening', { signal });
@@ -219,8 +220,10 @@ test.skipIf(process.platform === 'win32')('drains canceled clients but reports b
       Promise.resolve().then(() => closeServer(backend)),
     ]);
     rmSync(home, { recursive: true, force: true });
-    for (const result of results) if (result.status === 'rejected') throw result.reason;
+    // A throw here would replace the test's own failure, so the reason is held and raised after.
+    cleanupFailure = results.find((result) => result.status === 'rejected')?.reason;
   }
+  if (cleanupFailure !== undefined) throw cleanupFailure;
 }, 10_000);
 
 // Both servers and OMP run inside a network namespace with fixture-only credentials.

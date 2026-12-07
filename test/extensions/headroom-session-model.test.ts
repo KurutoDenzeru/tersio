@@ -2,7 +2,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test, vi } from 'vitest';
 
-const gateway = vi.hoisted(() => ({ startSessionGateway: vi.fn() }));
+// The mock must carry the real signature, so a changed gateway shape fails here.
+import type { SessionGateway, startSessionGateway } from '../../extensions/shared/headroom-session-gateway.ts';
+
+const gateway = vi.hoisted(() => ({ startSessionGateway: vi.fn<typeof startSessionGateway>() }));
 vi.mock('../../extensions/shared/headroom-session-gateway.ts', () => gateway);
 import headroomExtension, { headroomInstruction } from '../../extensions/headroom/index.ts';
 import comboExtension from '../../extensions/combo/index.ts';
@@ -56,11 +59,11 @@ async function harness(model: AgentModel = direct, mode: 'on' | 'off' = 'off') {
   const setModel = vi.fn<NonNullable<ExtensionApi['setModel']>>(async () => true);
   const appendEntry = vi.fn<NonNullable<ExtensionApi['appendEntry']>>();
   const notify = vi.fn<(message: string, level?: string) => void>();
-  const abort = vi.fn();
+  const abort = vi.fn<() => void>();
   type StreamConfig = { stream: (model: AgentModel, context: unknown, options: unknown) => Promise<string> };
   const providers = new Map<string, StreamConfig>();
-  const registerProvider = vi.fn((id: string, config: StreamConfig) => { providers.set(id, config); });
-  const unregisterProvider = vi.fn((id: string) => { providers.delete(id); });
+  const registerProvider = vi.fn<(id: string, config: StreamConfig) => void>((id, config) => { providers.set(id, config); });
+  const unregisterProvider = vi.fn<(id: string) => void>((id) => { providers.delete(id); });
   const ctx: ExtensionCtx & { abort: () => void } = {
     model, models: { current: () => model, list: () => [model] } as ExtensionCtx['models'], ui: { notify }, abort,
     sessionManager: { getBranch: () => [{ type: 'custom', customType: 'headroom-mode', data: { mode } }] },
@@ -98,13 +101,13 @@ test('reports an unavailable OMP session gateway without persisting, routing mod
 
 test('a persisted OMP on mode starts compression without replacing providers or rewriting models.yml', async () => {
   await fixture(async (dir) => {
-    const compress = vi.fn(async (payload: Record<string, unknown>) => ({ ...payload, compressed: true }));
+    const compress = vi.fn<SessionGateway['compress']>(async (payload) => ({ ...payload, compressed: true }));
     gateway.startSessionGateway.mockResolvedValue({
-      ok: true, detail: 'gateway started', gateway: { childPid: 42, close: vi.fn(), compress },
+      ok: true, detail: 'gateway started', gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress },
     });
     const before = readFileSync(path.join(dir, 'models.yml'), 'utf8');
     const h = await harness(direct, 'on');
-    const original = { stream: vi.fn(async () => 'original') };
+    const original = { stream: vi.fn<() => Promise<string>>(async () => 'original') };
     h.providers.set('commandcode', original);
     await h.emit('session_start');
     expect(gateway.startSessionGateway).toHaveBeenCalledWith(expect.objectContaining({ dashboardPort: 8787 }));
@@ -127,9 +130,9 @@ test('a persisted OMP on mode starts compression without replacing providers or 
 
 test('repeated session starts reuse one session gateway and close it once', async () => {
   await fixture(async () => {
-    const close = vi.fn();
+    const close = vi.fn<SessionGateway['close']>();
     gateway.startSessionGateway.mockResolvedValue({
-      ok: true, detail: 'gateway started', gateway: { childPid: 42, close, compress: vi.fn() },
+      ok: true, detail: 'gateway started', gateway: { childPid: 42, close, compress: vi.fn<SessionGateway['compress']>() },
     });
     const h = await harness(direct, 'on');
     await h.emit('session_start');
@@ -152,8 +155,8 @@ test.each([
 ] as const)('compresses %s payloads without changing provider transport', async (api, payload) => {
   await fixture(async () => {
     const compressed = { ...payload, compressed: true };
-    const compress = vi.fn().mockResolvedValue(compressed);
-    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress } });
+    const compress = vi.fn<SessionGateway['compress']>().mockResolvedValue(compressed);
+    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress } });
     const model = { ...direct, api };
     const h = await harness(model, 'on');
     await h.emit('session_start');
@@ -165,8 +168,8 @@ test.each([
 
 test('compression keeps a stable cache key per session and provider', async () => {
   await fixture(async () => {
-    const compress = vi.fn(async (payload: Record<string, unknown>, _model: string, _signal?: AbortSignal, _sessionId?: string) => payload);
-    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress } });
+    const compress = vi.fn<SessionGateway['compress']>(async (payload) => payload);
+    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress } });
     const h = await harness(direct, 'on');
     h.ctx.sessionManager!.getSessionId = () => 'session-a';
     await h.emit('session_start');
@@ -183,8 +186,8 @@ test('compression keeps a stable cache key per session and provider', async () =
 
 test('unsupported and native judgment payloads bypass compression', async () => {
   await fixture(async () => {
-    const compress = vi.fn();
-    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress } });
+    const compress = vi.fn<SessionGateway['compress']>();
+    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress } });
     const h = await harness(direct, 'on');
     await h.emit('session_start');
     expect(await h.emitPayload({ messages: [] }, { ...direct, api: 'openai-images' })).toBeUndefined();
@@ -196,8 +199,8 @@ test('unsupported and native judgment payloads bypass compression', async () => 
 
 test('compression errors leave the original provider request untouched and warn', async () => {
   await fixture(async () => {
-    const compress = vi.fn().mockRejectedValue(new Error('unavailable'));
-    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress } });
+    const compress = vi.fn<SessionGateway['compress']>().mockRejectedValue(new Error('unavailable'));
+    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress } });
     const h = await harness(direct, 'on');
     await h.emit('session_start');
     const payload = { messages: [{ role: 'user', content: 'hello' }] };
@@ -212,7 +215,7 @@ test('the configured OMP default starts the gateway only when the session starts
     const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
-    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn(), compress: vi.fn() } });
+    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress: vi.fn<SessionGateway['compress']>() } });
     const h = await harness(direct, 'on');
     expect(gateway.startSessionGateway).not.toHaveBeenCalled();
     await h.emit('session_start');
@@ -229,7 +232,7 @@ test('the OMP gateway disables Codex websocket prewarm before session creation a
     gateway.startSessionGateway.mockResolvedValue({
       ok: true,
       detail: 'gateway started',
-      gateway: { baseUrl: 'http://127.0.0.1:4572', childPid: 47, close: vi.fn() },
+      gateway: { childPid: 47, compress: vi.fn<SessionGateway['compress']>(), close: vi.fn<SessionGateway['close']>() },
     });
     vi.stubEnv('PI_CODEX_WEBSOCKET', '1');
     const h = await harness();
@@ -241,15 +244,15 @@ test('the OMP gateway disables Codex websocket prewarm before session creation a
 
 test('turning OMP off closes the dashboard but leaves the child for in-flight requests', async () => {
   await fixture(async () => {
-    const close = vi.fn();
-    const closeDashboard = vi.fn(async () => { });
+    const close = vi.fn<SessionGateway['close']>();
+    const closeDashboard = vi.fn<() => Promise<void>>(async () => { });
     const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
     gateway.startSessionGateway.mockResolvedValue({
       ok: true,
       detail: 'gateway started',
-      gateway: { baseUrl: 'http://127.0.0.1:4571', childPid: 46, close, closeDashboard },
+      gateway: { childPid: 46, compress: vi.fn<SessionGateway['compress']>(), close, closeDashboard },
     });
     const h = await harness(direct, 'on');
     await h.emit('session_start');
@@ -271,9 +274,9 @@ test('shared mode updates cannot mark OMP Headroom on before its gateway answers
 
 test('session shutdown closes the gateway child once', async () => {
   await fixture(async () => {
-    const close = vi.fn();
+    const close = vi.fn<SessionGateway['close']>();
     gateway.startSessionGateway.mockResolvedValue({
-      ok: true, detail: 'started', gateway: { childPid: 46, close, compress: vi.fn() },
+      ok: true, detail: 'started', gateway: { childPid: 46, close, compress: vi.fn<SessionGateway['compress']>() },
     });
     const h = await harness(direct, 'on');
     await h.emit('session_start');
@@ -372,12 +375,12 @@ test.each([
     gateway.startSessionGateway.mockResolvedValue({
       ok: true,
       detail: 'gateway started',
-      gateway: { baseUrl: 'http://127.0.0.1:4569', childPid: 44, close: vi.fn() },
+      gateway: { childPid: 44, compress: vi.fn<SessionGateway['compress']>(), close: vi.fn<SessionGateway['close']>() },
     });
     const h = await harness();
     const on = vi.fn<ExtensionApi['on']>();
     const registerCommand = vi.fn<NonNullable<ExtensionApi['registerCommand']>>();
-    comboExtension({ hostId: 'omp', on, registerCommand, appendEntry: vi.fn() });
+    comboExtension({ hostId: 'omp', on, registerCommand, appendEntry: vi.fn<NonNullable<ExtensionApi['appendEntry']>>() });
     for (const [name, arg] of [['combo', 'lite'], ['ponytail', 'full']] as const) {
       await registerCommand.mock.calls.find(([key]) => key === name)![1].handler(arg, h.ctx);
     }
