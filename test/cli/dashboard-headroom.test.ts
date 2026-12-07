@@ -177,7 +177,7 @@ test('a route restore error is reported without stopping the shared proxy', asyn
     try {
       controls.offError = new Error('read-only config');
       const { sent, ctx } = collector();
-      ctx.ensureRuntime = vi.fn(async () => ({ ok: true, detail: 'started' }));
+      ctx.ensureRuntime = vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'started' }));
       ctx.bodyOf = async () => ({ name: 'codex', on: false });
       await handleHeadroomRoutes(
         Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'POST' }),
@@ -207,7 +207,7 @@ test('an uninspectable OMP profile blocks a conflicting route without starting t
       writeFileSync(file, before);
       process.env.OMP_PROFILE = '../invalid';
       const { sent, ctx } = collector();
-      ctx.ensureRuntime = vi.fn(async () => ({ ok: true, detail: 'started' }));
+      ctx.ensureRuntime = vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'started' }));
       ctx.bodyOf = async () => ({ name: 'pi', on: true });
       await handleHeadroomRoutes(
         Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'POST' }),
@@ -402,7 +402,7 @@ test.each([false, true])('OMP refuses activation before starting the shared prox
       }
       const before = readFileSync(file, 'utf8');
       const { sent, ctx } = collector();
-      ctx.ensureRuntime = vi.fn(async () => ({ ok: true, detail: 'started' }));
+      ctx.ensureRuntime = vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'started' }));
       ctx.bodyOf = async () => ({ name: 'omp', on: true });
       await handleHeadroomRoutes(
         Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'POST' }),

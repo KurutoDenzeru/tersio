@@ -454,8 +454,8 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
       }
       try {
         const id = ctx.sessionManager?.getSessionId?.();
-        const sessionId = id ? createHash('sha256').update(`${id}\0${model.provider}\0${model.api}\0${model.id}`).digest('hex') : undefined;
-        const payload = await gateway.compress(event.payload, model.id, ctx.signal, sessionId);
+        const sessionKey = id ? createHash('sha256').update(`${id}\0${model.provider}\0${model.api}\0${model.id}`).digest('hex') : undefined;
+        const payload = await gateway.compress(event.payload, model.id, ctx.signal, sessionKey);
         return currentMode === 'on' && sessionGateway === gateway ? payload : undefined;
       } catch {
         warnRoute('Headroom: payload compression failed; this request continues uncompressed.', ctx);
