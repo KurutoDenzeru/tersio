@@ -6,7 +6,9 @@ import { afterEach, expect, test, vi } from 'vitest';
 import type { ExtensionApi } from '../../extensions/shared/types.ts';
 import { withHome } from '../helpers/env.ts';
 
-const spawnMock = vi.hoisted(() => vi.fn());
+type SpawnedChild = EventEmitter & { unref: () => void };
+
+const spawnMock = vi.hoisted(() => vi.fn<(...args: Parameters<typeof ChildProcessModule.spawn>) => SpawnedChild>());
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof ChildProcessModule>(),
   spawn: spawnMock,
@@ -30,8 +32,8 @@ async function fixture(service: string, disabled: boolean, run: (start: () => vo
     vi.stubEnv('PI_CODING_AGENT_DIR', dir);
     vi.stubEnv('OMP_PROFILE', undefined);
     vi.stubEnv('PI_PROFILE', undefined);
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ service }) })));
-    const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
+    vi.stubGlobal('fetch', vi.fn<() => Promise<unknown>>(async () => ({ ok: true, json: async () => ({ service }) })));
+    const child = Object.assign(new EventEmitter(), { unref: vi.fn<() => void>() });
     spawnMock.mockReturnValue(child);
     const on = vi.fn<ExtensionApi['on']>();
     // Reload for a fresh module-scoped dashboardStarted state per test.
