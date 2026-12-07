@@ -1472,16 +1472,16 @@ test.skipIf(!hasBun())('an invalid OMP profile leaves help and other hosts usabl
     PI_OFFLINE: '1',
     TERSIO_RUNTIME: 'node',
   });
-  const run = (...args: string[]) => spawnSync('bun', ['run', path.join(root, 'tersio.ts'), ...args], {
+  const runCli = (...args: string[]) => spawnSync('bun', ['run', path.join(root, 'tersio.ts'), ...args], {
     cwd: home, env, encoding: 'utf8', timeout: 15_000,
   });
   try {
-    const help = run('--help');
+    const help = runCli('--help');
     expect(help.status, help.stderr).toBe(0);
     expect(help.stdout).toContain('Usage:');
-    const pi = run('install', '--host', 'pi', '--dry-run', '--yes', '--headroom-default', 'off');
+    const pi = runCli('install', '--host', 'pi', '--dry-run', '--yes', '--headroom-default', 'off');
     expect(pi.status, pi.stderr).toBe(0);
-    const omp = run('install', '--host', 'omp', '--dry-run', '--yes');
+    const omp = runCli('install', '--host', 'omp', '--dry-run', '--yes');
     expect(omp.status).not.toBe(0);
     expect(omp.stderr).toContain('Invalid OMP profile');
     expect(existsSync(path.join(home, '.omp'))).toBe(false);
