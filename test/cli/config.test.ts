@@ -53,3 +53,23 @@ test("the shared store names each value's source, and inherit clears an override
     ).toBe('balanced');
   });
 });
+
+test('saving another field preserves a matching explicit host override', async () => {
+  await withHome(async (home) => {
+    const file = store(home, { headroomDefault: 'on', hosts: { omp: { headroomDefault: 'on' } } });
+    await saveHostDefaults(
+      'omp',
+      ['comboDefault'],
+      { ...defaultProfile(), comboDefault: 'lite' },
+      { dryRun: false, quiet: true, verbose: false },
+    );
+    const saved = JSON.parse(readFileSync(file, 'utf8')) as {
+      headroomDefault: string;
+      hosts: { omp: { headroomDefault: string } };
+    };
+    expect(saved.hosts.omp.headroomDefault).toBe('on');
+    saved.headroomDefault = 'off';
+    writeFileSync(file, JSON.stringify(saved), 'utf8');
+    expect(row('omp', 'headroomDefault')).toMatchObject({ value: 'on', source: 'override' });
+  });
+});

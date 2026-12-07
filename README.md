@@ -192,7 +192,7 @@ It is display-only — it never enters the model context, so it costs the sessio
 | `/rtk on\|off\|status` | [RTK](https://github.com/rtk-ai/rtk) shell output. Exact bytes skip it. |
 | `/ponytail off\|lite\|full\|ultra\|status` | [Ponytail](https://github.com/DietrichGebert/ponytail) code levels. |
 | `/pstack on\|off\|status` | [pstack](https://github.com/cursor/plugins/tree/main/pstack) rigor mode. Opt-in; `normal mode` clears it. |
-| `/headroom on\|off\|status` | [Headroom](https://github.com/headroomlabs-ai/headroom) compression. Opt-in; Tersio reads its savings and never installs it silently. |
+| `/headroom on\|off\|status` | [Headroom](https://github.com/headroomlabs-ai/headroom) compression. Opt-in; for OMP it compresses supported request payloads without replacing provider extensions. Tersio reads its savings and never installs it silently. |
 | `/codegraph on\|off\|status` | [CodeGraph](https://github.com/colbymchenry/codegraph) code search. Opt-in; the sync interval is shared across agents. |
 | `/tersio status [on\|off\|toggle]` | Active modes and combo level. `on`, `off`, or `toggle` shows or hides the footer status line and saves the choice for this agent. |
 | `/tersio update <ponytail\|rtk\|caveman\|all> [--dry-run]` | Update add-ons. |
@@ -200,8 +200,6 @@ It is display-only — it never enters the model context, so it costs the sessio
 | `/tersio help` | This table. |
 
 With RTK enabled, the OMP, pi, and PiG shell hooks block a command if RTK cannot check it or denies it. Commands that RTK identifies as unsupported run unchanged. If RTK is missing, these hooks block shell commands until it is available or RTK is switched off. Native tool results are filtered separately and only when a matching filter can reduce them.
-
-With Headroom enabled in OMP, a provider request is aborted if its model is not routed through the proxy or the proxy is unavailable. This check requires an OMP provider transport that invokes `before_provider_request`; other hosts and custom transports may not provide that guarantee.
 
 ## 🗂️ Files and backups
 
@@ -229,6 +227,8 @@ Active modes reassert after Ponytail's prompt block on every top-level turn, inc
 **RTK missing:** rtk is part of Tersio, so `tersio install` runs rtk's own quick install for you — `curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/master/install.sh | sh` on macOS/Linux, `winget install rtk-ai.rtk` on Windows — then binds it, reading `~/.local/bin` even before your shell picks it up. If that install cannot run, it prints rtk's install page — [rtk-ai.app/docs/getting-started/installation](https://www.rtk-ai.app/docs/getting-started/installation/) — and finishes everything else.
 
 **Headroom installed somewhere unusual:** point Tersio at the binary with `TERSIO_HEADROOM_BIN=/path/to/headroom`; the install and the routing both read it.
+
+**Headroom dashboard port taken:** the durable proxy owns `8787`. When an OMP session starts beside another agent, its dashboard moves to `TERSIO_OMP_HEADROOM_DASHBOARD_PORT` (default `8790`) and the warning names the URL. A proxy started outside Tersio cannot claim the port, so stop it or set `TERSIO_HEADROOM_PROXY_URL` to a free port for the agents you start.
 
 **RTK savings and adoption:** the Gain numbers read rtk's own `history.db` (`%LOCALAPPDATA%\rtk` on Windows), so pi and OpenCode runs are already in them. The adoption row counts executed Bash calls from the omp and pi transcripts and OpenCode's v2 sqlite or pre-v2 JSON tree. The eligible list comes from `rtk rewrite`, cached per binary version. Native tool calls (`read`/`edit`/`eval`) and exact bytes bypass RTK.
 

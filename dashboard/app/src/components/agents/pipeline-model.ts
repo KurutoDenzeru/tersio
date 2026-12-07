@@ -1,5 +1,5 @@
 // Quick start data model: the pipeline graph, its tables, and every derivation the canvas and the dialogs read. No JSX here, so the host surfaces stay in the component modules.
-import type {ModeState} from "./shell"
+import type { ModeState } from "./shell"
 
 export type Point = readonly [number, number]
 
@@ -82,6 +82,8 @@ export function pipelineGraph(installedHosts: ReadonlyArray<string>): {
 }
 
 export const NODE_W = 224
+/** One wording for the session-only disclosure the defaults UI repeats; the Quick start alert keeps its longer form. */
+export const OMP_SESSION_ONLY_DISCLOSURE = "When enabled, a new OMP session uses a session-only transport for payload compression without replacing providers. Custom providers without payload events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it. Response-dependent streaming features are limited. Compression is not guaranteed. Permanent OMP routes stay disabled, and existing OMP proxy routes may still send traffic."
 export const NODE_H = 72
 
 /** Everything lands on this grid, so nodes line up with the dot background and with each other. */
@@ -394,9 +396,11 @@ export function agentModeRows(
   const headroom = String(read("headroom") ?? "off")
   // The saved default is what the user opted into, so the row shows it; a missing route is a title, not a different word.
   const headroomTitle =
-    headroom !== "off" && headroomRoute === false
-      ? "Saved on; this host has no live Headroom route yet."
-      : "Compresses traffic below the shell."
+    host === "omp"
+      ? `Saved default: ${headroom}. ${OMP_SESSION_ONLY_DISCLOSURE}`
+      : headroom !== "off" && headroomRoute === false
+        ? "Saved on; this host has no live Headroom route yet."
+        : "Compresses traffic below the shell."
   return [
     {
       key: "caveman",
@@ -410,7 +414,7 @@ export function agentModeRows(
       label: read("rtk") === true ? "on" : "off",
       on: read("rtk") === true,
     },
-    { key: "headroom", glyph: "🍃", label: headroom, on: headroom !== "off", title: headroomTitle },
+    { key: "headroom", glyph: "🍃", label: host === "omp" && headroom === "on" ? "on; session only" : headroom, on: headroom !== "off", title: headroomTitle },
     {
       key: "ponytail",
       glyph: "🧠",

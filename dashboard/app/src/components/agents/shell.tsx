@@ -1,34 +1,35 @@
 // The shell: a glass topbar (brand, mode banner, range, theme) over a page-jumping rail whose footer holds Settings.
-import {Fragment, type ReactNode, useCallback, useEffect, useRef, useState} from "react"
-import {cn} from "cn"
+import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from "react"
+import { cn } from "cn"
 import {
-    Sidebar,
-    SidebarContent,
-    SidebarFooter,
-    SidebarGroup,
-    SidebarGroupContent,
-    SidebarGroupLabel,
-    SidebarHeader,
-    SidebarInset,
-    SidebarMenu,
-    SidebarMenuButton,
-    SidebarMenuItem,
-    SidebarProvider,
-    SidebarRail,
-    SidebarTrigger,
-    useSidebar,
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarRail,
+  SidebarTrigger,
+  useSidebar,
 } from "@/components/ui/sidebar"
-import {Badge} from "@/components/ui/badge"
-import {Segmented} from "@/components/charts"
-import {Icon} from "@/components/icon"
-import {SocialLinks} from "@/components/brand"
-import {useTheme} from "@/components/theme-provider"
-import type {AgentRange} from "@/lib/data"
-import {AGENT_RANGES, isFileExport} from "@/lib/data"
-import {useDevMode} from "@/lib/dev-mode"
-import {useIsMobile} from "@/hooks/use-mobile"
-import type {SectionId} from "./nav"
-import {NAV, NAV_ITEMS} from "./nav"
+import { Badge } from "@/components/ui/badge"
+import { Segmented } from "@/components/charts"
+import { Icon } from "@/components/icon"
+import { SocialLinks } from "@/components/brand"
+import { useTheme } from "@/components/theme-provider"
+import type { AgentRange } from "@/lib/data"
+import { AGENT_RANGES, isFileExport } from "@/lib/data"
+import { useDevMode } from "@/lib/dev-mode"
+import { useIsMobile } from "@/hooks/use-mobile"
+import type { SectionId } from "./nav"
+import { NAV, NAV_ITEMS } from "./nav"
+import { OMP_SESSION_ONLY_DISCLOSURE } from "./pipeline-model"
 import brandLogo from "@/assets/brand.webp"
 
 export const DEFAULT_RANGE: AgentRange = "24h"
@@ -193,7 +194,7 @@ export function ModeBanner({
     <button
       type="button"
       onClick={onOpen}
-      title={`${label} | ${MODE_GLYPHS.map((m) => `${m.label}:${modes ? m.level(modes) : "OFF"}`).join(" | ")}. Open the Quick start to change it.`}
+      title={`Session-start defaults: ${label} | ${MODE_GLYPHS.map((m) => `${m.label}:${modes ? m.level(modes) : "OFF"}`).join(" | ")}. OMP Headroom. ${OMP_SESSION_ONLY_DISCLOSURE} Open the Quick start to change defaults.`}
       className={cn(
         "mono flex h-8 min-w-0 max-w-[540px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[11px] transition-[background,border-color] duration-200 hover:bg-track",
         full && "w-full max-w-none",
@@ -201,7 +202,7 @@ export function ModeBanner({
       )}
     >
       <span className="shrink-0 text-[13px]">🧩</span>
-      <span className={cn("shrink-0", on ? "font-semibold text-ink" : "text-dim")}>{label}:</span>
+      <span className={cn("shrink-0", on ? "font-semibold text-ink" : "text-dim")}>DEFAULTS {label}:</span>
       {/* The modes ride a marquee: shown from `sm` up, scrolling only when the row outgrows the bar.
           Reduced motion freezes the row, and the button's title still names every mode. */}
       <span

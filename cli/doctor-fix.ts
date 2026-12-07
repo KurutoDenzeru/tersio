@@ -1,13 +1,13 @@
-import {existsSync, promises as fs} from 'node:fs';
-import {spawnSync} from 'node:child_process';
+import { existsSync, promises as fs } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import {
   dryRun,
+  getOmpAgentDir,
+  getOmpPluginsDir,
   HOME,
   NPM_BIN,
-  OMP_AGENT_DIR,
-  OMP_PLUGINS_DIR,
   PACKAGE_NAME,
   PACKAGE_VERSION,
   readPluginsPackage,
@@ -15,19 +15,20 @@ import {
   shimCommand,
   verbose,
 } from './common.ts';
-import {execNetwork, sayTagged} from './interactive.ts';
-import {wireRtk} from './rtk-wiring.ts';
-import {ensureHeadroomRuntime, headroomProxyPids, reapProxies} from '../extensions/shared/headroom-runtime.ts';
-import {HEADROOM_INSTALL_HINT} from '../extensions/headroom/index.ts';
+import { execNetwork, sayTagged } from './interactive.ts';
+import { wireRtk } from './rtk-wiring.ts';
+import { ensureHeadroomRuntime } from '../extensions/shared/headroom-runtime.ts';
+import { HEADROOM_INSTALL_HINT } from '../extensions/headroom/index.ts';
 import {
   readTextIfExists,
+  ompAgentDir,
   resolveHeadroomBinary,
   resolveHostBinary,
   resolveRtkBinary,
   RTK_INSTALL_DOCS,
 } from '../extensions/shared/utils.ts';
-import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
-import {runLatestUpdate} from './update.ts';
+import { headroomProxyUrl } from '../extensions/shared/headroom-proxy.ts';
+import { runLatestUpdate } from './update.ts';
 import {
   isObsoleteTreeFile,
   OPENCODE_ENTRY,
@@ -37,7 +38,9 @@ import {
   TREE_FILES,
   treeFilesFor,
 } from './manifest.ts';
-import {detectHosts, hostExtensionsDir} from './hosts.ts';
+import { detectHosts, hostExtensionsDir } from './hosts.ts';
+import { opencodeConfigDir } from '../extensions/shared/host-caps.ts';
+import { editOpencodePlugins } from './opencode-config.ts';
 
 type FixTarget = 'extensions' | 'registrations' | 'rtk' | 'ponytail' | 'cli' | 'service' | 'headroom';
 type FixRequest = FixTarget | 'all';
@@ -160,6 +163,7 @@ async function fixExtensionTrees(): Promise<void> {
   for (const host of detectHosts()) {
     // The dsh bundle is the mounted tersio package, so a repair would read it as debris; refresh with `tersio install --host dsh`.
     if (host.id === 'dsh') continue;
+    if (host.id === 'omp' && !ompAgentDir()) continue;
     const dest = hostExtensionsDir(host.id);
     // Repair a partly-present tree: a half-written one is this run's case, and it reads as "not installed".
     const present = forHost(host.id).filter((file) => existsSync(path.join(dest, file))).length;
@@ -197,47 +201,49 @@ async function fixExtensionTrees(): Promise<void> {
 
 // On OpenCode the tree is inert without its entry in opencode.json, and the rtk plugin entry is redundant beside it.
 async function fixOpencodeEntry(): Promise<void> {
-  const dir = path.join(HOME, '.config', 'opencode', 'plugins', 'tersio');
-  const configPath = path.join(HOME, '.config', 'opencode', 'opencode.json');
+  const configDir = opencodeConfigDir();
+  const dir = path.join(configDir, 'plugins', 'tersio');
+  const json = path.join(configDir, 'opencode.json');
+  const jsonc = path.join(configDir, 'opencode.jsonc');
+  if (existsSync(json) && existsSync(jsonc)) throw new Error('Both OpenCode config files exist; repair them manually');
+  const configPath = existsSync(jsonc) ? jsonc : json;
+  const raw = await fs.readFile(configPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return '{}\n';
+    throw error;
+  });
+  let next: string;
+  try {
+    next = editOpencodePlugins(raw, (entry) =>
+      typeof entry === 'string' && /[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(entry), dir);
+  } catch (error) {
+    throw new Error(`Invalid or uneditable OpenCode config: ${configPath}: ${(error as Error).message}`, { cause: error });
+  }
   // The loader resolves <pluginDir>/server.ts: an entry at the extensions root leaves a shim to a nested copy.
   const nested = path.join(dir, 'opencode');
   const staleNested = (await readTextIfExists(path.join(nested, 'server.ts'))) !== null;
-  await syncTreeFiles(
-    dir,
-    TREE_FILES.filter((file) => !file.includes('/')),
-    { dryRun, verbose },
-  );
-  if (staleNested && !dryRun) await fs.rm(nested, { recursive: true, force: true }).catch(() => {});
-  if (dryRun) sayTagged(`  [dry-run] would remove the redundant rtk plugin entry`);
-  else await fs.rm(path.join(HOME, '.config', 'opencode', 'plugins', 'rtk.ts'), { force: true }).catch(() => {});
-  const raw = await readTextIfExists(configPath);
-  let config: Record<string, unknown> = {};
-  try {
-    config = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  } catch {
-    return;
-  }
-  const plugins = Array.isArray(config.plugins) ? ([...config.plugins] as unknown[]) : [];
-  const kept = plugins.filter((p) => typeof p !== 'string' || !p.endsWith('/opencode/plugins/rtk.ts'));
-  if (kept.length === plugins.length && kept.includes(dir)) return;
-  kept.push(dir);
-  config.plugins = kept;
+  const missing = await syncTreeFiles(dir, TREE_FILES.filter((file) => !file.includes('/')), { dryRun, verbose });
+  if (missing.length) throw new Error(`OpenCode plugin source missing: ${missing.join(', ')}`);
   if (dryRun) {
-    sayTagged(`  [dry-run] would register tersio in ${configPath}`);
+    sayTagged(`  [dry-run] would register tersio in ${configPath} and remove the redundant rtk plugin entry`);
     return;
   }
-  await fs.mkdir(path.dirname(configPath), { recursive: true });
-  await fs.writeFile(configPath, JSON.stringify(config, null, 2) + '\n', 'utf8');
-  sayTagged(`  [ok] OpenCode plugin entry: ${configPath}`);
+  if (staleNested) await fs.rm(nested, { recursive: true, force: true });
+  if (next !== raw) {
+    await fs.mkdir(path.dirname(configPath), { recursive: true });
+    await fs.writeFile(configPath, next, 'utf8');
+    sayTagged(`  [ok] OpenCode plugin entry: ${configPath}`);
+  }
+  await fs.rm(path.join(configDir, 'plugins', 'rtk.ts'), { force: true });
 }
 
-async function fixExtensions(pluginsDir: string): Promise<void> {
+async function fixExtensions(): Promise<void> {
   await fixExtensionTrees();
 
   // Register OpenCode only when the host is actually installed.
   if (detectHosts().some((host) => host.id === 'opencode' && host.installed)) {
     await fixOpencodeEntry();
   }
+  const pluginsDir = getOmpPluginsDir();
   console.log('  Doctor --fix: restoring plugin extension files');
   const pluginExtDir = path.join(pluginsDir, 'node_modules', '@krtclcdy', 'tersio', 'extensions');
   await fs.mkdir(pluginExtDir, { recursive: true });
@@ -423,27 +429,17 @@ async function fixOpencodeService(): Promise<void> {
   });
 }
 
-/**
- * Keep one case of headroom's proxy. Each copy holds hundreds of megabytes and only the one on this
- * port serves the agents, so the rest are stopped and one is started where the routes expect it.
- */
+/** Reuse a healthy proxy or start one without interrupting other users. */
 async function fixHeadroomProxies(): Promise<void> {
   const bin = resolveHeadroomBinary();
   if (!bin) throw new Error(`headroom is not installed — get it from ${HEADROOM_INSTALL_HINT}`);
-  const pids = headroomProxyPids();
   if (dryRun) {
-    sayTagged(
-      `  [dry-run] would stop ${pids.length} headroom proxy process(es) and start one on ${headroomProxyUrl()}`,
-    );
+    sayTagged(`  [dry-run] would reuse a healthy proxy or start one on ${headroomProxyUrl()} without stopping existing proxies`);
     return;
-  }
-  if (pids.length > 0) {
-    reapProxies(pids);
-    sayTagged(`  [rm] stopped ${pids.length} headroom proxy process(es)`);
   }
   const result = await ensureHeadroomRuntime(bin);
   if (!result.ok) throw new Error(result.detail);
-  sayTagged(`  [write] headroom proxy on ${headroomProxyUrl()}`);
+  sayTagged(`  [ok] ${result.detail}`);
 }
 
 async function runDoctorRepairs(targets: FixRequest[]): Promise<string[]> {
@@ -460,10 +456,10 @@ async function runDoctorRepairs(targets: FixRequest[]): Promise<string[]> {
       sayTagged(`  [fail] ${label}: ${((e as Error).message || '').slice(0, 200)}`);
     }
   };
-  if (want('extensions')) await attempt('extensions', () => fixExtensions(OMP_PLUGINS_DIR));
-  if (want('registrations')) await attempt('registrations', () => fixRegistrations(OMP_AGENT_DIR, OMP_PLUGINS_DIR));
+  if (want('extensions')) await attempt('extensions', fixExtensions);
+  if (want('registrations')) await attempt('registrations', () => fixRegistrations(getOmpAgentDir(), getOmpPluginsDir()));
   if (want('rtk')) await attempt('rtk', () => fixRtk());
-  if (want('ponytail')) await attempt('ponytail', () => fixPonytail(OMP_PLUGINS_DIR));
+  if (want('ponytail')) await attempt('ponytail', () => fixPonytail(getOmpPluginsDir()));
   if (want('cli')) await attempt('cli', fixCli);
   if (want('headroom')) await attempt('headroom', fixHeadroomProxies);
   if (want('service')) await attempt('opencode service', fixOpencodeService);

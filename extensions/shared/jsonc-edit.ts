@@ -21,7 +21,7 @@ function skipComment(text: string, start: number): number {
   return end < 0 ? -1 : end + 2;
 }
 
-/** Where a top-level key sits and where its value begins, scanning past strings and comments. */
+/** Where the last top-level occurrence of a key sits, scanning past strings and comments. */
 export function findTopLevelKey(text: string, key: string): { keyStart: number; valueStart: number } | null {
   return findKeyWithin(text, 0, text.length, key, 1);
 }
@@ -35,6 +35,7 @@ function findKeyWithin(
   depth = 1,
 ): { keyStart: number; valueStart: number } | null {
   let level = depth - 1;
+  let found: { keyStart: number; valueStart: number } | null = null;
   for (let i = from; i < to;) {
     const char = text[i]!;
     if (char === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) {
@@ -45,13 +46,27 @@ function findKeyWithin(
     if (char === '"') {
       const end = skipString(text, i);
       if (end < 0) return null;
-      if (level === 1 && text.slice(i + 1, end - 1) === key) {
+      if (level === 1 && (text.slice(i + 1, end - 1) === key || (
+        text.slice(i + 1, end - 1).includes('\\') && (() => {
+          try { return JSON.parse(text.slice(i, end)) === key; } catch { return false; }
+        })()
+      ))) {
         let at = end;
-        while (at < to && /\s/.test(text[at]!)) at++;
+        const skipTrivia = (): boolean => {
+          while (at < to) {
+            if (/\s/.test(text[at]!)) at++;
+            else if (text[at] === '/' && (text[at + 1] === '/' || text[at + 1] === '*')) {
+              at = skipComment(text, at);
+              if (at < 0) return false;
+            } else break;
+          }
+          return true;
+        };
+        if (!skipTrivia()) return null;
         if (text[at] === ':') {
           at++;
-          while (at < to && /\s/.test(text[at]!)) at++;
-          return { keyStart: i, valueStart: at };
+          if (!skipTrivia()) return null;
+          found = { keyStart: i, valueStart: at };
         }
       }
       i = end;
@@ -61,7 +76,7 @@ function findKeyWithin(
     else if (char === '}' || char === ']') level--;
     i++;
   }
-  return null;
+  return found;
 }
 
 /** The index where the value starting at `start` ends, so a replacement can replace exactly it. */
@@ -210,9 +225,15 @@ export function spliceNestedKey(text: string, outer: string, inner: string, valu
     return `${text.slice(0, found.valueStart)}${indentBody(text, found.keyStart, body)}${keepComment(text, found.valueStart, end)}`;
   }
   const pad = `${indentAt(text, container.keyStart)}  `;
-  let inner_end = containerEnd - 1;
-  while (inner_end > container.valueStart && /\s/.test(text[inner_end]!)) inner_end--;
-  const empty = text[inner_end] === '{';
+  let first = container.valueStart + 1;
+  while (first < containerEnd) {
+    if (/\s/.test(text[first]!)) first++;
+    else if (text[first] === '/' && (text[first + 1] === '/' || text[first + 1] === '*')) {
+      first = skipComment(text, first);
+      if (first < 0) return null;
+    } else break;
+  }
+  const empty = text[first] === '}';
   const block = `${JSON.stringify(inner)}: ${body
     .split('\n')
     .map((line, n) => (n === 0 ? line : pad + line))
@@ -220,24 +241,63 @@ export function spliceNestedKey(text: string, outer: string, inner: string, valu
   return `${text.slice(0, container.valueStart + 1)}\n${pad}${block}${empty ? '' : ','}${text.slice(container.valueStart + 1)}`;
 }
 
+function findPath(text: string, keys: string[]): { keyStart: number; valueStart: number } | null {
+  if (keys.length === 0) return null;
+  let target = findTopLevelKey(text, keys[0]!);
+  if (!target) return null;
+  for (const key of keys.slice(1)) {
+    if (text[target.valueStart] !== '{') return null;
+    const containerEnd = valueEnd(text, target.valueStart);
+    if (containerEnd < 0) return null;
+    target = findKeyWithin(text, target.valueStart + 1, containerEnd, key, 2);
+    if (!target) return null;
+  }
+  return target;
+}
+
 /**
  * Replace the value at a dotted path that already exists, leaving everything else in the file alone.
  * Null means a level was missing or the shape could not be followed, so nothing is written.
  */
 export function splicePath(text: string, keys: string[], value: unknown): string | null {
-  if (keys.length === 0) return null;
-  const top = findTopLevelKey(text, keys[0]!);
-  if (!top) return null;
-  let target = top;
-  for (const key of keys.slice(1)) {
-    if (text[target.valueStart] !== '{') return null;
-    const containerEnd = valueEnd(text, target.valueStart);
-    if (containerEnd < 0) return null;
-    const next = findKeyWithin(text, target.valueStart + 1, containerEnd, key, 2);
-    if (!next) return null;
-    target = next;
-  }
+  const target = findPath(text, keys);
+  if (!target) return null;
   const end = valueEnd(text, target.valueStart);
   if (end < 0) return null;
   return `${text.slice(0, target.valueStart)}${indentBody(text, target.keyStart, JSON.stringify(value, null, 2))}${keepComment(text, target.valueStart, end)}`;
+}
+
+/** Edit the last string of an existing array without removing its comments. */
+export function spliceStringArrayTail(
+  text: string,
+  keys: string[],
+  previous: string | null,
+  next: string,
+): string | null {
+  const target = findPath(text, keys);
+  if (!target || text[target.valueStart] !== '[') return null;
+  let at = target.valueStart + 1;
+  let lastStart = -1;
+  let lastEnd = -1;
+  while (at < text.length && text[at] !== ']') {
+    if (/\s/.test(text[at]!)) at++;
+    else if (text[at] === '/' && (text[at + 1] === '/' || text[at + 1] === '*')) {
+      at = skipComment(text, at);
+      if (at < 0) return null;
+    } else if (text[at] === ',') at++;
+    else if (text[at] === '"') {
+      lastStart = at;
+      lastEnd = skipString(text, at);
+      if (lastEnd < 0) return null;
+      at = lastEnd;
+    } else return null;
+  }
+  if (text[at] !== ']' || lastStart < 0) return null;
+  if (previous === null) return `${text.slice(0, lastEnd)}, ${JSON.stringify(next)}${text.slice(lastEnd)}`;
+  try {
+    if (JSON.parse(text.slice(lastStart, lastEnd)) !== previous) return null;
+  } catch {
+    return null;
+  }
+  return `${text.slice(0, lastStart)}${JSON.stringify(next)}${text.slice(lastEnd)}`;
 }

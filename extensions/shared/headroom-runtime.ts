@@ -1,26 +1,29 @@
 // Headroom's runtime, not its configuration. A durable switch points an agent at the local proxy,
 // so the proxy has to answer before the switch is written; otherwise the agent talks to a dead port.
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import {
   HEADROOM_UPSTREAM_ENV,
   HEADROOM_UPSTREAM_FLAG,
   headroomProxyPort,
+  ompRoutedModelsFiles,
   headroomProxyUrl,
-  type HeadroomUpstreams,
+  claimHeadroomProxyPort,
+  releaseHeadroomProxyPort,
+  sessionGatewayChildPids,
   UPSTREAM_DIALECTS,
   upstreamEntries,
   upstreamMismatches,
 } from './headroom-proxy.ts';
+import type { HeadroomUpstreams } from './headroom-proxy.ts';
 import { cacheGet, cachePut } from './cache-store.ts';
-import { homeDir, resolveHeadroomBinary, tersioHome } from './utils.ts';
+import { homeDir, tersioHome } from './utils.ts';
 
 export { headroomProxyPort, headroomProxyUrl };
 
-const execFileP = promisify(execFile);
 /** The wait window, read per call so a test or a wrapper can shorten it. */
 function proxyWaitMs(): number {
   const configured = Number(process.env.TERSIO_HEADROOM_WAIT_MS ?? '');
@@ -60,185 +63,238 @@ function parsePids(text: string): number[] {
   return text
     .split(/\r?\n/)
     .map((line) => Number(line.trim()))
-    .filter((pid) => Number.isInteger(pid) && pid > 0);
+    .filter((pid) => Number.isSafeInteger(pid) && pid > 0);
 }
 
 export function headroomProxyPids(port?: number): number[] {
-  const pids = rawProxyPids();
-  // A port scopes the list to the proxies Tersio owns, so another tool's proxy on another port is never stopped.
-  return port === undefined ? pids : pids.filter((pid) => proxyPortOf(pid) === port);
+  const pids = inspectHeadroomProxyPids() ?? [];
+  // Port filtering describes a process; it does not establish ownership.
+  return port === undefined ? pids : pids.filter((pid) => proxyPortOf(currentProxyArgv(pid)) === port);
 }
 
 /** The value of one flag in an argv, in `--flag value` or `--flag=value` form, or undefined when absent. */
 function flagValue(args: string[], flag: string): string | undefined {
-  const at = args.findIndex((arg) => arg === flag || arg.startsWith(`${flag}=`));
-  if (at < 0) return undefined;
-  return args[at] === flag ? args[at + 1] : args[at]!.slice(flag.length + 1);
+  for (let at = args.length - 1; at >= 0; at -= 1) {
+    if (args[at] === flag) return args[at + 1];
+    if (args[at]!.startsWith(`${flag}=`)) return args[at]!.slice(flag.length + 1);
+  }
+  return undefined;
 }
 
 /**
- * The upstreams the running proxy was started with, read from its live argv: the flags it was given,
- * not the saved deployment. A dialect whose flag is absent is left out, which means headroom's public
- * default. Null when no proxy on this port can be read, so nothing about it is proven.
+ * The upstreams the running proxy was started with, read from its live argv and environment,
+ * not the saved deployment. A dialect whose flag and environment are absent is left out only when
+ * headroom's public default is provable. Null when the effective upstream cannot be read safely.
  */
-export function liveHeadroomUpstreams(port: number = headroomProxyPort()): HeadroomUpstreams | null {
-  const pid = headroomProxyPids(port)[0];
-  if (pid === undefined) return null;
-  const argv = proxyArgvOf(pid);
-  if (argv === null) return null;
-  const args = argv.split(/\s+/);
-  const live: HeadroomUpstreams = {};
-  for (const dialect of UPSTREAM_DIALECTS) {
-    const url = flagValue(args, HEADROOM_UPSTREAM_FLAG[dialect]);
-    if (url) live[dialect] = url;
+export function liveHeadroomUpstreams(
+  port: number = headroomProxyPort(),
+  required: readonly (keyof HeadroomUpstreams)[] = UPSTREAM_DIALECTS,
+): HeadroomUpstreams | null {
+  const pids = inspectHeadroomProxyPids();
+  if (pids === null) return null;
+  let live: HeadroomUpstreams | null = null;
+  for (const pid of pids) {
+    const args = currentProxyArgv(pid);
+    const processPort = proxyPortOf(args);
+    if (args === null || processPort === null) return null;
+    if (processPort !== port) continue;
+    const current: HeadroomUpstreams = {};
+    let env: Record<string, string> | undefined;
+    for (const dialect of required) {
+      let url = flagValue(args, HEADROOM_UPSTREAM_FLAG[dialect]);
+      if (!url) {
+        if (process.platform !== 'linux') return null;
+        try {
+          env ??= Object.fromEntries(readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').filter(Boolean).map((entry) => {
+            const at = entry.indexOf('=');
+            return [entry.slice(0, at), entry.slice(at + 1)];
+          }));
+        } catch {
+          return null;
+        }
+        url = env[HEADROOM_UPSTREAM_ENV[dialect]] || (dialect === 'anthropic' ? env.ANTHROPIC_FOUNDRY_BASE_URL : undefined);
+        if (!url && dialect === 'anthropic') {
+          const openai = flagValue(args, HEADROOM_UPSTREAM_FLAG.openai) || env.OPENAI_TARGET_API_URL || 'https://api.openai.com';
+          try {
+            if (new URL(openai).origin !== 'https://api.openai.com' || env.GITHUB_COPILOT_API_URL || env.GITHUB_COPILOT_PROXY_URL) return null;
+          } catch {
+            return null;
+          }
+        }
+      }
+      if (url && sensitiveUpstream(url)) return null;
+      if (url) current[dialect] = url;
+    }
+    if (live && UPSTREAM_DIALECTS.some((dialect) => live![dialect] !== current[dialect])) return null;
+    live = current;
   }
   return live;
 }
+
+const WINDOWS_PROXY_FILTER =
+  "($_.Name -like 'python*' -or $_.Name -ieq 'headroom.exe') -and ($null -eq $_.CommandLine -or ($_.CommandLine -like '*headroom*' -and $_.CommandLine -like '*proxy*'))";
 
 /**
  * Every live `headroom proxy` process, whatever port it serves. `pgrep -f` matches both the
  * console-script launcher and `python -m headroom.cli`; the interpreter check excludes shells.
  */
-function rawProxyPids(): number[] {
+export function inspectHeadroomProxyPids(): number[] | null {
   try {
     if (process.platform === 'win32') {
       const script =
-        "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -like '*headroom* proxy*' } | ForEach-Object { $_.ProcessId }";
-      return parsePids(
+        `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter "Name LIKE 'python%' OR Name = 'headroom.exe'" | Where-Object { ${WINDOWS_PROXY_FILTER} } | ForEach-Object { $_.ProcessId }`;
+      const candidates = parsePids(
         execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
           encoding: 'utf8',
           timeout: 8_000,
           windowsHide: true,
         }),
       );
+      const pids: number[] = [];
+      for (const pid of candidates) {
+        const argv = proxyArgvOf(pid);
+        if (argv === null) {
+          try {
+            process.kill(pid, 0);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ESRCH') continue;
+          }
+          return null;
+        }
+        if (isWindowsProxyArgv(argv)) pids.push(pid);
+      }
+      return pids;
     }
-    return parsePids(
+    const matches = parsePids(
       execFileSync('pgrep', ['-f', 'headroom(\\.cli)? proxy'], { encoding: 'utf8', timeout: 3_000 }),
-    ).filter(isPythonProcess);
-  } catch {
-    return [];
+    );
+    const pids: number[] = [];
+    for (const pid of matches) {
+      const python = isPythonProcess(pid);
+      if (python === null) {
+        try {
+          process.kill(pid, 0);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') continue;
+        }
+        return null;
+      }
+      if (python) pids.push(pid);
+    }
+    return pids;
+  } catch (error) {
+    return process.platform !== 'win32' && error instanceof Error && 'status' in error && error.status === 1 ? [] : null;
   }
 }
 
 /** Match the Python launcher in argv: `ps comm` reports `headroom` for console-script processes. */
-function isPythonProcess(pid: number): boolean {
+function isPythonArgv(argv: string[]): boolean {
+  const command = argv.join(' ');
+  return /(?:^|\/)python(?:\d+(?:\.\d+)*)?(?=\s)/i.test(command) && /headroom(?:\.cli)? proxy/.test(command);
+}
+
+function isPythonProcess(pid: number): boolean | null {
   const argv = proxyArgvOf(pid);
-  return argv !== null && /(?:^|\/)python(?:\d+(?:\.\d+)*)?(?=\s)/i.test(argv) && /headroom(?:\.cli)? proxy/.test(argv);
+  return argv === null ? null : isPythonArgv(argv);
+}
+
+function isWindowsProxyArgv(argv: string[]): boolean {
+  const executable = argv[0]?.split(/[\\/]/).at(-1)?.toLowerCase();
+  if (executable === 'headroom.exe') return argv[1] === 'proxy';
+  if (!/^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(executable ?? '')) return false;
+  return (argv[1] === '-m' && (argv[2] === 'headroom.cli' || argv[2] === 'headroom') && argv[3] === 'proxy') ||
+    (/(?:^|[\\/])headroom(?:\.exe)?$/i.test(argv[1] ?? '') && argv[2] === 'proxy');
+}
+
+/** Split a Windows process command line using the argument quoting rules of the C runtime. */
+function windowsArgv(command: string): string[] | null {
+  const args: string[] = [];
+  let i = 0;
+  while (i < command.length) {
+    while (command[i] === ' ' || command[i] === '\t') i += 1;
+    if (i === command.length) break;
+    let arg = '';
+    let quoted = false;
+    while (i < command.length) {
+      let slashes = 0;
+      while (command[i] === '\\') {
+        slashes += 1;
+        i += 1;
+      }
+      if (command[i] === '"') {
+        arg += '\\'.repeat(Math.floor(slashes / 2));
+        if (slashes % 2) arg += '"';
+        else if (quoted && command[i + 1] === '"') {
+          arg += '"';
+          i += 1;
+        } else quoted = !quoted;
+        i += 1;
+      } else {
+        arg += '\\'.repeat(slashes);
+        if (i === command.length || (!quoted && (command[i] === ' ' || command[i] === '\t'))) break;
+        arg += command[i++];
+      }
+    }
+    if (quoted) return null;
+    args.push(arg);
+  }
+  return args.length > 0 ? args : null;
 }
 
 /** The argv of one proxy process, or null when this platform will not say. */
-function proxyArgvOf(pid: number): string | null {
+function proxyArgvOf(pid: number): string[] | null {
   try {
-    return process.platform === 'linux'
-      ? readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\u0000').join(' ')
-      : execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 3_000 });
+    if (process.platform === 'linux') {
+      const command = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+      if (!command) return null;
+      const args = command.split('\u0000');
+      if (args.at(-1) === '') args.pop();
+      return args;
+    }
+    if (process.platform === 'win32') {
+      const script =
+        `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Where-Object { ${WINDOWS_PROXY_FILTER} } | ForEach-Object { $_.CommandLine }`;
+      const command = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        encoding: 'utf8',
+        timeout: 8_000,
+        windowsHide: true,
+      }).trimEnd();
+      return windowsArgv(command);
+    }
+    const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], {
+      encoding: 'utf8',
+      timeout: 3_000,
+    }).trim();
+    return command ? command.split(/\s+/) : null;
   } catch {
     return null;
   }
 }
 
+/** Recheck identity after discovery in case the PID exited and was reused. */
+function currentProxyArgv(pid: number): string[] | null {
+  const argv = proxyArgvOf(pid);
+  return argv && (process.platform === 'win32' ? isWindowsProxyArgv(argv) : isPythonArgv(argv)) ? argv : null;
+}
+
 /** The `--port` a proxy process was started with, or null when its argv does not say. */
-function proxyPortOf(pid: number): number | null {
-  const match = proxyArgvOf(pid)?.match(/--port[\s=]+(\d+)/);
-  const port = match ? Number(match[1]) : NaN;
-  return Number.isFinite(port) && port > 0 ? port : null;
+function proxyPortOf(argv: string[] | null): number | null {
+  const value = argv && flagValue(argv, '--port');
+  const port = value && /^\d+$/.test(value) ? Number(value) : NaN;
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
 }
 
-function killPid(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(pid, signal);
-  } catch {
-    /* already gone */
-  }
-}
 
-/** Live children, depth first. A zombie counts as dead: it has exited and only waits to be reaped. */
-function pidIsAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  if (process.platform === 'win32') return true;
-  try {
-    return !execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', timeout: 2_000 })
-      .trim()
-      .startsWith('Z');
-  } catch {
-    return false;
-  }
-}
-
-function descendantPids(pid: number): number[] {
-  if (process.platform === 'win32') return [];
-  const found: number[] = [];
-  const walk = (parent: number): void => {
-    try {
-      for (const kid of parsePids(
-        execFileSync('pgrep', ['-P', String(parent)], { encoding: 'utf8', timeout: 2_000 }),
-      )) {
-        found.push(kid);
-        walk(kid);
-      }
-    } catch {
-      /* exits 1 when there are no children */
-    }
-  };
-  walk(pid);
-  return found;
-}
-
-/** SIGTERM, wait up to `waitMs`, then SIGKILL whatever still runs. */
-function stopPids(pids: number[], waitMs: number): void {
-  for (const pid of pids) killPid(pid, 'SIGTERM');
-  const deadline = Date.now() + waitMs;
-  let left = pids.filter(pidIsAlive);
-  while (left.length > 0 && Date.now() < deadline) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-    left = left.filter(pidIsAlive);
-  }
-  for (const pid of left) killPid(pid, 'SIGKILL');
-}
-
-/** Stop proxies: first politely, then for real. The tree is read first, because a dead parent loses it. */
-export function reapProxies(pids: number[], waitMs = 2_000): void {
-  const workers = pids.flatMap(descendantPids);
-  // The proxy leaves before its worker: a live pool respawns a lost worker.
-  stopPids(pids, waitMs);
-  stopPids(workers, 500);
-}
-
-/** headroom's image-pool worker, matched on its multiprocessing run string. */
-function headroomWorkerPids(): number[] {
-  if (process.platform === 'win32') return [];
-  try {
-    return parsePids(
-      execFileSync('pgrep', ['-f', 'headroom.*multiprocessing\\.(spawn|resource_tracker)'], {
-        encoding: 'utf8',
-        timeout: 3_000,
-      }),
-    );
-  } catch {
-    return [];
-  }
-}
-
-/** Stop workers left with no proxy to serve, and report how many. A live proxy keeps its own pool. */
-export function reapHeadroomOrphans(waitMs = 1_000): number {
-  if (headroomProxyPids().length > 0) return 0;
-  const orphans = headroomWorkerPids().filter(pidIsAlive);
-  stopPids(orphans, waitMs);
-  return orphans.length;
-}
 
 interface DeploymentProfile {
   profile: string;
   updated: string;
   proxyArgs: string[];
+  baseEnv: NodeJS.ProcessEnv;
   manifestFile: string;
 }
 
-/** Deployment profiles that already own this port, newest first; starting one keeps headroom's service contract. */
+/** Deployment profiles that already own this port, newest first. */
 function deploymentProfiles(port: number): DeploymentProfile[] {
   const dir = path.join(homeDir(), '.headroom', 'deploy');
   if (!existsSync(dir)) return [];
@@ -254,16 +310,24 @@ function deploymentProfiles(port: number): DeploymentProfile[] {
           port?: unknown;
           updated_at?: unknown;
           proxy_args?: unknown;
+          base_env?: unknown;
         };
         if (manifest.port !== port) continue;
         const args = Array.isArray(manifest.proxy_args)
           ? manifest.proxy_args.filter((arg): arg is string => typeof arg === 'string')
           : [];
+        const baseEnv: NodeJS.ProcessEnv = {};
+        if (manifest.base_env && typeof manifest.base_env === 'object' && !Array.isArray(manifest.base_env)) {
+          for (const [name, value] of Object.entries(manifest.base_env)) {
+            if (typeof value === 'string') baseEnv[name] = value;
+          }
+        }
         found.push({
           profile:
             typeof manifest.profile === 'string' && manifest.profile.trim() !== '' ? manifest.profile : entry.name,
           updated: typeof manifest.updated_at === 'string' ? manifest.updated_at : '',
           proxyArgs: args,
+          baseEnv,
           manifestFile: file,
         });
       } catch {
@@ -289,6 +353,15 @@ function withFlag(args: string[], flag: string, value: string): string[] {
   }
   out.push(flag, value);
   return out;
+}
+
+function sensitiveUpstream(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return !!(parsed.username || parsed.password || parsed.search || parsed.hash);
+  } catch {
+    return /[?#@]/.test(url);
+  }
 }
 
 /** The measured floor of a running proxy; below this a machine cannot carry it. */
@@ -376,9 +449,11 @@ const HEADROOM_MEMORY_ENV: Readonly<Record<string, string>> = {
   HEADROOM_COMPRESSION_CACHE_MAX_SESSIONS: '50',
 };
 
-/** The proxy's environment: the caller's, plus the memory and telemetry bounds above. */
-function proxyEnv(): NodeJS.ProcessEnv {
-  return { ...process.env, ...HEADROOM_MEMORY_ENV };
+/** The profile's environment, with requested upstreams and privacy bounds taking precedence. */
+function proxyEnv(baseEnv: NodeJS.ProcessEnv, upstreams: HeadroomUpstreams): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...baseEnv, ...HEADROOM_MEMORY_ENV };
+  for (const [dialect, url] of upstreamEntries(upstreams)) env[HEADROOM_UPSTREAM_ENV[dialect]] = url;
+  return env;
 }
 
 /**
@@ -411,25 +486,23 @@ export function proxyArgsForDeployment(proxyArgs: string[], port: number, upstre
   return base;
 }
 
-/** Writes each requested upstream into a saved deployment, so a restart routes that dialect to it. */
+/** Keep requested upstreams in the deployment so its persistent routes survive a restart. */
 function configureDeployment(entry: DeploymentProfile, upstreams: HeadroomUpstreams): boolean {
   try {
     const manifest = JSON.parse(readFileSync(entry.manifestFile, 'utf8')) as Record<string, unknown>;
     const before = JSON.stringify(manifest);
     const baseEnv =
       manifest.base_env && typeof manifest.base_env === 'object' ? (manifest.base_env as Record<string, string>) : {};
-    let args = entry.proxyArgs.length ? entry.proxyArgs : [];
+    let args = entry.proxyArgs;
     for (const [dialect, url] of upstreamEntries(upstreams)) {
       baseEnv[HEADROOM_UPSTREAM_ENV[dialect]] = url;
+      entry.baseEnv[HEADROOM_UPSTREAM_ENV[dialect]] = url;
       args = withFlag(args, HEADROOM_UPSTREAM_FLAG[dialect], url);
     }
-    // The launcher fallback reads base_env, not the caller's environment, so the bounds go here too.
-    for (const [name, value] of Object.entries(HEADROOM_MEMORY_ENV)) baseEnv[name] = value;
     manifest.base_env = baseEnv;
     manifest.proxy_args = args;
     entry.proxyArgs = args;
-    const after = JSON.stringify(manifest);
-    if (before === after) return false;
+    if (before === JSON.stringify(manifest)) return false;
     writeFileSync(entry.manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
     return true;
   } catch {
@@ -449,8 +522,7 @@ async function waitForRuntime(): Promise<boolean> {
 /**
  * Start the proxy directly, not through `install start`. That command leaves a second Python
  * process running the profile for the life of the proxy, and it costs about 82MB to forward a
- * start. The flags the saved deployment recorded are reused, so the runtime keeps its mode,
- * backend, and upstream.
+ * start. Reuse each profile's flags and environment; privacy bounds apply only to the new process.
  */
 async function startRuntime(bin: string, upstreams: HeadroomUpstreams = {}): Promise<HeadroomRuntimeResult> {
   const port = headroomProxyPort();
@@ -458,42 +530,56 @@ async function startRuntime(bin: string, upstreams: HeadroomUpstreams = {}): Pro
   if (upstreamEntries(upstreams).length > 0) {
     for (const entry of profiles) configureDeployment(entry, upstreams);
   }
-  const args = withoutTelemetry(proxyArgsForDeployment(profiles[0]?.proxyArgs ?? [], port, upstreams));
-  // A previous proxy that died without releasing its pool leaves workers holding its models; a new
-  // proxy would run beside them, so the strays are reclaimed before it starts. No proxy is alive
-  // here, which is what makes every worker found an orphan.
-  reapHeadroomOrphans();
-  let spawnFailure = '';
-  try {
-    const child = spawn(bin, ['proxy', ...args], {
-      detached: true,
-      stdio: 'ignore',
-      cwd: homeDir(),
-      env: proxyEnv(),
-    });
-    // A missing binary reports through the error event, not a throw; without this it crashes the caller.
-    child.on('error', (e: Error) => {
-      spawnFailure = e.message;
-    });
-    child.unref();
-  } catch (e) {
-    return { ok: false, detail: (e as Error).message };
-  }
-  if (spawnFailure) return { ok: false, detail: spawnFailure };
-  if (await waitForRuntime()) {
-    recordStartedProxy(port);
-    return { ok: true, detail: 'headroom proxy started' };
-  }
-  // The direct start did not answer: fall back to headroom's own launcher, which knows its supervisor.
-  for (const entry of profiles) {
-    try {
-      await execFileP(bin, ['install', 'start', '--profile', entry.profile], { timeout: 30_000, cwd: homeDir() });
-    } catch {
-      continue;
+  for (const entry of profiles.length ? profiles : [undefined]) {
+    const env = proxyEnv(entry?.baseEnv ?? {}, upstreams);
+    let args = proxyArgsForDeployment(entry?.proxyArgs ?? [], port, upstreams);
+    for (const dialect of UPSTREAM_DIALECTS) {
+      const url = env[HEADROOM_UPSTREAM_ENV[dialect]];
+      if (url && !sensitiveUpstream(url) && !flagValue(args, HEADROOM_UPSTREAM_FLAG[dialect])) {
+        args = withFlag(args, HEADROOM_UPSTREAM_FLAG[dialect], url);
+      }
     }
-    if (await waitForRuntime()) return { ok: true, detail: `headroom deployment ${entry.profile} started` };
+    args = withoutTelemetry(args);
+    if (args.some((arg, index) => UPSTREAM_DIALECTS.some((dialect) => {
+      const flag = HEADROOM_UPSTREAM_FLAG[dialect];
+      const url = arg === flag ? args[index + 1] : arg.startsWith(`${flag}=`) ? arg.slice(flag.length + 1) : undefined;
+      return url && sensitiveUpstream(url);
+    }))) {
+      return { ok: false, detail: 'a Headroom upstream URL contains credentials or query parameters and cannot be passed in process arguments' };
+    }
+    let spawnFailure = '';
+    let child: ChildProcess;
+    try {
+      child = spawn(bin, ['proxy', ...args], {
+        detached: true,
+        stdio: 'ignore',
+        cwd: homeDir(),
+        env,
+      });
+      // A missing binary reports through the error event, not a throw; without this it crashes the caller.
+      child.on('error', (e: Error) => {
+        spawnFailure = e.message;
+      });
+      child.unref();
+    } catch (e) {
+      return { ok: false, detail: (e as Error).message };
+    }
+    if (await waitForRuntime()) {
+      return { ok: true, detail: 'headroom proxy started' };
+    }
+    if (spawnFailure) return { ok: false, detail: spawnFailure };
+    if (child.exitCode === null && child.signalCode === null) {
+      return { ok: false, detail: `a headroom proxy on ${headroomProxyUrl()} has not answered and was left running` };
+    }
+    const running = inspectHeadroomProxyPids();
+    if (running === null) return { ok: false, detail: 'cannot inspect running headroom proxies safely' };
+    if (running.length > 0) {
+      return { ok: false, detail: `a headroom proxy on ${headroomProxyUrl()} has not answered and was left running` };
+    }
   }
-  return { ok: false, detail: `headroom did not answer on ${headroomProxyUrl()}` };
+  // The launcher can override inherited privacy settings via the manifest or a supervisor, and can write the manifest.
+  const reason = profiles.length ? '; supervisor recovery skipped: telemetry and beacon opt-outs cannot be enforced safely' : '';
+  return { ok: false, detail: `headroom did not answer on ${headroomProxyUrl()}${reason}` };
 }
 
 const START_LOCK_STALE_MS = 30_000;
@@ -588,70 +674,14 @@ function releaseStartLock(owner: string): void {
   }
 }
 
-/** Stop every proxy this machine runs. The routes are put back before this is called. */
-export async function stopHeadroomRuntime(
-  bin?: string | null,
-  options: { fast?: boolean } = {},
-): Promise<HeadroomRuntimeResult> {
-  const port = headroomProxyPort();
-  // Only a proxy this data home started, or one a deployment here owns, is Tersio's to stop. Another
-  // tool's proxy on the same default port, or one from a different home, is left running.
-  const deployments = deploymentProfiles(port);
-  if (deployments.length === 0 && !weStartedProxy(port))
-    return { ok: true, detail: 'no headroom proxy of ours to stop' };
-  const pids = headroomProxyPids(port);
-  if (pids.length === 0) return { ok: true, detail: 'no headroom proxy was running' };
-  // headroom's own stop releases the deployment it recorded, so a later start keeps its manifest.
-  // A session quit has a 2s handler budget, so it skips the launcher and lets the reaper do the work.
-  const binPath = bin === undefined ? resolveHeadroomBinary() : bin;
-  if (binPath && !options.fast) {
-    for (const entry of deployments) {
-      try {
-        await execFileP(binPath, ['install', 'stop', '--profile', entry.profile], { timeout: 30_000, cwd: homeDir() });
-      } catch {
-        /* the reaper below is the backstop */
-      }
-    }
-  }
-  const left = headroomProxyPids(port);
-  if (left.length > 0) reapProxies(left, options.fast ? 400 : 2_000);
-  // The pool belongs to the proxy, so it leaves with it; anything still alive here is an orphan.
-  reapHeadroomOrphans(options.fast ? 400 : 1_000);
-  const remaining = headroomProxyPids(port).length;
-  if (remaining === 0) clearProxyRecord();
-  return remaining === 0
-    ? { ok: true, detail: `stopped ${pids.length} headroom proxy process(es)` }
-    : { ok: false, detail: 'a headroom proxy is still running' };
-}
-
-/** What this data home started, so a proxy with no headroom deployment is still ours to stop. */
-const PROXY_RECORD_KEY = 'headroom.proxy';
-
-function recordStartedProxy(port: number): void {
+/** Hold the start lock while removing Headroom so another Tersio process cannot start it mid-removal. */
+export async function withHeadroomRuntimeLock<T>(work: () => Promise<T>): Promise<T | undefined> {
+  const owner = acquireStartLock();
+  if (owner === null) return undefined;
   try {
-    cachePut(PROXY_RECORD_KEY, JSON.stringify({ port, at: Date.now(), pid: process.pid }));
-  } catch {
-    /* the stop path falls back to a deployment lookup */
-  }
-}
-
-function clearProxyRecord(): void {
-  try {
-    cachePut(PROXY_RECORD_KEY, '');
-  } catch {
-    /* already gone */
-  }
-}
-
-/** True when this data home started the proxy on that port, with or without a headroom deployment. */
-function weStartedProxy(port: number): boolean {
-  const text = cacheGet(PROXY_RECORD_KEY);
-  if (text === null || text === '') return false;
-  try {
-    const raw = JSON.parse(text) as { port?: unknown };
-    return raw.port === port;
-  } catch {
-    return false;
+    return await work();
+  } finally {
+    releaseStartLock(owner);
   }
 }
 
@@ -712,24 +742,89 @@ export async function releaseHeadroomLease(sessionId: string): Promise<HeadroomR
   return { ok: true, detail: 'session released; proxy kept for configured model routes' };
 }
 
-let pending: Promise<HeadroomRuntimeResult> | null = null;
 
-/** Start headroom's runtime once, or report why it could not answer. Concurrent callers share one start. */
+function readyRuntime(upstreams: HeadroomUpstreams, detail: string): HeadroomRuntimeResult {
+  // The saved deployment says nothing about what the running process forwards, so only its live process information counts.
+  if (!upstreams.openai && !upstreams.anthropic) return { ok: true, detail };
+  const live = liveHeadroomUpstreams(headroomProxyPort(), upstreamEntries(upstreams).map(([dialect]) => dialect));
+  if (live && upstreamMismatches(upstreams, live).length === 0) return { ok: true, detail };
+  // The caller names no restart, so the message carries the one action that clears the refusal.
+  return {
+    ok: false,
+    detail: live
+      ? 'the running Headroom forwards other upstreams, so this agent was left unrouted — inspect the proxy before changing its configuration'
+      : 'the running Headroom upstreams could not be inspected, so this agent was left unrouted',
+  };
+}
+
+function startupRouteBlock(): HeadroomRuntimeResult | null {
+  try {
+    if (ompRoutedModelsFiles().length === 0) return null;
+    return { ok: false, detail: 'OMP still has Headroom proxy routes; restore those routes before starting the proxy' };
+  } catch {
+    return { ok: false, detail: 'cannot inspect OMP Headroom proxy routes safely' };
+  }
+}
+
+/** True while a Tersio OMP session bridge answers on this port. */
+async function tersioBridgeOn(port: number): Promise<boolean> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/dashboard/`, { signal: AbortSignal.timeout(700) });
+    const ours = res.headers.get('x-tersio-omp-dashboard') === '1';
+    await res.body?.cancel();
+    return ours;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A session bridge (OMP dashboard) on the shared port steps aside when a start claims it. Wait only
+ * for that bridge; a foreign listener is left to the existing failure path.
+ */
+export async function waitForSharedPortRelease(port: number, budgetMs = 8_000): Promise<boolean> {
+  if (!await tersioBridgeOn(port)) return true;
+  const deadline = Date.now() + budgetMs;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (!await tersioBridgeOn(port)) return true;
+  }
+  return false;
+}
+
+/**
+ * How a start treats the proxies already running: a session child is ours and irrelevant, a proxy on
+ * another port is someone else's, and a proxy on this port may be mid-boot.
+ */
+export function classifyRunningProxies(
+  pids: number[],
+  port: number,
+  sessionPids: Iterable<number>,
+): { elsewhere: number[]; starting: number[] } {
+  const session = new Set(sessionPids);
+  const elsewhere: number[] = [];
+  const starting: number[] = [];
+  for (const pid of pids) {
+    if (session.has(pid)) continue;
+    const own = proxyPortOf(currentProxyArgv(pid));
+    if (own === null) starting.push(pid);
+    else if (own === port) starting.push(pid);
+    else elsewhere.push(pid);
+  }
+  return { elsewhere, starting };
+}
+
+/** Start headroom's runtime once, or report why it could not answer. Concurrent starts use the same lock. */
 export async function ensureHeadroomRuntime(
   bin: string,
   upstreams: HeadroomUpstreams = {},
 ): Promise<HeadroomRuntimeResult> {
-  if (await headroomRuntimeUp()) {
-    // The saved deployment says nothing about what the running process forwards, so only its live argv counts.
-    if (upstreamMismatches(upstreams, liveHeadroomUpstreams()).length === 0)
-      return { ok: true, detail: 'headroom proxy already running' };
-    // The caller names no restart, so the message carries the one action that clears the refusal.
-    return {
-      ok: false,
-      detail:
-        'the running Headroom forwards other upstreams, so this agent was left unrouted — restart it with: headroom proxy stop && tersio install',
-    };
+  if (upstreamEntries(upstreams).some(([, url]) => sensitiveUpstream(url))) {
+    return { ok: false, detail: 'a Headroom upstream URL contains credentials or query parameters and cannot be verified safely' };
   }
+  if (await headroomRuntimeUp()) return readyRuntime(upstreams, 'headroom proxy already running');
+  const blocked = startupRouteBlock();
+  if (blocked) return blocked;
   const startLockOwner = acquireStartLock();
   if (startLockOwner === null) {
     const reclaim = `${startLockFile()}.reclaim`;
@@ -741,37 +836,47 @@ export async function ensureHeadroomRuntime(
     }
     // Another Tersio process is starting it: wait for that one instead of racing into a second proxy.
     return (await waitForRuntime())
-      ? { ok: true, detail: 'headroom proxy started by another tersio process' }
+      ? readyRuntime(upstreams, 'headroom proxy started by another tersio process')
       : { ok: false, detail: 'another tersio process is starting headroom' };
   }
   try {
     // Nothing answers on this port. A proxy that exists anyway is someone's (another port, another
     // tool), so it is never killed from here: starting a second one is what multiplies the memory.
-    if (await headroomRuntimeUp()) return { ok: true, detail: 'headroom proxy already running' };
+    if (await headroomRuntimeUp()) return readyRuntime(upstreams, 'headroom proxy already running');
+    const blockedAfterLock = startupRouteBlock();
+    if (blockedAfterLock) return blockedAfterLock;
     const port = headroomProxyPort();
-    const running = headroomProxyPids();
+    const running = inspectHeadroomProxyPids();
+    if (running === null) return { ok: false, detail: 'cannot inspect running headroom proxies safely' };
     // Only a proxy whose argv names a different port belongs to someone else. One on this port is
     // mid-boot: it takes about nine seconds to bind, and starting a second beside it doubles the memory.
-    // A pid whose port cannot be read is not attributable, so it never blocks a start.
-    const elsewhere = running.filter((pid) => {
-      const own = proxyPortOf(pid);
-      return own !== null && own !== port;
-    });
+    // A pid whose port cannot be read is not attributable, so it blocks a start as well.
+    // A session-gateway child runs on its own random port by design: it is ours, not a stranger.
+    const { elsewhere, starting } = classifyRunningProxies(running, port, sessionGatewayChildPids());
     if (elsewhere.length > 0) {
       return {
         ok: false,
-        detail: `a headroom proxy is already running on another port — run: tersio doctor --fix headroom (${headroomProxyUrl()})`,
+        detail: `a headroom proxy is already running on another port — inspect it before starting one on ${headroomProxyUrl()}`,
       };
     }
-    if (running.length > 0) {
+    if (starting.length > 0) {
       return (await waitForRuntime())
-        ? { ok: true, detail: 'headroom proxy was already starting on this port' }
+        ? readyRuntime(upstreams, 'headroom proxy was already starting on this port')
         : { ok: false, detail: `a headroom proxy on ${headroomProxyUrl()} never answered` };
     }
-    pending = startRuntime(bin, upstreams).finally(() => {
-      pending = null;
-    });
-    return await pending;
+    const result = await (async () => {
+      // A session bridge on the shared port yields it; the claim stays until this start settles.
+      claimHeadroomProxyPort(port);
+      try {
+        if (!await waitForSharedPortRelease(port)) {
+          return { ok: false, detail: `the shared port ${port} is still held by an OMP dashboard; stop that session or set TERSIO_OMP_HEADROOM_DASHBOARD_PORT` };
+        }
+        return await startRuntime(bin, upstreams);
+      } finally {
+        releaseHeadroomProxyPort();
+      }
+    })();
+    return result.ok ? readyRuntime(upstreams, result.detail) : result;
   } finally {
     releaseStartLock(startLockOwner);
   }

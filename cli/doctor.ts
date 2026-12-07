@@ -1,6 +1,6 @@
 // cli/doctor.ts — installation health checks.
 import { execFileSync } from 'node:child_process';
-import { existsSync, promises as fs, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, promises as fs, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
   args,
@@ -9,7 +9,6 @@ import {
   execP,
   fix,
   HOME,
-  OMP_AGENT_DIR,
   OMP_BIN,
   PACKAGE_VERSION,
   relTime,
@@ -30,6 +29,7 @@ import {
   piPonytailPackageDir,
 } from './hosts.ts';
 import {
+  EXT_DIR,
   GENERATED_TREE_FILES,
   isObsoleteTreeFile,
   PI_PONYTAIL_FILES,
@@ -43,7 +43,9 @@ import { askInteractiveChoice, askInteractiveConfirm, runInteractivePhase } from
 import { usageDbPath } from '../extensions/shared/usage-store.ts';
 
 import {
+  fileContains,
   normalizeRtkVersion,
+  ompAgentDir,
   piAgentDir,
   pigAgentDir,
   readTextIfExists,
@@ -56,7 +58,7 @@ import {
 import { sqliteScript, statsDbPath } from '../extensions/shared/agent-stats.ts';
 import { OMP_SUBAGENT_MARKER } from '../extensions/shared/session-state.ts';
 import { hostCap, isPluginHost } from '../extensions/shared/host-caps.ts';
-import { tersioMcpConfigured } from '../extensions/shared/mcp-config.ts';
+import { tersioMcpConfigured, tersioMcpFile, tersioMcpMissingPath } from '../extensions/shared/mcp-config.ts';
 // One definition, in the module that runs the repairs, so the menu and the parser cannot drift.
 import type { FixRequest, FixTarget } from './doctor-fix.ts';
 import { serviceRunning, serviceState } from './doctor-fix.ts';
@@ -120,7 +122,8 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   // OpenCode's own binary, when installed: `~/.opencode/bin` first, then PATH.
   const opencodeBin = resolveHostBinary('opencode', path.join(HOME, '.opencode', 'bin'));
   // One source for the installed plugin path, so the doctor follows a package rename.
-  const tersioPluginDir = ompPackageDir();
+  const ompDir = ompAgentDir();
+  const tersioPluginDir = ompDir ? ompPackageDir() : path.dirname(EXT_DIR);
 
   // Ponytail rides inside this tree: one vendored copy, and the fork ships index.ts while an older package holds index.js.
   const ponytailIndex =
@@ -208,10 +211,9 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     return out;
   };
   const probes = {
-    ompPkgText: readTextIfExists(path.join(ompPackageDir(), 'package.json')),
-    configText: readTextIfExists(path.join(OMP_AGENT_DIR, 'config.yml')),
+    ompPkgText: ompDir ? readTextIfExists(path.join(tersioPluginDir, 'package.json')) : Promise.resolve(null),
+    configText: ompDir ? readTextIfExists(path.join(ompDir, 'config.yml')) : Promise.resolve(null),
     ponytailPkgText: readTextIfExists(ponytailIndex),
-    rtkBinText: rtkBin ? readTextIfExists(rtkBin) : Promise.resolve(null),
     cavemanIndexText: readTextIfExists(cavemanIndex),
     cavemanRuleText: readTextIfExists(cavemanRule('rule.md')),
     cavemanLiteText: readTextIfExists(cavemanRule('rule-lite.md')),
@@ -264,7 +266,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       pstackRuleText,
       pstackTreeFiles,
       ruleMtime,
-      rtkBinText,
       rtkMtime,
       rtkVersion,
       ponytailMtime,
@@ -285,7 +286,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         probes.pstackRuleText,
         probes.pstackTreeFiles,
         probes.ruleMtime,
-        probes.rtkBinText,
         probes.rtkMtime,
         rtkVersionProbe,
         probes.ponytailMtime,
@@ -297,6 +297,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
 
   // Success rows stay quiet (no path echoes); failures print the expected path or fix so they stay actionable.
   const tally = { ok: 0, missing: 0, warn: 0 };
+  let manualWarnings = 0;
   const warnings: Array<{ label: string; detail: string }> = [];
   function check(label: string, ok: boolean, detail = ''): void {
     if (ok) {
@@ -307,8 +308,9 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       console.log(`  ❌ ${label}: MISSING${detail ? ` ${detail}` : ''}`);
     }
   }
-  function warnLine(label: string, detail: string): void {
+  function warnLine(label: string, detail: string, manual = false): void {
     tally.warn++;
+    if (manual) manualWarnings++;
     warnings.push({ label, detail });
   }
   function flushWarnings(): void {
@@ -316,6 +318,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     section('Warnings');
     for (const warning of warnings) console.log(`  ⚠️ ${warning.label}: warn ${warning.detail}`);
   }
+  if (!ompDir) warnLine('Oh My Pi profile', 'Invalid OMP profile; OMP checks are unavailable', true);
 
   section('Platform');
   // The CLI boots on node, then hands off to bun; bun reports its compat number in process.version, so a bare `node vX` would name the wrong runtime.
@@ -333,13 +336,24 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     }
     check(host.label, true, [agentDetail, '(installed)'].filter(Boolean).join(' '));
     // The MCP entry is a second file an install writes; a tool that never appears starts here.
+    const mcpScope = host.id === 'opencode' ? 'global config: ' : '';
     if (!tersioMcpConfigured(host.id)) {
       warnLine(
         `${host.label} MCP`,
-        hostCap(host.id)?.mcp != null
-          ? `not wired — run: tersio install --host ${host.id}`
-          : 'the bundle patch did not mount',
+        mcpScope +
+          (hostCap(host.id)?.mcp != null
+            ? `not wired — run: tersio install --host ${host.id}`
+            : 'the bundle patch did not mount'),
+        true,
       );
+    } else {
+      const missingPath = tersioMcpMissingPath(host.id);
+      if (missingPath)
+        warnLine(
+          `${host.label} MCP`,
+          `${mcpScope}configured path does not exist: ${missingPath} — check ${tersioMcpFile(host.id, missingPath)}`,
+          true,
+        );
     }
   }
 
@@ -373,64 +387,66 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   if (indexLag) warnLine('Oh My Pi stats index', indexLag);
 
   section('Add-ons');
-  const ruleAge = ruleMtime
-    ? `(updated ${relTime(Date.now() - ruleMtime.mtimeMs)} · ${absDate(ruleMtime.mtimeMs)})`
-    : '';
-  const cavemanRules = [
-    ['rule.md', cavemanRuleText],
-    ['rule-lite.md', cavemanLiteText],
-    ['rule-megacave-lite.md', cavemanMegacaveLiteText],
-    ['rule-megacave-ultra.md', cavemanMegacaveUltraText],
-    ['rule-ultra.md', cavemanUltraText],
-    ['rule-megacave.md', cavemanMegacaveText],
-  ];
-  const missingRules = cavemanRules.filter(([, text]) => text === null).map(([name]) => name);
-  // The body carries no version, so the release it came from is the number: the pinned one, or the one a pull recorded.
-  const cavemanRelease = (readState().cavemanUpstream?.tag ?? CAVEMAN_PIN).replace(/^v/, '');
-  check(
-    'Caveman rule',
-    missingRules.length === 0,
-    missingRules.length ? `missing: ${missingRules.join(', ')}` : [cavemanRelease, ruleAge].filter(Boolean).join(' '),
-  );
-  for (const [name, text] of cavemanRules) {
-    if (text === null) continue;
-    const problem = ruleBodyProblem(text);
-    if (problem) warnLine(`Caveman ${name}`, `unusable body (${problem}) — run: tersio install`);
-  }
-  // pstack is opt-in, so a missing or unusable body costs only the sessions that asked for it.
-  check('pstack rule', pstackRuleText !== null, pstackRuleText === null ? 'missing — run: tersio install' : '');
-  if (pstackRuleText !== null) {
-    const problem = ruleBodyProblem(pstackRuleText);
-    if (problem) warnLine('pstack rule.md', `unusable body (${problem}) — run: tersio install`);
-  }
-  // The index routes to files, so a tree with the rule but no leaves serves a mode that cannot apply.
-  const pstackOnDisk: Record<string, true> = {};
-  TREE_PSTACK_FILES.forEach((rel: string, i: number) => {
-    if (pstackTreeFiles[i] !== null) pstackOnDisk[rel] = true;
-  });
-  const pstackMissing = TREE_PSTACK_FILES.filter((rel: string) => !pstackOnDisk[rel]).map((rel: string) =>
-    rel.replace(/^pstack\//, ''),
-  );
-  if (pstackMissing.length > 0) {
-    warnLine(
-      'pstack tree',
-      `missing ${pstackMissing.length} file${pstackMissing.length === 1 ? '' : 's'}: ${pstackMissing.slice(0, 6).join(', ')}${pstackMissing.length > 6 ? ` +${pstackMissing.length - 6} more` : ''} — run: tersio install`,
+  if (ompDir) {
+    const ruleAge = ruleMtime
+      ? `(updated ${relTime(Date.now() - ruleMtime.mtimeMs)} · ${absDate(ruleMtime.mtimeMs)})`
+      : '';
+    const cavemanRules = [
+      ['rule.md', cavemanRuleText],
+      ['rule-lite.md', cavemanLiteText],
+      ['rule-megacave-lite.md', cavemanMegacaveLiteText],
+      ['rule-megacave-ultra.md', cavemanMegacaveUltraText],
+      ['rule-ultra.md', cavemanUltraText],
+      ['rule-megacave.md', cavemanMegacaveText],
+    ];
+    const missingRules = cavemanRules.filter(([, text]) => text === null).map(([name]) => name);
+    // The body carries no version, so the release it came from is the number: the pinned one, or the one a pull recorded.
+    const cavemanRelease = (readState().cavemanUpstream?.tag ?? CAVEMAN_PIN).replace(/^v/, '');
+    check(
+      'Caveman rule',
+      missingRules.length === 0,
+      missingRules.length ? `missing: ${missingRules.join(', ')}` : [cavemanRelease, ruleAge].filter(Boolean).join(' '),
     );
+    for (const [name, text] of cavemanRules) {
+      if (text === null) continue;
+      const problem = ruleBodyProblem(text);
+      if (problem) warnLine(`Caveman ${name}`, `unusable body (${problem}) — run: tersio install`);
+    }
+    // pstack is opt-in, so a missing or unusable body costs only the sessions that asked for it.
+    check('pstack rule', pstackRuleText !== null, pstackRuleText === null ? 'missing — run: tersio install' : '');
+    if (pstackRuleText !== null) {
+      const problem = ruleBodyProblem(pstackRuleText);
+      if (problem) warnLine('pstack rule.md', `unusable body (${problem}) — run: tersio install`);
+    }
+    // The index routes to files, so a tree with the rule but no leaves serves a mode that cannot apply.
+    const pstackOnDisk: Record<string, true> = {};
+    TREE_PSTACK_FILES.forEach((rel: string, i: number) => {
+      if (pstackTreeFiles[i] !== null) pstackOnDisk[rel] = true;
+    });
+    const pstackMissing = TREE_PSTACK_FILES.filter((rel: string) => !pstackOnDisk[rel]).map((rel: string) =>
+      rel.replace(/^pstack\//, ''),
+    );
+    if (pstackMissing.length > 0) {
+      warnLine(
+        'pstack tree',
+        `missing ${pstackMissing.length} file${pstackMissing.length === 1 ? '' : 's'}: ${pstackMissing.slice(0, 6).join(', ')}${pstackMissing.length > 6 ? ` +${pstackMissing.length - 6} more` : ''} — run: tersio install`,
+      );
+    }
   }
   // A verbatim sentence read out of omp's own prompt, so a re-worded release stops Caveman reaching subagents.
-  const subagentGap = subagentMarkerStatus(ompBinary());
+  const subagentGap = await subagentMarkerStatus(ompBinary());
   if (subagentGap) warnLine('Caveman subagent marker', subagentGap);
   const rtkAge = rtkMtime ? `(updated ${relTime(Date.now() - rtkMtime.mtimeMs)} · ${absDate(rtkMtime.mtimeMs)})` : '';
   check(
     'RTK binary',
     rtkBin !== null,
-    rtkBinText === null ? 'not found in PATH' : [rtkVersion, rtkAge].filter(Boolean).join(' '),
+    rtkMtime === null ? 'not found in PATH' : [rtkVersion, rtkAge].filter(Boolean).join(' '),
   );
   // rtk_run needs a host exec API, which doctor cannot assume.
   if (rtkBin === null) reportUnused('RTK exec', '· install Tersio to place rtk in ~/.bun/bin');
   else if (!hosts.some((host) => host.installed && (host.id === 'omp' || host.id === 'opencode')))
     warnLine('RTK exec', 'no installed host exposes an exec API — rtk_run is unavailable; call rtk from bash instead');
-  if (rtkBinText !== null && !rtkVersion) warnLine('RTK version', 'unavailable — binary may not be executable');
+  if (rtkMtime !== null && !rtkVersion) warnLine('RTK version', 'unavailable — binary may not be executable');
   // Present and runnable is not the same as current. A plain row, not a warning: rtk updates itself, so `--fix` cannot repair it.
   const rtkUrl = process.env.TERSIO_RTK_URL || RTK_RELEASE_API;
   const rtkGap = await latestGap(rtkUrl, normalizeRtkVersion(rtkVersion ?? undefined), 'tag_name');
@@ -460,7 +476,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const ponytailAge = ponytailMtime
     ? `(updated ${relTime(Date.now() - ponytailMtime.mtimeMs)} · ${absDate(ponytailMtime.mtimeMs)})`
     : '';
-  check('Ponytail', ponytailPkgText !== null, [PONYTAIL_VERSION, ponytailAge].filter(Boolean).join(' '));
+  if (ompDir) check('Ponytail', ponytailPkgText !== null, [PONYTAIL_VERSION, ponytailAge].filter(Boolean).join(' '));
   if (ponytailStale.length > 0) {
     warnLine(
       'Ponytail per-host bodies',
@@ -513,10 +529,12 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const total = tally.ok + tally.missing + tally.warn;
   console.log(`\n  Summary: ${total} checks — ✅ ${tally.ok} ok, ⚠️ ${tally.warn} warn, ❌ ${tally.missing} missing`);
 
-  if (!recheck && tally.missing + tally.warn > 0 && (fix || dryRun)) {
-    await runDoctorFix(tally);
-  } else if (!recheck && tally.missing + tally.warn > 0) {
-    console.log('\n  Run `tersio doctor --fix` to repair the rows above.');
+  const scoped = !recheck && fix ? fixScope() : null;
+  const repairable = tally.missing + tally.warn - manualWarnings;
+  if (!recheck && (scoped !== null || (repairable > 0 && (fix || dryRun)))) {
+    await runDoctorFix(tally, scoped);
+  } else if (!recheck && repairable > 0) {
+    console.log('\n  Run `tersio doctor --fix` to repair the issues above.');
   }
   return tally;
 }
@@ -590,27 +608,30 @@ function hostTreeFiles(base: string): string[] {
 }
 
 /** Whether omp's strings still carry Caveman's marker sentence: null = no gap, string = warning; pi unchecked. */
-function subagentMarkerStatus(ompBin: string | null): string | null {
+async function subagentMarkerStatus(ompBin: string | null): Promise<string | null> {
   if (!ompBin) return null;
-  let haystack: string;
   try {
     const shim = shimCommand(ompBin, ['--version']);
-    haystack =
-      execFileSync(shim.cmd, shim.args, { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] }) +
-      readFileSync(ompBin, 'utf8');
+    const versionText = execFileSync(shim.cmd, shim.args, {
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (versionText.includes(OMP_SUBAGENT_MARKER)) return null;
   } catch {
     // A binary that will not run is the version row's problem, not this one's.
     return null;
   }
-  if (haystack.includes(OMP_SUBAGENT_MARKER)) return null;
-  return `not found in ${path.basename(ompBin)} — Caveman will not reach subagents until OMP_SUBAGENT_MARKER in extensions/shared/session-state.ts is updated`;
+  if (!(await fileContains(ompBin, OMP_SUBAGENT_MARKER))) {
+    return `not found in ${path.basename(ompBin)} — Caveman will not reach subagents until OMP_SUBAGENT_MARKER in extensions/shared/session-state.ts is updated`;
+  }
+  return null;
 }
 
-async function runDoctorFix(tally: DoctorSummary): Promise<void> {
+async function runDoctorFix(tally: DoctorSummary, scoped: FixTarget | null): Promise<void> {
   const problems: string[] = [];
   if (tally.missing > 0) problems.push(`${tally.missing} missing`);
   if (tally.warn > 0) problems.push(`${tally.warn} warn`);
-  const scoped = fixScope();
   let targets: FixRequest[];
   if (scoped) {
     targets = [scoped];
@@ -649,7 +670,7 @@ async function runDoctorFix(tally: DoctorSummary): Promise<void> {
         {
           value: 'headroom',
           label: 'Headroom proxy',
-          hint: 'stop duplicate proxies, then start one on the routed port',
+          hint: 'reuse a healthy proxy or start one without stopping existing proxies',
         },
         { value: 'service', label: 'OpenCode service', hint: 'stop an orphaned serve process, then start it' },
       ],
