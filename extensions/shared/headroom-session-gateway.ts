@@ -4,13 +4,11 @@
 import { execFile, execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import http from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import net from 'node:net';
 import type { Socket } from 'node:net';
-import os from 'node:os';
-import path from 'node:path';
 import { withResolvers } from './utils.ts';
 import { headroomProxyPortClaimed, registerSessionGatewayChild, unregisterSessionGatewayChild } from './headroom-proxy.ts';
 
@@ -44,8 +42,6 @@ export interface PortTuple {
 
 export interface SessionGatewayOptions {
   bin: string;
-  /** Test seam; production OMP uses a private child transport. */
-  transport?: 'uds' | 'tcp';
   /** Fixed TCP port; absent keeps the random port. */
   port?: number;
   /** Optional read-only dashboard listener, separate from the private child. */
@@ -64,11 +60,8 @@ export interface SessionGatewayOptions {
 }
 
 
-function childArgv(transport: 'uds' | 'tcp', target: string): string[] {
-  const args = ['proxy', '--no-telemetry'];
-  if (transport === 'uds') args.push('--uds', target);
-  else args.push('--host', '127.0.0.1', '--port', target);
-  return args;
+function childArgv(port: number): string[] {
+  return ['proxy', '--no-telemetry', '--host', '127.0.0.1', '--port', String(port)];
 }
 
 /** A deterministic child: only the environment it needs, and none of Headroom's upstream overrides. */
@@ -91,28 +84,13 @@ function childEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-function shortSocketDir(): string {
-  const candidates = [os.tmpdir(), '/tmp'];
-  for (const dir of candidates) {
-    const target = path.join(dir, `tersio-headroom-${process.pid}-`);
-    if (Buffer.byteLength(target) < 80) return target;
-  }
-  throw new Error('no temporary directory short enough for a Unix socket');
-}
-
-function requestReady(target: { socketPath: string } | { port: number }, timeoutMs = 1_000): Promise<boolean> {
+function requestReady(port: number, timeoutMs = 1_000): Promise<boolean> {
   const { promise, resolve } = withResolvers<boolean>();
   {
-    const req =
-      'socketPath' in target
-        ? http.get({ socketPath: target.socketPath, path: '/readyz', timeout: timeoutMs }, (res) => {
-          res.resume();
-          resolve(res.statusCode === 200);
-        })
-        : http.get({ host: '127.0.0.1', port: target.port, path: '/readyz', timeout: timeoutMs }, (res) => {
-          res.resume();
-          resolve(res.statusCode === 200);
-        });
+    const req = http.get({ host: '127.0.0.1', port, path: '/readyz', timeout: timeoutMs }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
     req.on('timeout', () => {
       req.destroy();
       resolve(false);
@@ -122,11 +100,11 @@ function requestReady(target: { socketPath: string } | { port: number }, timeout
   return promise;
 }
 
-async function waitUntilReady(target: { socketPath: string } | { port: number }, child: ChildProcess, budgetMs: number): Promise<boolean> {
+async function waitUntilReady(port: number, child: ChildProcess, budgetMs: number): Promise<boolean> {
   const deadline = Date.now() + budgetMs;
   while (Date.now() < deadline) {
     if (!child.pid || child.exitCode !== null || child.signalCode !== null) return false;
-    if (await requestReady(target)) return true;
+    if (await requestReady(port)) return true;
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
   return false;
@@ -311,16 +289,9 @@ function copyResponseHeaders(response: IncomingMessage): http.OutgoingHttpHeader
 export async function startSessionGateway(options: SessionGatewayOptions): Promise<SessionGatewayResult> {
   // TCP loopback on a random port: own endpoint for inference, and Headroom's dashboard settings
   // still see a loopback peer when the bridge on the shared port forwards to it.
-  const transport = options.transport ?? 'tcp';
-  let dir = '';
-  let socketPath = '';
   let port = 0;
   try {
-    if (transport === 'uds') {
-      dir = mkdtempSync(shortSocketDir(), { encoding: 'utf8' });
-      socketPath = path.join(dir, 'headroom.sock');
-      if (statSync(dir).mode & 0o077) throw new Error(`the socket directory ${dir} is not private`);
-    } else if (options.port !== undefined) {
+    if (options.port !== undefined) {
       port = options.port;
     } else {
       for (let attempt = 0; attempt < 5 && !port; attempt++) {
@@ -332,7 +303,7 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
   } catch (e) {
     return { ok: false, detail: (e as Error).message };
   }
-  if (transport === 'tcp' && options.port !== undefined) {
+  if (options.port !== undefined) {
     try {
       const error = await checkPortAvailable(port);
       if (error?.code === 'EADDRINUSE') {
@@ -344,16 +315,14 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
     }
   }
 
-  const target = transport === 'uds' ? socketPath : String(port);
   let child: ChildProcess;
   try {
-    child = spawn(options.bin, [...(options.argsPrefix ?? []), ...childArgv(transport, target)], {
+    child = spawn(options.bin, [...(options.argsPrefix ?? []), ...childArgv(port)], {
       env: childEnv(),
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
     });
   } catch (e) {
-    if (dir) rmSync(dir, { recursive: true, force: true });
     return { ok: false, detail: `the dedicated Headroom child could not start: ${(e as Error).message}` };
   }
   const killChild = (): void => {
@@ -411,18 +380,14 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
   });
 
   const connectOptions = (pathname: string, method: string): http.RequestOptions =>
-    transport === 'uds'
-      ? { socketPath, path: pathname, method, agent: false }
-      : { host: '127.0.0.1', port, path: pathname, method, agent: false };
+    ({ host: '127.0.0.1', port, path: pathname, method, agent: false });
 
   const verify: (info: PortTuple) => Promise<ConnectionOwnership> =
-    transport === 'uds'
-      ? async () => 'owned'
-      : (options.ownershipCheck ?? ((info: PortTuple) => defaultOwnershipCheck(info, child.pid ?? 0)));
+    options.ownershipCheck ?? ((info: PortTuple) => defaultOwnershipCheck(info, child.pid ?? 0));
 
   const connectChild = async (): Promise<{ socket: Socket } | { error: string }> => {
     if (child.exitCode !== null || child.signalCode !== null) return { error: 'the Headroom child has exited' };
-    const socket = transport === 'uds' ? net.connect(socketPath) : net.connect(port, '127.0.0.1');
+    const socket = net.connect(port, '127.0.0.1');
     socket.pause();
     const connected = await new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
@@ -442,7 +407,6 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
       socket.destroy();
       return { error: 'the Headroom child is not accepting connections' };
     }
-    if (transport === 'uds') return { socket };
     const ownership = await verify({
       localAddress: socket.remoteAddress ?? '127.0.0.1',
       localPort: socket.remotePort ?? 0,
@@ -531,28 +495,20 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
     return providerBody;
   };
 
-  const ready = await waitUntilReady(transport === 'uds' ? { socketPath } : { port }, child, options.readyTimeoutMs ?? 20_000);
+  const ready = await waitUntilReady(port, child, options.readyTimeoutMs ?? 20_000);
   if (!ready) {
     const reason = exitDetail || stderr.trim().split('\n')[0] || 'it never answered /readyz';
     await stopChild();
-    try {
-      if (dir) rmSync(dir, { recursive: true, force: true });
-    } catch {
-      /* temporary directory cleanup is best effort */
-    }
     return { ok: false, detail: `the dedicated Headroom child did not start: ${reason.slice(0, 300)}` };
   }
 
   // A foreign listener that answered /readyz must not make the start look healthy on Windows.
-  if (transport === 'tcp') {
-    const probe = await connectChild();
-    if ('error' in probe) {
-      await stopChild();
-      if (dir) rmSync(dir, { recursive: true, force: true });
-      return { ok: false, detail: probe.error };
-    }
-    probe.socket.destroy();
+  const probe = await connectChild();
+  if ('error' in probe) {
+    await stopChild();
+    return { ok: false, detail: probe.error };
   }
+  probe.socket.destroy();
 
   let dashboard: http.Server | undefined;
   let dashboardClosing: Promise<void> = Promise.resolve();
@@ -695,16 +651,9 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
       await yielding;
       await closeDashboard();
       await stopChild();
-      if (dir) {
-        try {
-          rmSync(dir, { recursive: true, force: true });
-        } catch {
-          /* best effort */
-        }
-      }
     },
   };
-  return { ok: true, detail: `dedicated Headroom child ${gateway.childPid} on ${transport}`, gateway, warning };
+  return { ok: true, detail: `dedicated Headroom child ${gateway.childPid}`, gateway, warning };
 }
 
 

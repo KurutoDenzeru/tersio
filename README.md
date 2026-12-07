@@ -201,10 +201,6 @@ It is display-only — it never enters the model context, so it costs the sessio
 
 With RTK enabled, the OMP, pi, and PiG shell hooks block a command if RTK cannot check it or denies it. Commands that RTK identifies as unsupported run unchanged. If RTK is missing, these hooks block shell commands until it is available or RTK is switched off. Native tool results are filtered separately and only when a matching filter can reduce them.
 
-Headroom reaches OMP through a session-only child: `/headroom on` compresses supported OpenAI Completions and Responses, Anthropic Messages, Google Generative AI, Codex and OpenRouter payloads before their original providers send them. Providers that do not emit payload events, unsupported APIs, judgment, discovery and prewarm requests may bypass compression; some advanced response-dependent Headroom features are unavailable for streaming. The child ends with the session. Permanent OMP routes stay disabled, so `tersio` does not create or restore them; existing routes remain configured and may still send traffic, so restore their original endpoints. The OMP session dashboard listens on the Headroom port; when that port is already taken it starts on `TERSIO_OMP_HEADROOM_DASHBOARD_PORT` (default 8790), and it moves there as soon as a durable proxy claims the shared port, so OMP and the other agents run side by side.
-
-Headroom's [CCR store](https://docs.headroomlabs.ai/docs/ccr) can retain the original uncompressed content for retrieval; OMP payload compression does not emit CCR retrieval markers. Persistent [memory](https://docs.headroomlabs.ai/docs/memory) is separate and opt-in in Headroom. Tersio's memory action reads statistics; it does not enable memory. Tersio disables its telemetry and beacon when it starts the proxy directly, but cannot change or verify those settings on a proxy that is already running. Avoid configuring both Tersio and `headroom wrap` to write the same agent's provider routes.
-
 ## 🗂️ Files and backups
 
 Shared, and identical for every host:

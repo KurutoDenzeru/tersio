@@ -161,7 +161,7 @@ test('a TCP gate refuses to forward until the connection is proven owned by the 
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const bin = fakeHeadroom(dir);
   let trusted = true;
-  const owned = await gateway(bin, { transport: 'tcp', ownershipCheck: async () => trusted ? 'owned' : 'unowned' });
+  const owned = await gateway(bin, { ownershipCheck: async () => trusted ? 'owned' : 'unowned' });
   expect(await owned.compress({ messages: [] }, 'model')).toEqual({ messages: [] });
   const sent = JSON.parse(readFileSync(path.join(dir, 'compress-request.json'), 'utf8'));
   expect(sent.remoteOptIn).toBeNull();
@@ -170,7 +170,6 @@ test('a TCP gate refuses to forward until the connection is proven owned by the 
 
   const unowned = await startSessionGateway({
     bin,
-    transport: 'tcp',
     readyTimeoutMs: 8_000,
     ownershipCheck: async () => 'unowned',
   });
@@ -179,7 +178,6 @@ test('a TCP gate refuses to forward until the connection is proven owned by the 
 
   const unknown = await startSessionGateway({
     bin,
-    transport: 'tcp',
     readyTimeoutMs: 8_000,
     ownershipCheck: async () => 'unverifiable',
   });
