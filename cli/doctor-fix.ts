@@ -216,7 +216,7 @@ async function fixOpencodeEntry(): Promise<void> {
     next = editOpencodePlugins(raw, (entry) =>
       typeof entry === 'string' && /[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(entry), dir);
   } catch (error) {
-    throw new Error(`Invalid or uneditable OpenCode config: ${configPath}: ${(error as Error).message}`);
+    throw new Error(`Invalid or uneditable OpenCode config: ${configPath}: ${(error as Error).message}`, { cause: error });
   }
   // The loader resolves <pluginDir>/server.ts: an entry at the extensions root leaves a shim to a nested copy.
   const nested = path.join(dir, 'opencode');
