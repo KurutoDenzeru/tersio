@@ -1,3 +1,14 @@
+## Unreleased
+
+### Added
+- **Headroom in OMP now works for one chat at a time.** Type `/headroom on` and Tersio starts a private helper on your machine. The helper shrinks what OMP sends and leaves your saved OMP settings unchanged. Thanks to @FrancoStino (#122).
+
+### Changed
+- **Tersio no longer sets up or restores old permanent Headroom routes in OMP.** Undo an old route first, then turn on the one-chat version. Thanks to @FrancoStino (#122).
+
+### Fixed
+- **The dashboard moves to a new address after a clash.** Tersio shows you the new address when Headroom needs the old spot. Health checks and settings repairs now report a problem and do not stop Tersio. Thanks to @FrancoStino (#122).
+
 ## v2.25.24
 
 ### Added
