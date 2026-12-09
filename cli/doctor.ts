@@ -353,7 +353,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       // The launcher differs, not necessarily the copy: a moved bun or a source-vs-dist entry
       // reads the same way, so the row names the symptom and the repair.
       if (tersioMcpStale(host.id))
-        warnLine(`${host.label} MCP`, `${mcpScope}launcher differs from this CLI — run: tersio doctor --fix mcp`, true);
+        warnLine(`${host.label} MCP`, `${mcpScope}launcher differs from this CLI — run: tersio doctor --fix mcp`);
       const missingPath = tersioMcpMissingPath(host.id);
       if (missingPath)
         warnLine(
@@ -511,7 +511,8 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         // `start` refuses a half-up stack until the leftover process is gone, so name that first.
         check('LiteLLM gateway', false, `${stackState} — stop it, then start: tersio litellm stop && tersio litellm start`);
       }
-    } else if (!stackUp) {
+    } else if (!stack.gatewayUp && !stack.compressorUp) {
+      // Only both down is "nothing listening": one answering half is a partial stack, reported below.
       // Under the gateway policy this is not optional: nothing answers, so those models fail.
       if (readLitellmCompression('omp') === 'gateway')
         warnLine('LiteLLM gateway', `stopped, nothing listening (${stackState}) while the policy is gateway — litellm models fail closed; run: tersio litellm enable`, true);

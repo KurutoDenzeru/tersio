@@ -502,6 +502,9 @@ test("a gateway policy with the stack down reads fail closed, not compressed", a
   )
   // The policy alone is not the owner: with the compressor down, the guardrail fails closed.
   expect(await screen.findByText(/fail closed: the policy is gateway but the stack is not answering/)).toBeTruthy()
+  // The health suffix still names which half is down, and the claim it replaces is gone.
+  expect(screen.getByText(/gateway up, compressor down/)).toBeTruthy()
+  expect(screen.queryByText(/compressed by the gateway guardrail/)).toBeNull()
 })
 
 test("a running gateway under the local policy is reported as two owners, not one", async () => {

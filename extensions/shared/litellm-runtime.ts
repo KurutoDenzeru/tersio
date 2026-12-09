@@ -280,12 +280,13 @@ function detach(command: string, args: string[], env: NodeJS.ProcessEnv, logName
   const child = spawn(command, args, { detached: true, stdio: ['ignore', fd, fd], env });
   closeSync(fd);
   child.unref();
-  // A missing binary is not a slow start: keep the reason so the readiness wait can say it.
-  let error: string | null = null;
+  // A missing binary is not a slow start: the reason must reach the readiness wait, so the listener
+  // updates this same object rather than a local copy taken before the event fires.
+  const result: { pid?: number; log: string; error: string | null } = { pid: child.pid, log, error: null };
   child.on('error', (cause: Error) => {
-    error = cause.message;
+    result.error = cause.message;
   });
-  return { pid: child.pid, log, error };
+  return result;
 }
 
 /** The last lines a child wrote, for a failure that would otherwise be silent. */
@@ -328,7 +329,54 @@ async function terminate(pid: number): Promise<void> {
   }
 }
 
+/**
+ * One start or stop at a time, across processes: two overlapping starts both pass the port checks,
+ * and the loser's children then hold the ports with no state file that could ever stop them.
+ */
+function acquireStackLock(): (() => void) | null {
+  const file = path.join(litellmDir(), 'stack.lock');
+  const take = (): (() => void) | null => {
+    try {
+      writeFileSync(file, String(process.pid), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      return () => rmSync(file, { force: true });
+    } catch {
+      return null;
+    }
+  };
+  try {
+    mkdirSync(litellmDir(), { recursive: true });
+  } catch {
+    return null;
+  }
+  const took = take();
+  if (took) return took;
+  // A crashed start leaves the file behind, so only a live holder keeps the lock.
+  let holder = 0;
+  try {
+    holder = Number(readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (Number.isInteger(holder) && holder > 0 && alive(holder)) return null;
+  rmSync(file, { force: true });
+  return take();
+}
+
+async function withStackLock<T>(work: () => Promise<T>): Promise<T | { locked: true }> {
+  const unlock = acquireStackLock();
+  if (!unlock) return { locked: true };
+  try {
+    return await work();
+  } finally {
+    unlock();
+  }
+}
+
 export async function startStack(): Promise<StackResult> {
+  return withStackLock(startStackLocked).then((result) => ('locked' in result ? { ok: false, detail: 'another tersio litellm start or stop is running' } : result));
+}
+
+async function startStackLocked(): Promise<StackResult> {
   const settings = litellmGatewaySettings();
   if (!existsSync(settings.configFile)) {
     return { ok: false, detail: `no LiteLLM config at ${settings.configFile}; write one with: tersio litellm init` };
@@ -423,6 +471,10 @@ export async function startStack(): Promise<StackResult> {
 }
 
 export async function stopStack(): Promise<StackResult> {
+  return withStackLock(stopStackLocked).then((result) => ('locked' in result ? { ok: false, detail: 'another tersio litellm start or stop is running' } : result));
+}
+
+async function stopStackLocked(): Promise<StackResult> {
   const state = readGatewayState();
   if (!state) return { ok: true, detail: 'no managed gateway is recorded; nothing to stop' };
   const refused: string[] = [];

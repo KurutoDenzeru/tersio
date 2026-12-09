@@ -985,7 +985,8 @@ test('repointing keeps the comments around the entry and the other servers', () 
       `{
   // how the server is wired
   "mcpServers": {
-    "tersio": { "command": "bun", "args": ["${stale}", "mcp", "--dashboard"] },
+    // JSON.stringify: a Windows path holds backslashes that would escape the next character.
+    "tersio": { "command": "bun", "args": [${JSON.stringify(stale)}, "mcp", "--dashboard"] },
     "other": { "command": "other" } // stays
   }
 }

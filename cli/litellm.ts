@@ -41,7 +41,7 @@ const USAGE = `Usage: tersio litellm [status | policy local|gateway|off] [--host
   policy gateway  the LiteLLM guardrail owns them; the session compressor skips them
   policy off      nobody compresses them
   enable          validate ${LITELLM_PROXY_PIN} config, start the compressor and the proxy
-  disable         stop both; refuses while the policy is gateway unless --force`;
+  disable         stop both; refuses while a gateway stack answers under the gateway policy unless --force`;
 
 function fail(detail: string): void {
   console.error(`[fail] ${detail}`);
@@ -98,26 +98,22 @@ export async function runLitellm(argv: string[]): Promise<void> {
       process.exitCode = 1;
       return;
     }
+    // The proxy is the transport for litellm/... models, not only the compressor: stopping it cuts
+    // those requests off. Its guardrail is default_on, so a running stack keeps compressing under
+    // `off` and compresses twice under `local`; neither can be changed at runtime. Refuse, and name
+    // the explicit stop, so the cut-off is the user's decision rather than a side effect.
+    if (value !== 'gateway') {
+      const status = await gatewayStatus();
+      if (status.state !== null && (status.gatewayUp || status.compressorUp)) {
+        fail(
+          `the managed gateway is answering: stopping it would cut off litellm models, and leaving it running keeps its guardrail compressing. Run: tersio litellm stop, then: tersio litellm policy ${value}${host ? ` --host ${host}` : ''}`,
+        );
+        return;
+      }
+    }
     if (!saveLitellmCompression(host ?? null, value as LitellmCompression)) {
       fail('could not write the settings file');
       return;
-    }
-    // Leaving gateway while its guardrail runs would compress twice (local) or keep compressing
-    // (off). A policy that names one owner stops the owner it replaced; the stack is ours.
-    if (value !== 'gateway') {
-      const settings = litellmGatewaySettings();
-      if (settings.enabled) {
-        const status = await gatewayStatus();
-        if (status.gatewayUp) {
-          const stopped = await stopStack();
-          if (!stopped.ok) {
-            fail(`policy saved as ${value}, but the managed gateway could not stop: ${stopped.detail}`);
-            return;
-          }
-          saveLitellmGatewayEnabled(false);
-          console.log(`Managed gateway stopped: ${stopped.detail}. The ${value} policy now has the only compressor.`);
-        }
-      }
     }
     console.log(`LiteLLM compression policy${scope}: ${value}. Applies from the next request; no restart.`);
     // Gateway ownership without a running gateway means those models fail closed at the proxy.
@@ -213,6 +209,12 @@ export async function runLitellm(argv: string[]): Promise<void> {
   }
 
   if (verb === 'start') {
+    // Same invariant as `enable`: a managed stack only runs while the gateway owns compression,
+    // or its guardrail would compress under `off` and compress twice under `local`.
+    if (readLitellmCompression('omp') !== 'gateway') {
+      fail('set the policy first: tersio litellm policy gateway --host omp (otherwise the guardrail and the session disagree)');
+      return;
+    }
     const started = await startStack();
     if (!started.ok) fail(started.detail);
     else console.log(`LiteLLM gateway: ${started.detail}`);
@@ -235,9 +237,15 @@ export async function runLitellm(argv: string[]): Promise<void> {
   }
 
   if (verb === 'disable') {
-    if (!argv.includes('--force') && readLitellmCompression('omp') === 'gateway') {
+    const policy = readLitellmCompression('omp');
+    // A running stack under `gateway` is the state this command must not create silently: those
+    // models would fail closed with no proxy. The order below is the only one that works, because
+    // changing the policy away from gateway is itself refused while the stack answers.
+    const status = await gatewayStatus();
+    const answering = status.state !== null && (status.gatewayUp || status.compressorUp);
+    if (answering && policy === 'gateway' && !argv.includes('--force')) {
       fail(
-        'the policy is gateway, so stopping the proxy would leave litellm models uncompressed. Run: tersio litellm policy local --host omp, then: tersio litellm disable',
+        'the policy is gateway and the stack is answering, so stopping it now would leave litellm models fail closed. Run: tersio litellm stop, then: tersio litellm policy local --host omp, then: tersio litellm disable — or add --force to stop anyway and change the policy later',
       );
       return;
     }
@@ -251,6 +259,10 @@ export async function runLitellm(argv: string[]): Promise<void> {
       return;
     }
     console.log(`LiteLLM gateway disabled: ${stopped.detail}`);
+    if (policy === 'gateway')
+      console.log(
+        '[warn] the policy is still gateway: litellm models fail closed until you run: tersio litellm policy local --host omp',
+      );
     return;
   }
 

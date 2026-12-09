@@ -1,6 +1,9 @@
 import { expect, test, vi } from 'vitest';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { gatewayStateFile, litellmGatewaySettings } from '../../extensions/shared/litellm-runtime.ts';
+import path, { dirname } from 'node:path';
 import { withHome } from '../helpers/env.ts';
 import { runLitellm } from '../../cli/litellm.ts';
 import {
@@ -131,6 +134,14 @@ test('policy writes the shared key, and --host writes only that host section', a
   });
 });
 
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
 test('an unknown policy is refused and writes nothing', async () => {
   await withHome(async (home) => {
     const { err, code } = await quietly(() => runLitellm(['policy', 'auto']));
@@ -186,28 +197,111 @@ test('the gateway policy still warns when the managed stack is enabled but nothi
   });
 });
 
-test('leaving the gateway policy stops the guardrail that would otherwise double-compress', async () => {
+test('a policy change away from gateway is allowed when nothing of ours answers', async () => {
   await withHome(async (home) => {
     await quietly(() => runLitellm(['policy', 'gateway']));
     saveLitellmGatewayEnabled(true);
-    // A developer's real proxy on 4000 would answer the probe and turn "no stack" into a stop.
-    writeFileSync(settingsFile(home), JSON.stringify({ litellmGatewayEnabled: true, litellmGatewayPort: 1 }));
-    // No stack answers in a test home, so the policy must not claim it stopped one.
+    // The policy survives: this file must not drop the gateway value the assertion is about.
+    writeFileSync(
+      settingsFile(home),
+      JSON.stringify({ litellmCompression: 'gateway', litellmGatewayEnabled: true, litellmGatewayPort: 1 }),
+    );
+    expect(readLitellmCompression('omp')).toBe('gateway');
     const { out } = await quietly(() => runLitellm(['policy', 'local']));
     expect(out.join('\n')).toContain('policy: local');
-    expect(out.join('\n')).not.toContain('Managed gateway stopped');
     expect(readLitellmCompression('omp')).toBe('local');
+  });
+});
+
+test('disable names the order that works, since changing the policy is refused while the stack answers', async () => {
+  await withHome(async () => {
+    await quietly(() => runLitellm(['policy', 'gateway', '--host', 'omp']));
+    saveLitellmGatewayEnabled(true);
+    const server = createServer((_req, res) => {
+      res.writeHead(200).end('{}');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      mkdirSync(dirname(gatewayStateFile()), { recursive: true });
+      writeFileSync(
+        gatewayStateFile(),
+        JSON.stringify({
+          startedAt: new Date().toISOString(),
+          config: 'x',
+          gateway: { pid: process.pid, port },
+          compressor: { pid: process.pid, port },
+        }),
+      );
+      const { err, code } = await quietly(() => runLitellm(['disable']));
+      expect(code).toBe(1);
+      const text = err.join('\n');
+      // The first step must be the one that is not refused, in that order.
+      expect(text).toContain('tersio litellm stop, then: tersio litellm policy local --host omp, then: tersio litellm disable');
+      expect(text).toContain('--force');
+      // Nothing was stopped or cleared: a refused disable must not half-apply.
+      expect(readLitellmCompression('omp')).toBe('gateway');
+      expect(litellmGatewaySettings().enabled).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+test('disable with nothing recorded stops nothing and clears the flag', async () => {
+  await withHome(async () => {
+    saveLitellmGatewayEnabled(true);
+    const { out, code } = await quietly(() => runLitellm(['disable']));
+    expect(code).toBeUndefined();
+    expect(out.join('\n')).toContain('nothing to stop');
+    expect(litellmGatewaySettings().enabled).toBe(false);
+  });
+});
+
+test('a policy change away from gateway is refused while our stack answers', async () => {
+  await withHome(async () => {
+    await quietly(() => runLitellm(['policy', 'gateway', '--host', 'omp']));
+    // A real loopback stack: the proxy is the transport for litellm/... models, so it must not be
+    // stopped behind the user's back, and its guardrail keeps compressing if it is left running.
+    const server = createServer((_req, res) => {
+      res.writeHead(200).end('{}');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      mkdirSync(dirname(gatewayStateFile()), { recursive: true });
+      writeFileSync(
+        gatewayStateFile(),
+        JSON.stringify({
+          startedAt: new Date().toISOString(),
+          config: 'x',
+          gateway: { pid: process.pid, port },
+          compressor: { pid: process.pid, port },
+        }),
+      );
+      const { err, code } = await quietly(() => runLitellm(['policy', 'off', '--host', 'omp']));
+      expect(code).toBe(1);
+      expect(err.join('\n')).toContain('stopping it would cut off litellm models');
+      expect(err.join('\n')).toContain('tersio litellm stop');
+      // Nothing was written: the refused policy must not half-apply.
+      expect(readLitellmCompression('omp')).toBe('gateway');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 
 test('set moves a port, and refuses the values that cannot work', async () => {
   await withHome(async (home) => {
     await quietly(() => runLitellm(['init']));
-    const moved = await quietly(() => runLitellm(['set', 'litellmGatewayPort', '4123']));
+    // A port nothing answers on, chosen at run time: a developer's own gateway on a fixed port
+    // would make the status line read "up" and this assertion pass or fail by accident.
+    const port = await freePort();
+    const moved = await quietly(() => runLitellm(['set', 'litellmGatewayPort', String(port)]));
     expect(moved.code, moved.err.join('\n')).toBeUndefined();
-    expect(stored(home).litellmGatewayPort).toBe(4123);
+    expect(stored(home).litellmGatewayPort).toBe(port);
     const status = await quietly(() => runLitellm(['status']));
-    expect(status.out.join('\n')).toContain('gateway down on 127.0.0.1:4123');
+    expect(status.out.join('\n')).toContain(`gateway down on 127.0.0.1:${port}`);
 
     // A moved compressor port must name the file the guardrail lives in.
     const compressor = await quietly(() => runLitellm(['set', 'litellmCompressorPort', '9100']));
@@ -225,7 +319,7 @@ test('set moves a port, and refuses the values that cannot work', async () => {
       expect(bad.err.join('\n')).toContain(expected);
       expect(bad.code).toBe(1);
     }
-    expect(stored(home).litellmGatewayPort).toBe(4123);
+    expect(stored(home).litellmGatewayPort).toBe(port);
 
     const unknown = await quietly(() => runLitellm(['set', 'litellmWhatever', '1']));
     expect(unknown.err.join('\n')).toContain('unknown setting');

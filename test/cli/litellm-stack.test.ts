@@ -15,7 +15,7 @@ import {
   stopStack,
   validateGatewayConfig,
 } from '../../extensions/shared/litellm-runtime.ts';
-import { saveLitellmCompression, saveLitellmGatewayEnabled } from '../../extensions/shared/plugin-settings.ts';
+import { readLitellmCompression, saveLitellmCompression, saveLitellmGatewayEnabled } from '../../extensions/shared/plugin-settings.ts';
 
 const COMPRESSOR = 8792;
 
@@ -73,6 +73,31 @@ test('a recorded pid is trusted only when its command line carries the recorded 
   // A recycled pid whose unrelated command mentions the port is not ours to signal.
   expect(argvIs('vim --port 8792', 8792, 'headroom')).toBe(false);
   expect(argvIs(null, 8792, 'headroom')).toBe(false);
+});
+
+test('a start or stop holds a lock, so two runs cannot both claim the ports', async () => {
+  await withHome(async () => {
+    // A live holder — another `tersio litellm` — keeps the lock; a stale one must not.
+    mkdirSync(path.dirname(gatewayStateFile()), { recursive: true });
+    writeFileSync(path.join(path.dirname(gatewayStateFile()), 'stack.lock'), String(process.pid));
+    const refused = await startStack();
+    expect(refused.ok).toBe(false);
+    expect(refused.detail).toContain('another tersio litellm');
+    expect((await stopStack()).ok).toBe(false);
+  });
+});
+
+test('a stale lock from a dead start does not block the next one', async () => {
+  await withHome(async () => {
+    const child = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
+    await new Promise((resolve) => child.once('exit', resolve));
+    mkdirSync(path.dirname(gatewayStateFile()), { recursive: true });
+    writeFileSync(path.join(path.dirname(gatewayStateFile()), 'stack.lock'), String(child.pid));
+    // The lock is not the refusal: the missing config is.
+    const result = await startStack();
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain('tersio litellm init');
+  });
 });
 
 test('a start without a config refuses before spawning anything', async () => {
@@ -179,12 +204,16 @@ test('enable refuses while the policy is local, so the same request is never com
   });
 });
 
-test('disable refuses while the policy is gateway unless forced', async () => {
+test('disable with nothing running proceeds, and warns that the gateway policy still fails closed', async () => {
   await withHome(async () => {
     saveLitellmCompression('omp', 'gateway');
-    const { err, code } = await quietly(() => runLitellm(['disable']));
-    expect(err.join('\n')).toContain('tersio litellm policy local');
-    expect(code).toBe(1);
+    saveLitellmGatewayEnabled(true);
+    const { out, code } = await quietly(() => runLitellm(['disable']));
+    expect(code).toBeUndefined();
+    // The warning names the recovery command the policy step actually accepts.
+    expect(out.join('\n')).toContain('tersio litellm policy local --host omp');
+    expect(readLitellmCompression('omp')).toBe('gateway');
+    expect(litellmGatewaySettings().enabled).toBe(false);
   });
 });
 
@@ -328,14 +357,20 @@ require('node:http').createServer((_req, res) => { res.writeHead(200); res.end('
       expect(readGatewayState()).toBeNull();
       for (const pid of pids) expect(() => process.kill(pid, 0), `pid ${pid} must be gone`).toThrow(/kill ESRCH/);
 
-      // Leaving gateway must stop the guardrail that would otherwise compress a second time.
+      // The proxy is the transport for litellm/... models: a policy change away from gateway must
+      // refuse while it answers, rather than cut callers off or leave the guardrail compressing.
       saveLitellmCompression('omp', 'gateway');
       saveLitellmGatewayEnabled(true);
       expect((await startStack()).ok).toBe(true);
       const flipped = await quietly(() => runLitellm(['policy', 'local', '--host', 'omp']));
-      expect(flipped.out.join('\n')).toContain('Managed gateway stopped');
-      expect(readGatewayState()).toBeNull();
-      expect(litellmGatewaySettings().enabled).toBe(false);
+      expect(flipped.code).toBe(1);
+      expect(flipped.err.join('\n')).toContain('stopping it would cut off litellm models');
+      expect(readLitellmCompression('omp')).toBe('gateway');
+      // The documented order: stop, then change the policy.
+      expect((await stopStack()).ok).toBe(true);
+      const after = await quietly(() => runLitellm(['policy', 'local', '--host', 'omp']));
+      expect(after.code).toBeUndefined();
+      expect(readLitellmCompression('omp')).toBe('local');
     } finally {
       await stopStack();
       if (previous.bin === undefined) delete process.env.TERSIO_HEADROOM_BIN;

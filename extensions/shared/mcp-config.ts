@@ -413,7 +413,8 @@ function refreshOmpProfile(file: string): boolean {
   (server as Record<string, unknown>).args = nextArgs;
   // A tail edit keeps the comments a caller wrote in the array. Only a tail stranded before a
   // flag cannot be expressed as a tail edit, and that one case rebuilds the whole array.
-  const stranded = tail.length > 0 && args.at(-1) !== tail[0];
+  // More than one selector means an earlier one is stranded, whatever the last element is.
+  const stranded = tail.length > 0 && (tail.length !== 1 || args.at(-1) !== tail[0]);
   const next = editJsonc(file, data, (text) =>
     stranded
       ? splicePath(text, ['mcpServers', SERVER, 'args'], nextArgs)
