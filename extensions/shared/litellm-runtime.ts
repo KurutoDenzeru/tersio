@@ -1,7 +1,7 @@
 // The optional managed LiteLLM Gateway: one proxy plus its own Headroom compressor, owned through a state file.
 // Tersio never writes models.yml or the upstream keys; it validates the user's config and supervises what it started.
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { readPluginSettings } from './plugin-settings.ts';
@@ -357,9 +357,49 @@ function acquireStackLock(): (() => void) | null {
   } catch {
     return null;
   }
-  if (Number.isInteger(holder) && holder > 0 && alive(holder)) return null;
-  rmSync(file, { force: true });
+  if (Number.isInteger(holder) && holder > 0 && stillHolding(holder)) return null;
+  // Reclaim without unlinking a lock a new owner just wrote: move whatever is there aside, prove
+  // it is still the dead owner's file, and only then drop it. A rename is atomic, so no other
+  // contender can slip its own lock in between the check and the removal.
+  const aside = `${file}.${process.pid}.stale`;
+  try {
+    renameSync(file, aside);
+  } catch {
+    // Gone already: the next attempt takes the slot.
+    return take();
+  }
+  let captured = '';
+  try {
+    captured = readFileSync(aside, 'utf8').trim();
+  } catch {
+    /* deleted under us */
+  }
+  rmSync(aside, { force: true });
+  if (captured !== String(holder)) {
+    // A new owner wrote between the read and the rename: give the lock back if the slot is free.
+    try {
+      writeFileSync(file, captured, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    } catch {
+      /* a newer owner already holds it */
+    }
+    return null;
+  }
   return take();
+}
+
+/**
+ * A pid alone cannot prove the lock is live: a crashed CLI's pid gets reused, and then every
+ * start and stop would refuse for the life of that unrelated process.
+ */
+function stillHolding(pid: number): boolean {
+  if (!alive(pid)) return false;
+  const argv = processArgv(pid);
+  // A platform that cannot report a command line cannot prove the holder is gone; refuse instead
+  // of risking two starts at once.
+  if (argv === null) return true;
+  // Only the verb: `enable` and `disable` take the same lock through startStack/stopStack, so
+  // requiring `start|stop` here would read their live lock as stale and let two runs proceed.
+  return /(^|\s)litellm(\s|$)/.test(argv);
 }
 
 async function withStackLock<T>(work: () => Promise<T>): Promise<T | { locked: true }> {

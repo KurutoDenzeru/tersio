@@ -77,13 +77,39 @@ test('a recorded pid is trusted only when its command line carries the recorded 
 
 test('a start or stop holds a lock, so two runs cannot both claim the ports', async () => {
   await withHome(async () => {
-    // A live holder — another `tersio litellm` — keeps the lock; a stale one must not.
-    mkdirSync(path.dirname(gatewayStateFile()), { recursive: true });
-    writeFileSync(path.join(path.dirname(gatewayStateFile()), 'stack.lock'), String(process.pid));
-    const refused = await startStack();
-    expect(refused.ok).toBe(false);
-    expect(refused.detail).toContain('another tersio litellm');
-    expect((await stopStack()).ok).toBe(false);
+    // A live holder — another `tersio litellm` — keeps the lock; a stale one must not. The pid
+    // alone is not the evidence: a recycled pid belongs to whatever process got it next. `enable`
+    // holds the same lock through startStack, so it must count as a holder too.
+    const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)', 'litellm', 'enable'], {
+      stdio: 'ignore',
+    });
+    try {
+      mkdirSync(path.dirname(gatewayStateFile()), { recursive: true });
+      writeFileSync(path.join(path.dirname(gatewayStateFile()), 'stack.lock'), String(holder.pid));
+      const refused = await startStack();
+      expect(refused.ok).toBe(false);
+      expect(refused.detail).toContain('another tersio litellm');
+      expect((await stopStack()).ok).toBe(false);
+    } finally {
+      holder.kill('SIGKILL');
+    }
+  });
+});
+
+test('a lock whose pid was reused by an unrelated process does not block forever', async () => {
+  await withHome(async () => {
+    // The holder is alive but is not a `tersio litellm start|stop`: the lock is stale.
+    const unrelated = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+    try {
+      mkdirSync(path.dirname(gatewayStateFile()), { recursive: true });
+      writeFileSync(path.join(path.dirname(gatewayStateFile()), 'stack.lock'), String(unrelated.pid));
+      // The lock is not the refusal: the missing config is.
+      const result = await startStack();
+      expect(result.ok).toBe(false);
+      expect(result.detail).toContain('tersio litellm init');
+    } finally {
+      unrelated.kill('SIGKILL');
+    }
   });
 });
 

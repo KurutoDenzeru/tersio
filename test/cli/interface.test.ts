@@ -842,10 +842,17 @@ const PY = [
   '    os.execvp(argv[0], argv)',
   "fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, 100, 0, 0))",
   "buf = b''",
-  'end = time.time() + 4',
+  // A fixed window raced the slow-registry case on loaded runners: the capture ran before the
+  // menu redrew. Read until the stream settles, with a hard cap, so the cost stays low when it is
+  // quick and the slow path gets the room it needs.
+  "wait = float(os.environ.get('TERSIO_SCREEN_WAIT', '6'))",
+  'end = time.time() + wait',
+  'idle_since = time.time()',
   'while time.time() < end:',
   '    r, _, _ = select.select([fd], [], [], 0.2)',
   '    if not r:',
+  '        if time.time() - idle_since > 5:',
+  '            break',
   '        continue',
   '    try:',
   '        d = os.read(fd, 65536)',
@@ -854,6 +861,7 @@ const PY = [
   '    if not d:',
   '        break',
   '    buf += d',
+  '    idle_since = time.time()',
   'try:',
   "    os.write(fd, b'\\x03')",
   'except OSError:',
@@ -927,6 +935,8 @@ function screenAtCi(rows: number): string[] {
         ...process.env,
         TERM: 'xterm-256color',
         CI: 'true',
+        // The fake registry blocks for a second; the default window is too tight on a loaded runner.
+        TERSIO_SCREEN_WAIT: '15',
         TERSIO_HOME: mkdtempSync(path.join(os.tmpdir(), 'tersio-screen-')),
         PATH: `${bin}${process.env.PATH ? `:${process.env.PATH}` : ''}`,
       },

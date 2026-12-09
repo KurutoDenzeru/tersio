@@ -70,7 +70,12 @@ async function printStatus(host: HostScope | undefined): Promise<void> {
   // A state is not a consequence: with this policy and nothing answering, the models fail.
   else if (policy === 'gateway' && !status.gatewayUp)
     console.log('Next: litellm models fail closed until a gateway answers; run: tersio litellm enable, or point at an external gateway');
-  else if (!up && settings.enabled) console.log('Next: tersio litellm start');
+  else if (!up && settings.enabled)
+    console.log(
+      policy === 'gateway'
+        ? 'Next: tersio litellm start'
+        : `Next: start refuses under the ${policy} policy; run: tersio litellm disable, or tersio litellm policy gateway --host omp, then start`,
+    );
 }
 
 export async function runLitellm(argv: string[]): Promise<void> {
