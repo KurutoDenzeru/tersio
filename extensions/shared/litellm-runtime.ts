@@ -1,7 +1,7 @@
 // The optional managed LiteLLM Gateway: one proxy plus its own Headroom compressor, owned through a state file.
 // Tersio never writes models.yml or the upstream keys; it validates the user's config and supervises what it started.
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { readPluginSettings } from './plugin-settings.ts';
@@ -336,11 +336,24 @@ async function terminate(pid: number): Promise<void> {
 function acquireStackLock(): (() => void) | null {
   const file = path.join(litellmDir(), 'stack.lock');
   const take = (): (() => void) | null => {
+    // The lock must never be visible without its owner: `wx` creates the file before the pid is
+    // written, and a contender reading that empty file would reclaim a live lock. Write beside it
+    // and link, which publishes the complete file in one atomic step and fails when one exists.
+    const staged = `${file}.${process.pid}.staged`;
     try {
-      writeFileSync(file, String(process.pid), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      writeFileSync(staged, String(process.pid), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      try {
+        linkSync(staged, file);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null;
+        // No hard links on this filesystem: the direct create is the only option left.
+        writeFileSync(file, String(process.pid), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      }
       return () => rmSync(file, { force: true });
     } catch {
       return null;
+    } finally {
+      rmSync(staged, { force: true });
     }
   };
   try {

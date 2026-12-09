@@ -507,12 +507,14 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         check('LiteLLM gateway', false, `enabled, but the config is missing at ${gatewaySettings.configFile} — run: tersio litellm init`);
       } else if (stackUp) {
         check('LiteLLM gateway', true, stackState);
-      } else if (litellmPolicy !== 'gateway' && !stack.gatewayUp && !stack.compressorUp) {
-        // `start` refuses under this policy, so the fix that cannot work is not the one to print.
+      } else if (litellmPolicy !== 'gateway') {
+        // `start` refuses under this policy, so the fix that cannot work is not the one to print;
+        // a leftover process still needs its stop first, whatever the policy says.
+        const leftover = stack.gatewayUp || stack.compressorUp ? 'tersio litellm stop, then ' : '';
         check(
           'LiteLLM gateway',
           false,
-          `${stackState} — enabled, but the ${litellmPolicy} policy refuses start: tersio litellm disable, or tersio litellm policy gateway --host omp then start`,
+          `${stackState} — enabled, but the ${litellmPolicy} policy refuses start: ${leftover}tersio litellm disable, or tersio litellm policy gateway --host omp then start`,
         );
       } else {
         // `start` refuses a half-up stack until the leftover process is gone, so name that first.

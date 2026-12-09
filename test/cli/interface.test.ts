@@ -835,7 +835,7 @@ test("a machine without rtk runs rtk's own installer, and the rest of the instal
 // menu-layout: Clack anchors to the cursor, so an over-tall welcome scrolls; proving it needs `pyte`, and skips without it.
 
 const PY = [
-  'import os, pty, select, fcntl, termios, struct, time, sys, json, pyte',
+  'import os, pty, select, fcntl, termios, struct, time, sys, json, pyte, codecs',
   'rows = int(sys.argv[1])',
   'argv = sys.argv[2:]',
   'pid, fd = pty.fork()',
@@ -843,6 +843,8 @@ const PY = [
   '    os.environ["TERM"] = "xterm-256color"',
   '    os.execvp(argv[0], argv)',
   "fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, 100, 0, 0))",
+  // A pty read can end mid-character; decoding each chunk on its own would render U+FFFD.
+  "decoder = codecs.getincrementaldecoder('utf8')('replace')",
   'screen = pyte.Screen(100, rows)',
   'stream = pyte.Stream(screen)',
   'def render():',
@@ -879,7 +881,7 @@ const PY = [
   '        break',
   '    buf += d',
   '    last_change = time.time()',
-  "    stream.feed(d.decode('utf8', 'replace'))",
+  "    stream.feed(decoder.decode(d))",
   'try:',
   "    os.write(fd, b'\\x03')",
   'except OSError:',
