@@ -80,7 +80,6 @@ export const TREE_FILES: readonly string[] = [
   'shared/trim2/model-data.ts',
   'shared/trim2/model.ts',
   'shared/trim2/trim.ts',
-  'shared/trim2/units.ts',
   'timing/index.ts',
   'timing/timing.ts',
   'combo/index.ts',

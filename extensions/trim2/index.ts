@@ -75,7 +75,7 @@ export default function trim2Extension(pi: ExtensionApi): void {
     if (!query) return;
     let result: TrimResult;
     try {
-      result = compress(text, query, { point: 'smart_max', annotateOmitted: true });
+      result = compress(text, query, { point: 'smart_max' });
     } catch {
       return;
     }

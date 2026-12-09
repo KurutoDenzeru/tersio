@@ -5,7 +5,7 @@
 import { gunzipSync } from 'node:zlib';
 
 import { TRIM2_MODEL_GZIP_B64 } from './model-data.ts';
-const FEATURE_NAMES: readonly string[] = (
+export const FEATURE_NAMES: readonly string[] = (
   'bm25 bm25_norm bm25_rank bm25_win_sum cover_win_sum bm25_tail_norm cover cover_idf ' +
   'cover_n cover_maxidf cover_rank cover_tail compound_hits compound_maxlen bigram_hits ' +
   'trigram_hits idf_mean idf_max uniq_frac k_error k_test k_path k_pathline k_heading ' +
@@ -27,14 +27,6 @@ const FEATURE_NAMES: readonly string[] = (
   'indent_depth has_query_path_dir q_trigram_sim ctx_sub_bm25_gini q_witness_sum ' +
   'q_witness_max k_waste k_ctrl_guard k_ts_log ctx_grep_frac'
 ).split(' ');
-const STAGE2_FEATURE_NAMES: readonly string[] = (
-  's1_prob s1_raw s1_rel_max s1_rank s1_zscore s1_mass_share s1_ctx_mean s1_ctx_max ' +
-  's1_ctx_std s1_ctx_p90 s1_prev1 s1_next1 s1_prev2 s1_next2 s1_nb3_max s1_nb3_mean ' +
-  's1_hdr_prob s1_block_max s1_cum_mass_above s1_cum_bytes_above s1_entropy s1_top3_mean ' +
-  's1_top10_ratio s1_p50 s1_rel_p90 s1_delta_nbr s1_nb7_max s1_nb7_mean s1_nb15_mean ' +
-  's1_dist_to_peak s1_dist_to_hot s1_sec_max s1_sec_mean s1_block_mean s1_tmpl_max ' +
-  's1_tmpl_rel_max s2_hop2_idf_sum s2_hop2_norm s2_hop2_hits s2_hop2_nb3_max'
-).split(' ');
 
 interface ForestNode {
   threshold: number;
@@ -47,7 +39,6 @@ export interface Forest {
   roots: Int32Array;
   nodes: ForestNode[];
   leaf: Float64Array;
-  stage2: Forest | null;
 }
 
 const MAX_NODES = 1 << 24;
@@ -63,7 +54,7 @@ function nextDownFloat32(t: number): number {
   return buf.getFloat32(0, true);
 }
 
-function parseSingleForest(b: Uint8Array, expectedNames: readonly string[]): Omit<Forest, 'stage2'> {
+function parseSingleForest(b: Uint8Array, expectedNames: readonly string[]): Forest {
   if (b.length < 24) throw new Error('trim model header: short buffer');
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const magic = String.fromCharCode(b[0], b[1], b[2], b[3]);
@@ -143,7 +134,7 @@ function parseSingleForest(b: Uint8Array, expectedNames: readonly string[]): Omi
   return { roots, nodes, leaf };
 }
 
-/** Decode a KEEP v1 or v2 model buffer (v2: stage-1 forest + stage-2 forest). */
+/** Decode a KEEP v1 or v2 buffer. V2 carries a second forest; Tersio scoring stops at stage 1, so only the first forest parses. */
 export function parseModel(b: Uint8Array): Forest {
   if (b.length < 8) throw new Error('trim model header: short buffer');
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -158,11 +149,9 @@ export function parseModel(b: Uint8Array): Forest {
     if (16 + len1 + len2 !== b.length) {
       throw new Error(`trim v2 size mismatch: ${len1}+${len2}+16 != ${b.length}`);
     }
-    const s1 = parseSingleForest(b.subarray(16, 16 + len1), FEATURE_NAMES);
-    const s2 = parseSingleForest(b.subarray(16 + len1), [...FEATURE_NAMES, ...STAGE2_FEATURE_NAMES]);
-    return { ...s1, stage2: { ...s2, stage2: null } };
+    return parseSingleForest(b.subarray(16, 16 + len1), FEATURE_NAMES);
   }
-  return { ...parseSingleForest(b, FEATURE_NAMES), stage2: null };
+  return parseSingleForest(b, FEATURE_NAMES);
 }
 
 /** Raw tree-sum score for one feature row (Go: Forest.raw). */

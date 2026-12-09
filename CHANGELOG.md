@@ -2,7 +2,7 @@
 
 ### Added
 - **Headroom in OMP now works for one chat at a time.** Type `/headroom on` and Tersio starts a private helper on your machine. The helper shrinks what OMP sends and leaves your saved OMP settings unchanged. Thanks to @FrancoStino (#122).
-- **Trim-2 now trims tool output inside Tersio.** Large tool results in pi and OMP keep the lines that answer your current ask. No switch or status line names the feature. The port carries the upstream v5.1.0 model, features, forests, unit pooling, and annotated markers, and scores bit for bit against Go. Originals land in the tersio cache by sha256. The `trim2_retrieve` tool returns them. Caveman 5.0 Read less stays a proxy feature. Tersio gets the line model only.
+- **Trim-2 now trims tool output inside Tersio.** Large tool results in pi and OMP keep the lines that answer your current ask. No switch or status line names the feature. The slimmed port carries the upstream v5.1.0 stage-1 weights and core features. Originals land in the tersio cache by sha256. The `trim2_retrieve` tool returns them. Caveman 5.0 Read less stays a proxy feature. Tersio gets the line model only.
 
 ### Changed
 - **Tersio no longer sets up or restores old permanent Headroom routes in OMP.** Undo an old route first, then turn on the one-chat version. Thanks to @FrancoStino (#122).
