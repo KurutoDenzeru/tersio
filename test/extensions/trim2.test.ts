@@ -59,6 +59,15 @@ function stubBinary(): string {
     '});',
     '',
   ].join('\n');
+  if (process.platform === 'win32') {
+    // Windows cannot spawn an extensionless script; a .cmd shim forwards to node.
+    const jsFile = path.join(dir, 'stub.mjs');
+    const cmdFile = path.join(dir, 'caveman-mcp.cmd');
+    writeFileSync(jsFile, script.replace('#!/usr/bin/env node\n', ''), 'utf8');
+    writeFileSync(cmdFile, `@echo off\r\nnode "%~dp0stub.mjs" %*\r\n`, 'utf8');
+    process.env.TERSIO_CAVEMAN_MCP = cmdFile;
+    return cmdFile;
+  }
   writeFileSync(file, script, 'utf8');
   chmodSync(file, 0o755);
   process.env.TERSIO_CAVEMAN_MCP = file;

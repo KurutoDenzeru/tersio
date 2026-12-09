@@ -32,12 +32,9 @@ function cacheDir(): string {
   return path.join(tersioHome(), 'trim2');
 }
 
-function binaryName(): string {
-  return `caveman-mcp-${TRIM2_PIN}${process.platform === 'win32' ? '.exe' : ''}`;
-}
-
 function cachedBinary(): string {
-  return path.join(cacheDir(), binaryName() + '-' + (platformKey() ?? 'unknown'));
+  const suffix = process.platform === 'win32' ? '.exe' : '';
+  return path.join(cacheDir(), `caveman-mcp-${TRIM2_PIN}-${platformKey() ?? 'unknown'}${suffix}`);
 }
 
 function hasExpectedMagic(file: string): boolean {
@@ -117,9 +114,12 @@ class CodemodeClient {
   private readyPromise: Promise<void> | null = null;
 
   private start(binary: string): void {
-    const proc = spawn(binary, ['codemode', '--config', emptyConfigPath()], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    const args = ['codemode', '--config', emptyConfigPath()];
+    // Windows refuses direct spawns of .bat/.cmd (CVE-2024-27980); route those through cmd.exe.
+    const isBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binary);
+    const proc = isBatch
+      ? spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'], shell: true })
+      : spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc = proc;
     proc.stdout?.setEncoding('utf8');
     proc.stdout?.on('data', (chunk: string) => {
