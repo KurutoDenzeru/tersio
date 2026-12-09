@@ -126,6 +126,18 @@ test('a stale lock from a dead start does not block the next one', async () => {
   });
 });
 
+test('a staged lock left by a killed run does not wedge the next one', async () => {
+  await withHome(async () => {
+    // A SIGKILL can leave `stack.lock.<pid>.<token>.staged` behind; it must never block a new run.
+    mkdirSync(path.dirname(gatewayStateFile()), { recursive: true });
+    writeFileSync(path.join(path.dirname(gatewayStateFile()), `stack.lock.${process.pid}.deadbeef.staged`), 'x');
+    // The staged file is not the refusal: the missing config is.
+    const result = await startStack();
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain('tersio litellm init');
+  });
+});
+
 test('an unreadable lock file is reclaimed instead of blocking every run', async () => {
   await withHome(async () => {
     const file = path.join(path.dirname(gatewayStateFile()), 'stack.lock');

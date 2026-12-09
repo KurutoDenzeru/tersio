@@ -1,6 +1,7 @@
 // The optional managed LiteLLM Gateway: one proxy plus its own Headroom compressor, owned through a state file.
 // Tersio never writes models.yml or the upstream keys; it validates the user's config and supervises what it started.
 import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -341,7 +342,9 @@ function acquireStackLock(): (() => void) | string | null {
     // The lock must never be visible without its owner: `wx` creates the file before the pid is
     // written, and a contender reading that empty file would reclaim a live lock. Write beside it
     // and link, which publishes the complete file in one atomic step and fails when one exists.
-    const staged = `${file}.${process.pid}.staged`;
+    // A unique name per attempt: a SIGKILL between the write and the unlink can leave the staged
+    // file behind, and with a fixed name a later pid reuse would wedge every start on EEXIST.
+    const staged = `${file}.${process.pid}.${randomUUID()}.staged`;
     try {
       writeFileSync(staged, String(process.pid), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     } catch (error) {
