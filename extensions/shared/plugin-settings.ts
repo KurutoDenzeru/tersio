@@ -12,6 +12,8 @@ export function tersioSettingsFile(): string {
 }
 
 // Older installs kept these as OMP plugin settings; still read so switching stores does not reset a user's defaults.
+// Cached by (path, text) like the settings file: this runs on the per-request compression path.
+let legacyCache: { file: string; text: string; value: Record<string, unknown> | null } | null = null;
 function legacyOmpSettings(): Record<string, unknown> | null {
   const configHome = process.env.XDG_CONFIG_HOME || path.join(homeDir(), '.config');
   for (const p of [
@@ -19,13 +21,26 @@ function legacyOmpSettings(): Record<string, unknown> | null {
     path.join(configHome, 'omp', 'plugins', 'omp-plugins.lock.json'),
   ]) {
     if (!existsSync(p)) continue;
+    let text: string;
     try {
-      const config = JSON.parse(readFileSync(p, 'utf8')) as { settings?: Record<string, Record<string, unknown>> };
+      text = readFileSync(p, 'utf8');
+    } catch {
+      continue;
+    }
+    if (legacyCache?.file === p && legacyCache.text === text) {
+      if (legacyCache.value) return legacyCache.value;
+      continue;
+    }
+    let value: Record<string, unknown> | null = null;
+    try {
+      const config = JSON.parse(text) as { settings?: Record<string, Record<string, unknown>> };
       const values = config.settings?.[PLUGIN_NAME];
-      if (values && typeof values === 'object' && !Array.isArray(values)) return values;
+      if (values && typeof values === 'object' && !Array.isArray(values)) value = values;
     } catch {
       /* tolerate corrupt file */
     }
+    legacyCache = { file: p, text, value };
+    if (value) return value;
   }
   return null;
 }
@@ -57,9 +72,23 @@ function readSettingsFile(): Record<string, unknown> | null {
   return value;
 }
 
-// The stored settings; {} when the file is missing or corrupt.
 export function readPluginSettings(): Record<string, unknown> {
-  return readSettingsFile() ?? legacyOmpSettings() ?? {};
+  const file = readSettingsFile();
+  // Never remember that a legacy store was missing: the file's creator is another process, and a
+  // long-lived one would serve {} until restart. Two existsSync cost less than a stale answer.
+  const legacy = legacyOmpSettings();
+  if (!file) return legacy ?? {};
+  if (!legacy) return file;
+  // The file wins per key, not as a whole: a write that creates only one key must not hide the
+  // legacy store, or every other default reads as unset. Host sections merge the same way.
+  return {
+    ...legacy,
+    ...file,
+    hosts: {
+      ...(legacy.hosts as Record<string, unknown> | undefined),
+      ...(file.hosts as Record<string, unknown> | undefined),
+    },
+  };
 }
 
 /** Retention windows the settings store accepts; `0` keeps everything. */
@@ -146,6 +175,68 @@ export function readHeadroomDefault(host?: HostScope | null): string {
 function readChoice<T extends string>(key: string, valid: readonly T[], fallback: T, host?: HostScope | null): T {
   const pick = (value: unknown): T | undefined => valid.find((v) => v === value);
   return pick(hostDefaults(host)[key]) ?? pick(readPluginSettings()[key]) ?? fallback;
+}
+
+export type LitellmCompression = 'local' | 'gateway' | 'off';
+
+/** Who compresses a `litellm`-provider request; `local` is the behaviour every install already has. */
+export const LITELLM_COMPRESSION_MODES: readonly LitellmCompression[] = ['local', 'gateway', 'off'];
+
+export function readLitellmCompression(host?: HostScope | null): LitellmCompression {
+  return readChoice('litellmCompression', LITELLM_COMPRESSION_MODES, 'local', host);
+}
+
+/**
+ * The file's own keys, with no legacy fallback: a write must never copy another store's settings
+ * into this file. Matches `writePluginSettings`, which also reads the file only.
+ */
+function fileOnlySettings(): Record<string, unknown> {
+  return readSettingsFile() ?? {};
+}
+
+/** Persist the policy for one host, or as the shared default when no host is named. */
+export function saveLitellmCompression(host: HostScope | null, value: LitellmCompression): boolean {
+  const file = tersioSettingsFile();
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+    const stored = fileOnlySettings();
+    const next = host
+      ? {
+        ...stored,
+        hosts: {
+          ...(stored.hosts as Record<string, unknown> | undefined),
+          [host]: { ...hostDefaults(host), litellmCompression: value },
+        },
+      }
+      : { ...stored, litellmCompression: value };
+    writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The managed gateway's own knobs, written by `tersio litellm set` and read by the runtime. */
+export const LITELLM_GATEWAY_SETTING_KEYS = [
+  'litellmGatewayPort',
+  'litellmCompressorPort',
+  'litellmGatewayConfig',
+] as const;
+
+/** Enable or disable the managed gateway; read by `tersio litellm` and doctor, never by a request. */
+export function saveLitellmGatewayEnabled(enabled: boolean): boolean {
+  return saveLitellmGatewaySetting('litellmGatewayEnabled', enabled);
+}
+
+export function saveLitellmGatewaySetting(key: string, value: string | number | boolean): boolean {
+  const file = tersioSettingsFile();
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify({ ...fileOnlySettings(), [key]: value }, null, 2)}\n`, 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Zero-manual indexing is the feature, so CodeGraph is on unless the user turns it off.

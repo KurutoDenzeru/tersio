@@ -101,6 +101,7 @@ const COMMANDS: Record<string, true> = {
   mcp: true,
   modes: true,
   codegraph: true,
+  litellm: true,
   'codex-hook': true,
 };
 /** Flags whose next token is a value, so `--host omp` never reads `omp` as the command. */
@@ -144,6 +145,7 @@ const mcpDashboard = mcp && args.includes('--dashboard');
 const modes = command === 'modes';
 const codexHook = command === 'codex-hook';
 const codegraph = command === 'codegraph';
+const litellm = command === 'litellm';
 const upstream = command === 'upstream' || args.includes('--upstream');
 export const DEFAULT_DASHBOARD_PORT = 3456;
 const rawPort = flagValue('--port');
@@ -539,6 +541,7 @@ export {
   mcpDashboard,
   modes,
   codegraph,
+  litellm,
   codexHook,
   install,
   update,

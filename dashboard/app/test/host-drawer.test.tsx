@@ -8,11 +8,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-test("the OMP drawer explains the session-only gateway without a duplicate control", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => ({
+test("the OMP drawer explains the session-only gateway and owns its Headroom switch", async () => {
+  const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ({
     ok: true,
-    json: async () => ({ headroomDefault: "on", hosts: {} }),
-  })))
+    json: async () => (init?.method === "POST" ? { ok: true } : { headroomDefault: "on", hosts: {} }),
+  }))
+  vi.stubGlobal("fetch", fetchMock)
   render(
     <HostDrawer
       node="host-omp"
@@ -34,7 +35,14 @@ test("the OMP drawer explains the session-only gateway without a duplicate contr
   expect(alert).toContain("Permanent OMP routes stay disabled")
   expect(alert).toContain("Custom providers without payload events, Vertex, unsupported APIs")
   expect(alert).toContain("streaming features are limited")
+  // The per-agent default is a switch: turning it off writes OMP's own section only.
+  const headroom = await screen.findByRole("switch", { name: "Headroom default for omp" })
   expect(screen.queryByRole("combobox", { name: "Headroom default for omp" })).toBeNull()
+  fireEvent.click(headroom)
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    "/settings",
+    expect.objectContaining({ body: JSON.stringify({ headroomDefault: "off", host: "omp" }) }),
+  ))
 })
 
 test("shared Headroom default does not promise that OMP sessions or proxy routes are off", async () => {
@@ -146,7 +154,9 @@ test.each([false, true])("OMP route switch permits only restoration (routed: %s)
       ok: true,
       json: async () => url.includes("health")
         ? { headroom: { present: !routed } }
-        : { targets: [{ name: "omp", label: "OMP", routed, durable: false, agentPresent: !routed, agentInstalled: !routed }] },
+        // OMP is installed either way: the missing switch must come from the no-durable-route rule,
+        // not from the agent being absent.
+        : { targets: [{ name: "omp", label: "OMP", routed, durable: false, agentPresent: true, agentInstalled: true }] },
     }
   })
   vi.stubGlobal("fetch", fetchMock)
@@ -164,13 +174,334 @@ test.each([false, true])("OMP route switch permits only restoration (routed: %s)
     />,
   )
 
-  const route = await screen.findByRole("switch", { name: "Route OMP through headroom" })
-  await waitFor(() => expect(route.getAttribute("aria-disabled") === "true").toBe(!routed))
-  if (routed) {
-    fireEvent.click(route)
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining("/api/headroom/route"),
-      expect.objectContaining({ body: JSON.stringify({ name: "omp", on: false }) }),
-    ))
+  await screen.findByText("OMP")
+  const route = screen.queryByRole("switch", { name: "Route OMP through headroom" })
+  if (!routed) {
+    // Nothing to switch: a dead control is gone rather than shown disabled.
+    expect(route).toBeNull()
+    return
   }
+  // A routed install keeps the switch, because that is the only way back to the old endpoint.
+  expect(route).not.toBeNull()
+  fireEvent.click(route as HTMLElement)
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    expect.stringContaining("/api/headroom/route"),
+    expect.objectContaining({ body: JSON.stringify({ name: "omp", on: false }) }),
+  ))
+})
+
+test("with the shared default off, the OMP row explains it instead of leaking the route error", async () => {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() { }
+    disconnect() { }
+  })
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+    ok: true,
+    json: async () =>
+      String(url).includes("/api/headroom/route")
+        ? {
+          endpoint: "http://127.0.0.1:8787/",
+          port: 8787,
+          targets: [
+            {
+              name: "omp",
+              label: "Oh My Pi",
+              routed: false,
+              durable: true,
+              agentInstalled: true,
+              agentPresent: true,
+              detail: "route unknown: ENOENT: no such file or directory, open 'models.yml'",
+            },
+          ],
+        }
+        : { headroom: { present: true }, targets: [] },
+  })))
+  render(
+    <HeadroomDrawer
+      open
+      onOpenChange={() => { }}
+      modes={{
+        comboDefault: "off",
+        comboLevel: "off",
+        cavemanDefault: "off",
+        rtkDefault: false,
+        ponytailDefault: "off",
+        pstackDefault: "off",
+        headroomDefault: "off",
+        codegraphDefault: "off",
+        codegraphSync: "live",
+      }}
+      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
+      loaded
+      busy={null}
+      onSet={() => { }}
+      onHostAction={() => { }}
+      onSaved={() => { }}
+    />,
+  )
+  const badge = await screen.findByText("off")
+  expect(badge.title).toContain("shared session default is off")
+  expect(badge.title).not.toContain("ENOENT")
+})
+
+function renderOmpRow(modes: ModeState, detail: string) {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() { }
+    disconnect() { }
+  })
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+    ok: true,
+    json: async () =>
+      String(url).includes("/api/headroom/route")
+        ? {
+          endpoint: "http://127.0.0.1:8787/",
+          port: 8787,
+          targets: [
+            {
+              name: "omp",
+              label: "Oh My Pi",
+              routed: false,
+              durable: true,
+              agentInstalled: true,
+              agentPresent: true,
+              detail,
+            },
+          ],
+        }
+        : { headroom: { present: true }, targets: [] },
+  })))
+  render(
+    <HeadroomDrawer
+      open
+      onOpenChange={() => { }}
+      modes={modes}
+      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
+      loaded
+      busy={null}
+      onSet={() => { }}
+      onHostAction={() => { }}
+      onSaved={() => { }}
+    />,
+  )
+}
+
+const BASE_MODES: ModeState = {
+  comboDefault: "off",
+  comboLevel: "off",
+  cavemanDefault: "off",
+  rtkDefault: false,
+  ponytailDefault: "off",
+  pstackDefault: "off",
+  headroomDefault: "off",
+  codegraphDefault: "off",
+  codegraphSync: "live",
+}
+
+test("an OMP-only override names itself in both directions", async () => {
+  // OMP's own section says on while the shared default says off: the badge is on, and the
+  // tooltip credits the override instead of the switch that would change nothing.
+  renderOmpRow({ ...BASE_MODES, hosts: { omp: { headroomDefault: "on" } } }, "not routed")
+  const onBadge = await screen.findByText("session only")
+  expect(onBadge.title).toContain("OMP's own default compresses")
+  expect(onBadge.title).not.toContain("The shared session default")
+  cleanup()
+})
+
+test("an OMP-only override that is off does not point at the shared switch", async () => {
+  renderOmpRow({ ...BASE_MODES, headroomDefault: "on", hosts: { omp: { headroomDefault: "off" } } }, "not routed")
+  const offBadge = await screen.findByText("off")
+  expect(offBadge.title).toContain("OMP's own default is off")
+  expect(offBadge.title).toContain("tersio modes headroom on --host omp")
+  // The fix must name a control that exists: the per-agent Headroom row, not a missing heading.
+  expect(offBadge.title).not.toContain("Default for new sessions below")
+  expect(offBadge.title).toContain("Headroom row in Oh My Pi's own drawer")
+  cleanup()
+})
+
+test("a missing Headroom binary is not reported as session-only compression", async () => {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() { }
+    disconnect() { }
+  })
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+    ok: true,
+    json: async () =>
+      String(url).includes("/api/headroom/route")
+        ? {
+          endpoint: "http://127.0.0.1:8787/",
+          port: 8787,
+          targets: [
+            {
+              name: "omp",
+              label: "Oh My Pi",
+              routed: false,
+              durable: true,
+              agentInstalled: true,
+              agentPresent: true,
+              detail: "not routed",
+            },
+          ],
+        }
+        : { headroom: { present: false }, targets: [] },
+  })))
+  render(
+    <HeadroomDrawer
+      open
+      onOpenChange={() => { }}
+      modes={{
+        comboDefault: "off",
+        comboLevel: "off",
+        cavemanDefault: "off",
+        rtkDefault: false,
+        ponytailDefault: "off",
+        pstackDefault: "off",
+        headroomDefault: "on",
+        codegraphDefault: "off",
+        codegraphSync: "live",
+      }}
+      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
+      loaded
+      busy={null}
+      onSet={() => { }}
+      onHostAction={() => { }}
+      onSaved={() => { }}
+    />,
+  )
+  // The default is on, but without the binary nothing compresses: the badge must not claim it does.
+  expect(await screen.findByText("off")).toBeTruthy()
+  expect(screen.queryByText("session only")).toBeNull()
+})
+
+test("the drawer never invents a proxy port the server did not report", async () => {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() { }
+    disconnect() { }
+  })
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+    ok: true,
+    json: async () =>
+      String(url).includes("/api/headroom/route")
+        ? { endpoint: "http://127.0.0.1:8787/", targets: [] }
+        : { headroom: { present: true }, targets: [] },
+  })))
+  render(
+    <HeadroomDrawer
+      open
+      onOpenChange={() => { }}
+      modes={null}
+      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
+      loaded
+      busy={null}
+      onSet={() => { }}
+      onHostAction={() => { }}
+      onSaved={() => { }}
+    />,
+  )
+  // The endpoint still shows, but no port is printed: a fallback would be a number nobody measured.
+  expect(await screen.findByText("http://127.0.0.1:8787/v1")).toBeTruthy()
+  expect(screen.queryByText("8787")).toBeNull()
+  expect(screen.queryByText(/Proxy port/)).toBeNull()
+})
+
+test("the OMP row says session only, and the drawer states both proxy ports", async () => {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() { }
+    disconnect() { }
+  })
+  const modes: ModeState = {
+    comboDefault: "off",
+    comboLevel: "off",
+    cavemanDefault: "off",
+    rtkDefault: false,
+    ponytailDefault: "off",
+    pstackDefault: "off",
+    headroomDefault: "on",
+    codegraphDefault: "on",
+    codegraphSync: "live",
+  }
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+    ok: true,
+    json: async () =>
+      String(url).includes("/api/headroom/route")
+        ? {
+          endpoint: "http://127.0.0.1:8788/",
+          port: 8788,
+          sessionBridgePort: 8790,
+          litellm: { policy: "gateway", enabled: true, gatewayUp: true, compressorUp: false },
+          targets: [
+            {
+              name: "omp",
+              label: "Oh My Pi",
+              routed: false,
+              durable: true,
+              agentInstalled: true,
+              agentPresent: true,
+              detail: "not routed: gpt-6.2-sol",
+            },
+          ],
+        }
+        : { headroom: { present: true }, targets: [] },
+  })))
+  render(
+    <HeadroomDrawer
+      open
+      onOpenChange={() => { }}
+      modes={modes}
+      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
+      loaded
+      busy={null}
+      onSet={() => { }}
+      onHostAction={() => { }}
+      onSaved={() => { }}
+    />,
+  )
+  // A durable route is disabled for OMP by design; the row must not read as "compression off".
+  const badge = await screen.findByText("session only")
+  // The paragraph must not describe a switch OMP does not have.
+  expect(screen.getByText(/OMP has no route switch/)).toBeTruthy()
+  expect(badge.title).toContain("never takes a durable route")
+  expect(badge.title).not.toContain("not routed")
+  expect(badge.title).not.toContain("ENOENT")
+  expect(badge.textContent).toBe("session only")
+  // 8788 differs from the 8787 fallback, so this proves the API value is what renders.
+  expect(screen.getByText("8788")).toBeTruthy()
+  expect(screen.getByText("8790")).toBeTruthy()
+  expect(screen.getByText("http://127.0.0.1:8788/v1")).toBeTruthy()
+  // LiteLLM ownership sits next to the route, naming only the models it governs.
+  expect(screen.getByText(/compressed by the gateway guardrail/)).toBeTruthy()
+  expect(screen.getByText(/gateway up, compressor down/)).toBeTruthy()
+})
+
+test("a running gateway under the local policy is reported as two owners, not one", async () => {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() { }
+    disconnect() { }
+  })
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+    ok: true,
+    json: async () =>
+      String(url).includes("/api/headroom/route")
+        ? {
+          endpoint: "http://127.0.0.1:8787/",
+          port: 8787,
+          litellm: { policy: "local", enabled: true, gatewayUp: true, compressorUp: true },
+          targets: [],
+        }
+        : { headroom: { present: true }, targets: [] },
+  })))
+  render(
+    <HeadroomDrawer
+      open
+      onOpenChange={() => { }}
+      modes={null}
+      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
+      loaded
+      busy={null}
+      onSet={() => { }}
+      onHostAction={() => { }}
+      onSaved={() => { }}
+    />,
+  )
+  // `enable` refuses under local, so this state means both compress the same models.
+  expect(await screen.findByText(/again by the running guardrail/)).toBeTruthy()
 })

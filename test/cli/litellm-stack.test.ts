@@ -1,0 +1,313 @@
+import { spawn } from 'node:child_process';
+import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { expect, test, vi } from 'vitest';
+import { withHome } from '../helpers/env.ts';
+import { runLitellm } from '../../cli/litellm.ts';
+import {
+  argvHasPort,
+  gatewayConfigTemplate,
+  gatewayStateFile,
+  litellmGatewaySettings,
+  readGatewayState,
+  startStack,
+  stopStack,
+  validateGatewayConfig,
+} from '../../extensions/shared/litellm-runtime.ts';
+import { saveLitellmCompression } from '../../extensions/shared/plugin-settings.ts';
+
+const COMPRESSOR = 8792;
+
+function writeConfig(file: string, text: string): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, text, 'utf8');
+}
+
+async function quietly(run: () => Promise<void>): Promise<{ out: string[]; err: string[]; code: number | undefined }> {
+  const out: string[] = [];
+  const err: string[] = [];
+  const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    out.push(args.join(' '));
+  });
+  const error = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+    err.push(args.join(' '));
+  });
+  const previous = process.exitCode;
+  process.exitCode = undefined;
+  try {
+    await run();
+    return { out, err, code: process.exitCode };
+  } finally {
+    log.mockRestore();
+    error.mockRestore();
+    process.exitCode = previous;
+  }
+}
+
+test('the template is valid, and each unsafe key is refused by name', () => {
+  const template = gatewayConfigTemplate(COMPRESSOR);
+  expect(validateGatewayConfig(template, COMPRESSOR)).toEqual([]);
+  expect(validateGatewayConfig(template, 9999)).toEqual([expect.stringContaining('api_base: http://127.0.0.1:8792')]);
+  expect(validateGatewayConfig(template.replace('ccr_retrieval: false', 'ccr_retrieval: true'), COMPRESSOR)).toEqual([
+    expect.stringContaining('ccr_retrieval: true'),
+  ]);
+  expect(
+    validateGatewayConfig(
+      template.replace('unreachable_fallback: fail_closed', 'unreachable_fallback: fail_open'),
+      COMPRESSOR,
+    ),
+  ).toEqual([expect.stringContaining('unreachable_fallback: fail_open')]);
+  expect(validateGatewayConfig(template.replace('      ccr_retrieval: false\n', ''), COMPRESSOR)).toEqual([
+    expect.stringContaining('ccr_retrieval: missing'),
+  ]);
+  const noGuardrail = template.slice(template.indexOf('general_settings:'));
+  expect(validateGatewayConfig(noGuardrail, COMPRESSOR)).toEqual([expect.stringContaining('guardrail: headroom')]);
+});
+
+test('a recorded pid is trusted only when its command line carries the recorded port', () => {
+  expect(argvHasPort('headroom proxy --host 127.0.0.1 --port 8792 --mode cache', 8792)).toBe(true);
+  expect(argvHasPort('headroom proxy --port=8792', 8792)).toBe(true);
+  expect(argvHasPort('headroom proxy --port 87920', 8792)).toBe(false);
+  expect(argvHasPort('unrelated --port 4000', 8792)).toBe(false);
+  expect(argvHasPort(null, 8792)).toBe(false);
+});
+
+test('a start without a config refuses before spawning anything', async () => {
+  await withHome(async (home) => {
+    const result = await startStack();
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain('tersio litellm init');
+    expect(readGatewayState()).toBeNull();
+    expect(gatewayStateFile().startsWith(home)).toBe(true);
+  });
+});
+
+test('a start with an invalid config names the offending key and records nothing', async () => {
+  await withHome(async () => {
+    const settings = litellmGatewaySettings();
+    writeConfig(settings.configFile, gatewayConfigTemplate(COMPRESSOR).replace('fail_closed', 'fail_open'));
+    const result = await startStack();
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain('unreachable_fallback: fail_open');
+    expect(readGatewayState()).toBeNull();
+  });
+});
+
+test('stop refuses a pid it cannot prove, and keeps the state file', async () => {
+  await withHome(async () => {
+    // The vitest process is alive but its command line carries no --port 8792.
+    mkdirSync(path.dirname(gatewayStateFile()), { recursive: true });
+    writeFileSync(
+      gatewayStateFile(),
+      JSON.stringify({
+        startedAt: new Date().toISOString(),
+        config: 'x',
+        gateway: { pid: process.pid, port: 4000 },
+        compressor: { pid: process.pid, port: COMPRESSOR },
+      }),
+      'utf8',
+    );
+    const stopped = await stopStack();
+    expect(stopped.ok).toBe(false);
+    expect(stopped.detail).toContain('is not the process recorded');
+    expect(readGatewayState()).not.toBeNull();
+  });
+});
+
+function recordState(gateway: { pid: number; port: number }, compressor: { pid: number; port: number }): void {
+  mkdirSync(path.dirname(gatewayStateFile()), { recursive: true });
+  writeFileSync(
+    gatewayStateFile(),
+    JSON.stringify({ startedAt: new Date().toISOString(), config: 'x', gateway, compressor }),
+    'utf8',
+  );
+}
+
+test('a recorded pid that already exited counts as stopped and clears the state file', async () => {
+  await withHome(async () => {
+    const child = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
+    await new Promise((resolve) => child.once('exit', resolve));
+    recordState({ pid: child.pid!, port: 4000 }, { pid: child.pid!, port: COMPRESSOR });
+    const stopped = await stopStack();
+    expect(stopped.ok).toBe(true);
+    expect(stopped.detail).toContain('already gone');
+    expect(readGatewayState()).toBeNull();
+  });
+});
+
+test('a live pid with the wrong command line still refuses, even beside a dead one', async () => {
+  await withHome(async () => {
+    const child = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
+    await new Promise((resolve) => child.once('exit', resolve));
+    recordState({ pid: process.pid, port: 4000 }, { pid: child.pid!, port: COMPRESSOR });
+    const stopped = await stopStack();
+    expect(stopped.ok).toBe(false);
+    expect(stopped.detail).toContain('is not the process recorded');
+    expect(readGatewayState()).not.toBeNull();
+  });
+});
+
+test('stop with no recorded stack is a no-op', async () => {
+  await withHome(async () => {
+    const stopped = await stopStack();
+    expect(stopped).toEqual({ ok: true, detail: 'no managed gateway is recorded; nothing to stop' });
+  });
+});
+
+test('init writes a private template once and never overwrites an edited config', async () => {
+  await withHome(async () => {
+    const settings = litellmGatewaySettings();
+    const first = await quietly(() => runLitellm(['init']));
+    expect(first.err).toEqual([]);
+    expect(validateGatewayConfig(readFileSync(settings.configFile, 'utf8'), settings.compressorPort)).toEqual([]);
+    expect(statSync(settings.configFile).mode & 0o777).toBe(0o600);
+
+    writeFileSync(settings.configFile, 'model_list: []\n', 'utf8');
+    const second = await quietly(() => runLitellm(['init']));
+    expect(second.out.join('\n')).toContain('already exists');
+    expect(readFileSync(settings.configFile, 'utf8')).toBe('model_list: []\n');
+  });
+});
+
+test('enable refuses while the policy is local, so the same request is never compressed twice', async () => {
+  await withHome(async () => {
+    const { err, code } = await quietly(() => runLitellm(['enable']));
+    expect(err.join('\n')).toContain('tersio litellm policy gateway');
+    expect(code).toBe(1);
+    expect(readGatewayState()).toBeNull();
+  });
+});
+
+test('disable refuses while the policy is gateway unless forced', async () => {
+  await withHome(async () => {
+    saveLitellmCompression('omp', 'gateway');
+    const { err, code } = await quietly(() => runLitellm(['disable']));
+    expect(err.join('\n')).toContain('tersio litellm policy local');
+    expect(code).toBe(1);
+  });
+});
+
+test('status names the policy, the stack state and the config verdict', async () => {
+  await withHome(async () => {
+    await quietly(() => runLitellm(['policy', 'gateway', '--host', 'omp']));
+    const missing = await quietly(() => runLitellm(['status', '--host', 'omp']));
+    expect(missing.out.join('\n')).toContain('LiteLLM compression policy for omp: gateway');
+    expect(missing.out.join('\n')).toContain('config missing');
+
+    await quietly(() => runLitellm(['init']));
+    const ready = await quietly(() => runLitellm(['status', '--host', 'omp']));
+    const text = ready.out.join('\n');
+    expect(text).toContain('Managed gateway: disabled');
+    expect(text).toContain('(valid)');
+    // The policy decides what a stopped stack means, so status names the consequence.
+    expect(text).toContain('litellm models fail closed until a gateway answers');
+  });
+});
+
+test('a port someone else holds names the command that moves it', async () => {
+  await withHome(async (home) => {
+    // Hold the port ourselves so the refusal is deterministic.
+    const held = net.createServer();
+    await new Promise<void>((resolve) => held.listen(0, '127.0.0.1', resolve));
+    const { port } = held.address() as net.AddressInfo;
+    try {
+      mkdirSync(path.join(home, '.tersio'), { recursive: true });
+      writeFileSync(path.join(home, '.tersio', 'settings.json'), JSON.stringify({ litellmGatewayPort: port }));
+      const settings = litellmGatewaySettings();
+      expect(settings.port).toBe(port);
+      writeConfig(settings.configFile, gatewayConfigTemplate(settings.compressorPort));
+
+      const result = await startStack();
+      expect(result.ok).toBe(false);
+      expect(result.detail).toContain(`port ${port} is already in use`);
+      // The advice must be a command that exists: this module is where the ports are written.
+      expect(result.detail).toContain('tersio litellm set litellmGatewayPort');
+    } finally {
+      await new Promise<void>((resolve) => held.close(() => resolve()));
+    }
+  });
+});
+
+test.skipIf(process.platform === 'win32')('start, status and stop run against real loopback processes', async () => {
+  await withHome(async (home) => {
+    // The fakes answer every path with 200: the readiness probes only need a listener on --port.
+    const bin = path.join(home, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const fake = (name: string): string => {
+      const file = path.join(bin, name);
+      writeFileSync(
+        file,
+        `#!/usr/bin/env node
+const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
+require('node:http').createServer((_req, res) => { res.writeHead(200); res.end('ok'); }).listen(port, '127.0.0.1');
+`,
+        'utf8',
+      );
+      chmodSync(file, 0o755);
+      return file;
+    };
+    const freePort = (): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const server = net.createServer();
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+          const { port } = server.address() as net.AddressInfo;
+          server.close(() => resolve(port));
+        });
+      });
+    const gatewayPort = await freePort();
+    let compressorPort = await freePort();
+    while (compressorPort === gatewayPort) compressorPort = await freePort();
+    mkdirSync(path.join(home, '.tersio'), { recursive: true });
+    writeFileSync(
+      path.join(home, '.tersio', 'settings.json'),
+      JSON.stringify({ litellmGatewayPort: gatewayPort, litellmCompressorPort: compressorPort }),
+      'utf8',
+    );
+    const settings = litellmGatewaySettings();
+    writeConfig(settings.configFile, gatewayConfigTemplate(compressorPort));
+
+    // The gateway is `uv tool run ... litellm`; faking uv keeps a real proxy out of the test.
+    fake('uv');
+    const previous = { bin: process.env.TERSIO_HEADROOM_BIN, path: process.env.PATH };
+    process.env.TERSIO_HEADROOM_BIN = fake('headroom');
+    process.env.PATH = `${bin}${path.delimiter}${previous.path ?? ''}`;
+    try {
+      const started = await startStack();
+      expect(started.ok, started.detail).toBe(true);
+      const state = readGatewayState();
+      expect(state?.gateway.port).toBe(gatewayPort);
+      expect(state?.compressor.port).toBe(compressorPort);
+
+      // A recorded pid is not a running stack: only the probes prove both fakes serve.
+      const status = await quietly(() => runLitellm(['status']));
+      const text = status.out.join('\n');
+      expect(text).toContain(`gateway up on 127.0.0.1:${gatewayPort}`);
+      expect(text).toContain(`compressor up on 127.0.0.1:${compressorPort}`);
+
+      // Starting twice must not spawn a second pair.
+      const again = await startStack();
+      expect(again.ok, again.detail).toBe(true);
+      expect(again.detail).toContain('already running');
+
+      const pids = [state!.gateway.pid, state!.compressor.pid];
+      // A crashed compressor leaves half a stack, which `start` cannot take: status must say so.
+      process.kill(state!.compressor.pid, 'SIGTERM');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const half = await quietly(() => runLitellm(['status']));
+      expect(half.out.join('\n')).toContain('tersio litellm stop && tersio litellm start');
+
+      const stopped = await stopStack();
+      expect(stopped.ok, stopped.detail).toBe(true);
+      expect(readGatewayState()).toBeNull();
+      for (const pid of pids) expect(() => process.kill(pid, 0), `pid ${pid} must be gone`).toThrow(/kill ESRCH/);
+    } finally {
+      await stopStack();
+      if (previous.bin === undefined) delete process.env.TERSIO_HEADROOM_BIN;
+      else process.env.TERSIO_HEADROOM_BIN = previous.bin;
+      if (previous.path === undefined) delete process.env.PATH;
+      else process.env.PATH = previous.path;
+    }
+  });
+}, 30000);

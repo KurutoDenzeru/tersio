@@ -349,13 +349,39 @@ export interface HeadroomRouteTarget {
 export interface HeadroomRouteState {
   targets: Array<HeadroomRouteTarget>
   endpoint?: string
+  /** The port every routed agent points at. */
+  port?: number
+  /** Where the OMP session bridge serves its dashboard when the durable proxy holds the shared port. */
+  sessionBridgePort?: number
+  /** Who compresses LiteLLM-provider models; native models are never part of this decision. */
+  litellm?: LitellmCompressionState
+}
+
+export interface LitellmCompressionState {
+  policy: "local" | "gateway" | "off"
+  /** True when the optional managed gateway was enabled; the probes below are only taken then. */
+  enabled: boolean
+  gatewayUp: boolean | null
+  compressorUp: boolean | null
 }
 
 export async function fetchRoutes(): Promise<HeadroomRouteState | null> {
-  const body = await apiJson<{ targets?: Array<HeadroomRouteTarget>; endpoint?: string }>(
-    "/api/headroom/route",
-  )
-  return body?.targets ? { targets: body.targets, endpoint: body.endpoint } : null
+  const body = await apiJson<{
+    targets?: Array<HeadroomRouteTarget>
+    endpoint?: string
+    port?: number
+    sessionBridgePort?: number
+    litellm?: LitellmCompressionState
+  }>("/api/headroom/route")
+  return body?.targets
+    ? {
+      targets: body.targets,
+      endpoint: body.endpoint,
+      port: body.port,
+      sessionBridgePort: body.sessionBridgePort,
+      litellm: body.litellm,
+    }
+    : null
 }
 
 /** The Tools page reads Headroom's ledger after its usage rows, so a slow CLI never holds the table. */

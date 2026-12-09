@@ -106,10 +106,13 @@ interface StoredSettings {
   subagentMarkers?: unknown;
 }
 
-/** Seed from OMP settings so pre-~/.tersio installs keep values. Sync: awaiting let piped stdin beat `ask()`. A host section, when named, wins over the flat keys. */
+/**
+ * Seed from OMP settings so pre-~/.tersio installs keep values. Sync: awaiting let piped stdin beat
+ * `ask()`. A host section, when named, wins over the flat keys.
+ */
 function storedProfileSync(host?: HostId | null): Profile {
   const base = defaultProfile();
-  const stored = parseStored(readTextIfExistsSync(tersioSettingsFile()) ?? readTextIfExistsSync(legacyOmpLockPath()));
+  const stored = mergedStored();
   if (!stored) return base;
   applyStored(base, stored);
   if (host) {
@@ -117,6 +120,25 @@ function storedProfileSync(host?: HostId | null): Profile {
     if (section) applyStored(base, section as StoredSettings);
   }
   return base;
+}
+
+/**
+ * The file wins per key rather than as a whole: a partial write such as `tersio litellm policy`
+ * creates a one-key file, and an all-or-nothing read would then report every other default unset.
+ */
+function mergedStored(): StoredSettings | null {
+  const legacy = parseStored(readTextIfExistsSync(legacyOmpLockPath()));
+  const file = parseStored(readTextIfExistsSync(tersioSettingsFile()));
+  if (!file) return legacy;
+  if (!legacy) return file;
+  return {
+    ...legacy,
+    ...file,
+    hosts: {
+      ...(legacy.hosts as Record<string, Record<string, unknown>> | undefined),
+      ...(file.hosts as Record<string, Record<string, unknown>> | undefined),
+    } as StoredSettings['hosts'],
+  };
 }
 
 function applyStored(base: Profile, stored: StoredSettings): void {

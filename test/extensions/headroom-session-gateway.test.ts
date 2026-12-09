@@ -497,3 +497,51 @@ test('the yield port search never returns the excluded port at the upper bound',
     vi.unstubAllEnvs();
   }
 });
+
+test('a litellm-shaped payload keeps its tools, tool-call ids, cache blocks, images and reasoning', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-litellm-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const gate = await gateway(fakeHeadroom(dir));
+  const payloads = [
+    {
+      model: 'actual',
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: 'rules', cache_control: { type: 'ephemeral' } }] },
+        { role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'calling' }],
+          tool_calls: [
+            { id: 'call_a', type: 'function', function: { name: 'read', arguments: '{"path":"a"}' } },
+            { id: 'call_b', type: 'function', function: { name: 'read', arguments: '{"path":"b"}' } },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'call_a', content: 'A' },
+        { role: 'tool', tool_call_id: 'call_b', content: 'B' },
+      ],
+      tools: [{ type: 'function', function: { name: 'read', parameters: { type: 'object' } } }],
+      parallel_tool_calls: true,
+    },
+    {
+      model: 'actual',
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+        { type: 'reasoning', encrypted_content: 'opaque', summary: [] },
+        { type: 'function_call', call_id: 'call_c', name: 'read', arguments: '{}' },
+      ],
+      previous_response_id: 'resp_1',
+      store: false,
+    },
+  ];
+  for (const payload of payloads) {
+    // Snapshot before the call: comparing against the same object afterwards hides in-place mutation.
+    const original = structuredClone(payload);
+    expect(await gate.compress(payload, 'fallback', undefined, 'session-key')).toEqual(original);
+    expect(payload).toEqual(original);
+    expect(JSON.parse(readFileSync(path.join(dir, 'compress-request.json'), 'utf8')).body).toEqual({
+      ...original,
+      config: { session_id: 'session-key' },
+      gateway: { can_redrive: false, can_relay_response: false },
+    });
+  }
+});
