@@ -971,6 +971,40 @@ test('a profile tail before a flag is migrated to exactly one tail, last', () =>
   });
 });
 
+test('a stranded profile tail keeps the comments inside the argument array', () => {
+  withHome((home) => {
+    vi.stubEnv('OMP_PROFILE', 'work');
+    vi.stubEnv('PATH', path.join(home, 'empty-bin'));
+    const file = path.join(home, '.omp', 'profiles', 'work', 'agent', 'mcp.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(
+      file,
+      `{
+  "mcpServers": {
+    "tersio": {
+      "command": "tersio",
+      "args": [
+        "mcp",
+        // the dashboard flag stays
+        "--tersio-omp-profile=old",
+        "--dashboard"
+      ]
+    }
+  }
+}
+`,
+      'utf8',
+    );
+    expect(ensureTersioMcp('omp')).toBe(true);
+    const text = readFileSync(file, 'utf8');
+    // The stale tail is removed in place, so its neighbour's comment survives the rewrite.
+    expect(text).toContain('// the dashboard flag stays');
+    expect(text.match(/--tersio-omp-profile=old/g)).toBeNull();
+    expect(text.match(/--tersio-omp-profile=work/g)).toHaveLength(1);
+    expect(text.indexOf('--tersio-omp-profile=work')).toBeGreaterThan(text.indexOf('--dashboard'));
+  });
+});
+
 test('repointing keeps the comments around the entry and the other servers', () => {
   withHome((home) => {
     vi.stubEnv('PATH', path.join(home, 'empty-bin'));
@@ -1001,6 +1035,43 @@ test('repointing keeps the comments around the entry and the other servers', () 
     const data = JSON.parse(text.replace(/\/\/[^\n]*/g, ''));
     expect(data.mcpServers.other).toEqual({ command: 'other' });
     expect(data.mcpServers.tersio.args).toContain('--dashboard');
+  });
+});
+
+test('repointing keeps the comments inside the argument array', () => {
+  withHome((home) => {
+    vi.stubEnv('PATH', path.join(home, 'empty-bin'));
+    const file = path.join(home, '.omp', 'agent', 'mcp.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    const stale = path.join(home, 'node_modules', '@krtclcdy', 'tersio', 'dist', 'tersio.js');
+    mkdirSync(path.dirname(stale), { recursive: true });
+    writeFileSync(stale, '', 'utf8');
+    writeFileSync(
+      file,
+      `{
+  "mcpServers": {
+    "tersio": {
+      "command": "bun",
+      "args": [
+        ${JSON.stringify(stale)},
+        "mcp",
+        // the dashboard flag stays
+        "--dashboard"
+      ]
+    }
+  }
+}
+`,
+      'utf8',
+    );
+    expect(tersioMcpStale('omp')).toBe(true);
+    expect(repointTersioMcp('omp')).toBe(true);
+    const text = readFileSync(file, 'utf8');
+    // The array is rewritten element by element, so the comment between its entries survives.
+    expect(text).toContain('// the dashboard flag stays');
+    expect(text).not.toContain(stale);
+    expect(text).toContain('--dashboard');
+    expect(tersioMcpStale('omp')).toBe(false);
   });
 });
 

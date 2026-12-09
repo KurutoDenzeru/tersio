@@ -6,7 +6,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { HOST_CAPS, hostCap } from './host-caps.ts';
-import { findTopLevelKey, spliceNestedKey, splicePath, spliceStringArrayTail, spliceTopLevelKey } from './jsonc-edit.ts';
+import { findTopLevelKey, spliceNestedKey, splicePath, spliceStringArrayPrefix, spliceStringArrayTail, spliceTopLevelKey, withoutStringArrayValue } from './jsonc-edit.ts';
 import { findPackageRoot, ompMcpProfile, resolveHostBinary } from './utils.ts';
 
 export { spliceTopLevelKey } from './jsonc-edit.ts';
@@ -393,7 +393,8 @@ export function repointTersioMcp(host: string): boolean {
   }
   const edited = editJsonc(file, data, (text) => {
     const withCommand = splicePath(text, [key, SERVER, 'command'], next.command);
-    return withCommand === null ? null : splicePath(withCommand, [key, SERVER, 'args'], next.args);
+    // The user's own flags keep their text and comments: only the head of the array is rewritten.
+    return withCommand === null ? null : spliceStringArrayPrefix(withCommand, [key, SERVER, 'args'], next.args);
   });
   if (edited === null) return false;
   // A build now rewrites a file a running agent reads, so the swap is a rename, not a truncate.
@@ -419,10 +420,16 @@ function refreshOmpProfile(file: string): boolean {
   // flag cannot be expressed as a tail edit, and that one case rebuilds the whole array.
   // More than one selector means an earlier one is stranded, whatever the last element is.
   const stranded = tail.length > 0 && (tail.length !== 1 || args.at(-1) !== tail[0]);
-  const next = editJsonc(file, data, (text) =>
-    stranded
-      ? splicePath(text, ['mcpServers', SERVER, 'args'], nextArgs)
-      : spliceStringArrayTail(text, ['mcpServers', SERVER, 'args'], tail[0] ?? null, nextProfile));
+  const argsPath = ['mcpServers', SERVER, 'args'];
+  const next = editJsonc(file, data, (text) => {
+    if (!stranded) return spliceStringArrayTail(text, argsPath, tail[0] ?? null, nextProfile);
+    // A stranded or duplicate selector is removed in place and the fresh one appended, so a
+    // hand-edited array keeps the comments between its elements.
+    let edited: string | null = text;
+    for (const stale of tail) edited = edited === null ? null : withoutStringArrayValue(edited, argsPath, stale);
+    return (edited === null ? null : spliceStringArrayTail(edited, argsPath, null, nextProfile))
+      ?? splicePath(text, argsPath, nextArgs);
+  });
   return next !== null && writeIfChanged(file, next);
 }
 

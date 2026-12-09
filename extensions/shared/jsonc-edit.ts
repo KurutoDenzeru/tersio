@@ -301,3 +301,102 @@ export function spliceStringArrayTail(
   }
   return `${text.slice(0, lastStart)}${JSON.stringify(next)}${text.slice(lastEnd)}`;
 }
+
+/**
+ * Rewrites the head of a string array, keeping its longest common tail verbatim, so the flags a
+ * caller appended (and the comments between them) survive a repoint.
+ * Null when the path is missing or is not an array of strings.
+ */
+export function spliceStringArrayPrefix(text: string, keys: string[], values: string[]): string | null {
+  const target = findPath(text, keys);
+  if (!target || text[target.valueStart] !== '[') return null;
+  const spans: Array<[number, number]> = [];
+  let at = target.valueStart + 1;
+  let close = -1;
+  while (at < text.length) {
+    const c = text[at]!;
+    if (/\s/.test(c)) at++;
+    else if (c === '/' && (text[at + 1] === '/' || text[at + 1] === '*')) {
+      at = skipComment(text, at);
+      if (at < 0) return null;
+    } else if (c === ',') at++;
+    else if (c === '"') {
+      const end = skipString(text, at);
+      if (end < 0) return null;
+      spans.push([at, end]);
+      at = end;
+    } else if (c === ']') {
+      close = at;
+      break;
+    } else return null;
+  }
+  if (close < 0) return null;
+  let keep = 0;
+  while (keep < spans.length && keep < values.length) {
+    const [start, end] = spans[spans.length - 1 - keep]!;
+    try {
+      if (JSON.parse(text.slice(start, end)) !== values[values.length - 1 - keep]) break;
+    } catch {
+      return null;
+    }
+    keep++;
+  }
+  if (keep === 0) return splicePath(text, keys, values);
+  const head = values.slice(0, values.length - keep).map((value) => JSON.stringify(value));
+  const keptFrom = spans[spans.length - keep]![0];
+  const replacement = head.length > 0 ? `${head.join(', ')}, ` : '';
+  return `${text.slice(0, target.valueStart + 1)}${replacement}${text.slice(keptFrom)}`;
+}
+
+/**
+ * Removes every element equal to `value` from an existing string array, leaving the rest of the
+ * file alone: only the element and one comma go, so comments between elements stay in place.
+ * Null when the path is missing or is not an array of strings.
+ */
+export function withoutStringArrayValue(text: string, keys: string[], value: string): string | null {
+  let out = text;
+  let removed = false;
+  for (;;) {
+    const target = findPath(out, keys);
+    if (!target || out[target.valueStart] !== '[') return removed ? out : null;
+    const spans: Array<[number, number]> = [];
+    let at = target.valueStart + 1;
+    while (at < out.length && out[at] !== ']') {
+      if (/\s/.test(out[at]!)) at++;
+      else if (out[at] === '/' && (out[at + 1] === '/' || out[at + 1] === '*')) {
+        at = skipComment(out, at);
+        if (at < 0) return null;
+      } else if (out[at] === ',') at++;
+      else if (out[at] === '"') {
+        const end = skipString(out, at);
+        if (end < 0) return null;
+        spans.push([at, end]);
+        at = end;
+      } else return null;
+    }
+    if (out[at] !== ']') return null;
+    let hit: [number, number] | null = null;
+    for (const span of spans) {
+      try {
+        if (JSON.parse(out.slice(span[0], span[1])) === value) {
+          hit = span;
+          break;
+        }
+      } catch {
+        return null;
+      }
+    }
+    if (!hit) return out;
+    const [start, end] = hit;
+    let probe = end;
+    while (probe < out.length && /\s/.test(out[probe]!)) probe++;
+    if (out[probe] === ',') out = `${out.slice(0, start)}${out.slice(probe + 1)}`;
+    else {
+      let back = start - 1;
+      while (back >= 0 && /\s/.test(out[back]!)) back--;
+      if (out[back] !== ',') return null;
+      out = `${out.slice(0, back)}${out.slice(end)}`;
+    }
+    removed = true;
+  }
+}
