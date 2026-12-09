@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, promises as fs, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { inflateRawSync } from 'node:zlib';
+import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
 import { PACKAGE_VERSION, args, flagValue, parseJsonObject } from './common.ts';
 import { newerThan } from './update.ts';
@@ -28,6 +28,7 @@ import {
 } from './manifest.ts';
 import { textTable } from './common.ts';
 import { adaptCavemanFull } from '../extensions/shared/updater.ts';
+import { TRIM2_MODEL_GZIP_B64 } from '../extensions/shared/trim2/model-data.ts';
 import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion } from './codegraph-bundle.ts';
 import {
   RTK_RELEASE_API,
@@ -75,7 +76,7 @@ const PSTACK_REPO = 'cursor/plugins';
 const PSTACK_PATH = 'pstack/skills/poteto-mode/';
 
 /** Pins are deliberate: bump one only after reviewing the upstream diff it names. */
-export const CAVEMAN_PIN = 'v4.1.0';
+export const CAVEMAN_PIN = 'v5.1.0';
 // c742dd6 is the newest commit that touched a body we track; every tracked pstack body was re-ported to it.
 export const PSTACK_PIN = 'c742dd61706fbacc1b95f1a20b7b988cf096ce6c';
 
@@ -653,8 +654,8 @@ async function cavemanAssetBody(): Promise<{ text: string | null; failure: Fetch
       token ? { headers: { Authorization: `Bearer ${token}` } } : {},
     );
     const asset = release.assets?.find((a) => a.name === 'caveman.skill');
-    if (!asset?.browser_download_url)
-      return { text: null, failure: { status: 'error', reason: `the ${CAVEMAN_PIN} release ships no caveman.skill` } };
+    // Upstream stopped shipping caveman.skill after v4.1.0. A release with no asset skips this check; the raw body at the pin still gates the row.
+    if (!asset?.browser_download_url) return { text: null, failure: null };
     const entries = zipEntries(await httpsGetBuffer(asset.browser_download_url));
     const body = entries.get('caveman/SKILL.md');
     if (!body)
@@ -675,13 +676,39 @@ export function cavemanAssetGap(assetText: string, local: string | null): string
     return 'caveman/rule.md differs from the release asset';
   return null;
 }
+let embeddedModelSha: string | null = null;
+
+/** Sha256 of the embedded trim-2 weights, decoded once per run. */
+function trim2EmbeddedSha(): string {
+  if (!embeddedModelSha) {
+    const raw = gunzipSync(Buffer.from(TRIM2_MODEL_GZIP_B64, 'base64'));
+    embeddedModelSha = createHash('sha256').update(raw).digest('hex');
+  }
+  return embeddedModelSha;
+}
+
+/** What the scorecard says about the embedded weights against a pin hash. */
+export function cavemanModelGap(pinSha: string): string | null {
+  return pinSha === trim2EmbeddedSha() ? null : 'extensions/shared/trim2/model-data.ts differs from the pin model.bin';
+}
+
+/** The trim-2 weights at the pin, hashed without a text round-trip. */
+async function cavemanModelPinSha(): Promise<{ sha: string | null; failure: FetchFailure | null }> {
+  try {
+    const buf = await httpsGetBuffer(`${RAW}/${CAVEMAN_REPO}/${CAVEMAN_PIN}/engine/trim2/model.bin`);
+    return { sha: createHash('sha256').update(buf).digest('hex'), failure: null };
+  } catch (e) {
+    return { sha: null, failure: classifyFetch(e, 'the Caveman trim-2 model') };
+  }
+}
 
 /** Caveman: three bodies track upstream, three are Tersio's own. Drift is a changed upstream body. */
 async function checkCaveman(): Promise<SourceRow> {
-  const [pinned, head, asset] = await Promise.all([
+  const [pinned, head, asset, modelPin] = await Promise.all([
     treeOf(CAVEMAN_REPO, CAVEMAN_PIN),
     treeOf(CAVEMAN_REPO, 'HEAD'),
     cavemanAssetBody(),
+    cavemanModelPinSha(),
   ]);
   const gaps: string[] = [];
   const bodies = await Promise.all(
@@ -706,12 +733,18 @@ async function checkCaveman(): Promise<SourceRow> {
     if (body.why === null) matched++;
     else gaps.push(body.why);
   }
-  if (asset.text === null) gaps.push(asset.failure?.reason ?? 'the caveman.skill asset could not be read');
+  if (asset.failure) gaps.push(asset.failure.reason);
+  if (modelPin.failure) gaps.push(modelPin.failure.reason);
+  else if (modelPin.sha) {
+    const modelGap = cavemanModelGap(modelPin.sha);
+    if (modelGap) gaps.push(modelGap);
+  }
   for (const local of CAVEMAN.localOnly) {
     if ((await readTextIfExists(sourcePath(local))) !== null) matched++;
     else gaps.push(`${local} is missing locally`);
   }
-  const failure = bodies.find((b) => b.failure)?.failure ?? pinned.failure ?? head.failure ?? asset.failure;
+  const failure =
+    bodies.find((b) => b.failure)?.failure ?? pinned.failure ?? head.failure ?? asset.failure ?? modelPin.failure;
   const drift = driftOf(
     pinned,
     head,
@@ -1015,7 +1048,10 @@ async function checkCodegraph(): Promise<SourceRow> {
       api: CODEGRAPH_NPM_LATEST,
       repo: CODEGRAPH_REPO,
       localVersion: installedCodegraphVersion,
-      normalize: (value) => String(value || '').replace(/^v/i, '').trim(),
+      normalize: (value) =>
+        String(value || '')
+          .replace(/^v/i, '')
+          .trim(),
       feed: async (api) => (await fetchJson<{ version?: string }>(api)).version ?? null,
       link: (version) => `https://www.npmjs.com/package/@colbymchenry/codegraph/v/${version}`,
       gapWhenMissing: false,

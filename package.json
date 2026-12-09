@@ -105,6 +105,7 @@
       "./extensions/headroom/omp.ts",
       "./extensions/rtk/session.ts",
       "./extensions/rtk/filter.ts",
+      "./extensions/trim2/index.ts",
       "./extensions/combo/index.ts",
       "./extensions/commands/index.ts",
       "./extensions/codegraph/index.ts"
@@ -243,6 +244,7 @@
       "./extensions/headroom/headroom.ts",
       "./extensions/rtk/session.ts",
       "./extensions/rtk/filter.ts",
+      "./extensions/trim2/trim2.ts",
       "./extensions/timing/timing.ts",
       "./extensions/combo/combo.ts",
       "./extensions/commands/commands.ts",
