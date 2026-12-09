@@ -388,9 +388,17 @@ export function withoutStringArrayValue(text: string, keys: string[], value: str
     }
     if (!hit) return out;
     const [start, end] = hit;
+    // Locate the separator past any comment, and delete only the element and the comma so the
+    // comment text between them stays.
     let probe = end;
-    while (probe < out.length && /\s/.test(out[probe]!)) probe++;
-    if (out[probe] === ',') out = `${out.slice(0, start)}${out.slice(probe + 1)}`;
+    for (;;) {
+      if (probe < out.length && /\s/.test(out[probe]!)) probe++;
+      else if (out[probe] === '/' && (out[probe + 1] === '/' || out[probe + 1] === '*')) {
+        probe = skipComment(out, probe);
+        if (probe < 0) return null;
+      } else break;
+    }
+    if (out[probe] === ',') out = `${out.slice(0, start)}${out.slice(end, probe)}${out.slice(probe + 1)}`;
     else {
       let back = start - 1;
       while (back >= 0 && /\s/.test(out[back]!)) back--;

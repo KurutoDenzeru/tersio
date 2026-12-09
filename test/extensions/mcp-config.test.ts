@@ -1067,7 +1067,7 @@ test('repointing keeps the comments inside the argument array', () => {
     expect(tersioMcpStale('omp')).toBe(true);
     expect(repointTersioMcp('omp')).toBe(true);
     const text = readFileSync(file, 'utf8');
-    // The array is rewritten element by element, so the comment between its entries survives.
+    // Only the head of the array is rewritten; the kept tail keeps its comments.
     expect(text).toContain('// the dashboard flag stays');
     expect(text).not.toContain(stale);
     expect(text).toContain('--dashboard');

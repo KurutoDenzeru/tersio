@@ -333,28 +333,30 @@ async function terminate(pid: number): Promise<void> {
  * One start or stop at a time, across processes: two overlapping starts both pass the port checks,
  * and the loser's children then hold the ports with no state file that could ever stop them.
  */
-function acquireStackLock(): (() => void) | null {
+function acquireStackLock(): (() => void) | string | null {
   const file = path.join(litellmDir(), 'stack.lock');
-  const take = (): (() => void) | null => {
+  // null is "a live owner has it"; a string is a refusal, because an exclusive lock cannot be
+  // published here and starting without one would let two runs overlap.
+  const take = (): (() => void) | string | null => {
     // The lock must never be visible without its owner: `wx` creates the file before the pid is
     // written, and a contender reading that empty file would reclaim a live lock. Write beside it
     // and link, which publishes the complete file in one atomic step and fails when one exists.
     const staged = `${file}.${process.pid}.staged`;
     try {
       writeFileSync(staged, String(process.pid), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-      try {
-        linkSync(staged, file);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null;
-        // No hard links on this filesystem: the direct create is the only option left.
-        writeFileSync(file, String(process.pid), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-      }
-      return () => rmSync(file, { force: true });
-    } catch {
-      return null;
+    } catch (error) {
+      return `cannot stage the stack lock in ${litellmDir()} (${(error as Error).message})`;
+    }
+    try {
+      linkSync(staged, file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null;
+      // No atomic publish means no exclusive lock: fail closed instead of creating it ownerless.
+      return `this filesystem cannot publish the stack lock atomically (${(error as Error).message})`;
     } finally {
       rmSync(staged, { force: true });
     }
+    return () => rmSync(file, { force: true });
   };
   try {
     mkdirSync(litellmDir(), { recursive: true });
@@ -362,6 +364,7 @@ function acquireStackLock(): (() => void) | null {
     return null;
   }
   const took = take();
+  if (typeof took === 'string') return took;
   if (took) return took;
   // A crashed start leaves the file behind, so only a live holder keeps the lock.
   let raw = '';
@@ -418,18 +421,27 @@ function stillHolding(pid: number): boolean {
   return /(^|\s)litellm(\s|$)/.test(argv);
 }
 
-async function withStackLock<T>(work: () => Promise<T>): Promise<T | { locked: true }> {
-  const unlock = acquireStackLock();
-  if (!unlock) return { locked: true };
+async function withStackLock<T>(work: () => Promise<T>): Promise<T | { locked: true } | { failed: string }> {
+  const lock = acquireStackLock();
+  if (lock === null) return { locked: true };
+  if (typeof lock === 'string') return { failed: lock };
   try {
     return await work();
   } finally {
-    unlock();
+    lock();
   }
 }
 
 export async function startStack(): Promise<StackResult> {
-  return withStackLock(startStackLocked).then((result) => ('locked' in result ? { ok: false, detail: 'another tersio litellm start or stop is running' } : result));
+  return withStackLock(startStackLocked).then((result) => lockOutcome(result));
+}
+
+function lockOutcome(result: unknown): StackResult {
+  if (typeof result === 'object' && result !== null && 'locked' in result)
+    return { ok: false, detail: 'another tersio litellm start or stop is running' };
+  if (typeof result === 'object' && result !== null && 'failed' in result)
+    return { ok: false, detail: String((result as { failed: string }).failed) };
+  return result as StackResult;
 }
 
 async function startStackLocked(): Promise<StackResult> {
@@ -527,7 +539,7 @@ async function startStackLocked(): Promise<StackResult> {
 }
 
 export async function stopStack(): Promise<StackResult> {
-  return withStackLock(stopStackLocked).then((result) => ('locked' in result ? { ok: false, detail: 'another tersio litellm start or stop is running' } : result));
+  return withStackLock(stopStackLocked).then((result) => lockOutcome(result));
 }
 
 async function stopStackLocked(): Promise<StackResult> {
