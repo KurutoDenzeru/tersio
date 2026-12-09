@@ -351,12 +351,13 @@ function acquireStackLock(): (() => void) | null {
   const took = take();
   if (took) return took;
   // A crashed start leaves the file behind, so only a live holder keeps the lock.
-  let holder = 0;
+  let raw = '';
   try {
-    holder = Number(readFileSync(file, 'utf8'));
+    raw = readFileSync(file, 'utf8').trim();
   } catch {
     return null;
   }
+  const holder = Number(raw);
   if (Number.isInteger(holder) && holder > 0 && stillHolding(holder)) return null;
   // Reclaim without unlinking a lock a new owner just wrote: move whatever is there aside, prove
   // it is still the dead owner's file, and only then drop it. A rename is atomic, so no other
@@ -375,7 +376,9 @@ function acquireStackLock(): (() => void) | null {
     /* deleted under us */
   }
   rmSync(aside, { force: true });
-  if (captured !== String(holder)) {
+  // Compare against what was read, not the parsed number: an empty or non-numeric file has no
+  // owner to keep busy, and comparing with '0' would restore it and block every later run.
+  if (captured !== raw) {
     // A new owner wrote between the read and the rename: give the lock back if the slot is free.
     try {
       writeFileSync(file, captured, { encoding: 'utf8', mode: 0o600, flag: 'wx' });

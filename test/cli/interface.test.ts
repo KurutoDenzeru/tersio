@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -833,7 +835,7 @@ test("a machine without rtk runs rtk's own installer, and the rest of the instal
 // menu-layout: Clack anchors to the cursor, so an over-tall welcome scrolls; proving it needs `pyte`, and skips without it.
 
 const PY = [
-  'import os, pty, select, fcntl, termios, struct, time, sys, json',
+  'import os, pty, select, fcntl, termios, struct, time, sys, json, pyte',
   'rows = int(sys.argv[1])',
   'argv = sys.argv[2:]',
   'pid, fd = pty.fork()',
@@ -841,17 +843,32 @@ const PY = [
   '    os.environ["TERM"] = "xterm-256color"',
   '    os.execvp(argv[0], argv)',
   "fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, 100, 0, 0))",
+  'screen = pyte.Screen(100, rows)',
+  'stream = pyte.Stream(screen)',
+  'def render():',
+  '    out = []',
+  '    for y in range(rows):',
+  "        line = ''",
+  '        for x in range(100):',
+  "            line += screen.buffer[y][x].data or ' '",
+  '        out.append(line.rstrip())',
+  '    return out',
   "buf = b''",
-  // A fixed window raced the slow-registry case on loaded runners: the capture ran before the
-  // menu redrew. Read until the stream settles, with a hard cap, so the cost stays low when it is
-  // quick and the slow path gets the room it needs.
+  // A time window alone raced the render on loaded runners: the capture landed after the tips but
+  // before the menu, so "menu visible" failed. In the CI case the caller names a longer window and
+  // the menu is the completion signal; elsewhere the welcome may end in an update prompt, which
+  // has no menu, so a quiet stream is the signal.
+  "gated = bool(os.environ.get('TERSIO_SCREEN_WAIT'))",
   "wait = float(os.environ.get('TERSIO_SCREEN_WAIT', '6'))",
   'end = time.time() + wait',
-  'idle_since = time.time()',
+  'last_change = time.time()',
   'while time.time() < end:',
   '    r, _, _ = select.select([fd], [], [], 0.2)',
   '    if not r:',
-  '        if time.time() - idle_since > 5:',
+  '        quiet = time.time() - last_change',
+  "        if gated and quiet > 1 and any('Install plugin' in line for line in render()):",
+  '            break',
+  '        if not gated and buf and quiet > 2:',
   '            break',
   '        continue',
   '    try:',
@@ -861,7 +878,8 @@ const PY = [
   '    if not d:',
   '        break',
   '    buf += d',
-  '    idle_since = time.time()',
+  '    last_change = time.time()',
+  "    stream.feed(d.decode('utf8', 'replace'))",
   'try:',
   "    os.write(fd, b'\\x03')",
   'except OSError:',
@@ -872,16 +890,7 @@ const PY = [
   '        close()',
   '    except OSError:',
   '        pass',
-  'import pyte',
-  'screen = pyte.Screen(100, rows)',
-  "pyte.Stream(screen).feed(buf.decode('utf8', 'replace'))",
-  "out = ['' for _ in range(rows)]",
-  'for y in range(rows):',
-  "    line = ''",
-  '    for x in range(100):',
-  "        line += screen.buffer[y][x].data or ' '",
-  '    out[y] = line.rstrip()',
-  'sys.stdout.write(json.dumps(out))',
+  'sys.stdout.write(json.dumps(render()))',
 ].join('\n');
 
 const pyteLocation = spawnSync(
@@ -922,11 +931,15 @@ function screenAt(rows: number): string[] {
 
 const LABELS = ['Install plugin', 'Update', 'Doctor', 'Dashboard', 'Uninstall'];
 
-// Slow the registry past a spinner frame: Clack's CI spinner residue once pushed tips off a 20-row screen.
-function screenAtCi(rows: number): string[] {
-  const bin = mkdtempSync(path.join(os.tmpdir(), 'tersio-slow-npm-'));
+// A feed that accepts and never answers: the check runs its full 3 s timeout and reports nothing
+// new, deterministically. The real registry made this test depend on the network and on which
+// version was published last: a newer release turned the welcome into its update prompt, which has
+// no menu, and the assertion failed for reasons that had nothing to do with a spinner.
+async function screenAtCi(rows: number): Promise<string[]> {
+  const silent = createServer(() => {});
+  await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+  const port = (silent.address() as AddressInfo).port;
   try {
-    writeFileSync(`${bin}/npm`, '#!/bin/sh\nsleep 1\necho 2.25.1\n', { mode: 0o755 });
     const result = spawnSync('python3', ['-c', PY, String(rows), process.execPath, installer], {
       cwd: root,
       encoding: 'utf8',
@@ -935,16 +948,17 @@ function screenAtCi(rows: number): string[] {
         ...process.env,
         TERM: 'xterm-256color',
         CI: 'true',
-        // The fake registry blocks for a second; the default window is too tight on a loaded runner.
+        // The block below holds the fetch for three seconds; the screen gate waits for the render.
         TERSIO_SCREEN_WAIT: '15',
+        TERSIO_UPDATE_URL: `http://127.0.0.1:${port}/latest`,
+        TERSIO_RELEASES_URL: `http://127.0.0.1:${port}/releases`,
         TERSIO_HOME: mkdtempSync(path.join(os.tmpdir(), 'tersio-screen-')),
-        PATH: `${bin}${process.env.PATH ? `:${process.env.PATH}` : ''}`,
       },
     });
     expect(result.status, result.stderr).toBe(0);
     return JSON.parse(result.stdout) as string[];
   } finally {
-    rmSync(bin, { recursive: true, force: true });
+    silent.close();
   }
 }
 
@@ -990,8 +1004,8 @@ describe.skipIf(!havePyte)('menu layout', () => {
     }, 20000);
   }
 
-  test('a slow update check leaves no spinner residue under CI at 20 rows', () => {
-    const lines = screenAtCi(20);
+  test('a slow update check leaves no spinner residue under CI at 20 rows', async () => {
+    const lines = await screenAtCi(20);
     expect(
       lines.some((l) => l.includes('set up add-ons')),
       'tips visible',
@@ -1001,7 +1015,7 @@ describe.skipIf(!havePyte)('menu layout', () => {
       'menu visible',
     ).toBe(true);
     expect(
-      lines.some((l) => l.includes('Checking npm registry')),
+      lines.some((l) => l.includes('Checking npm and GitHub for updates')),
       'no spinner residue',
     ).toBe(false);
   }, 20000);

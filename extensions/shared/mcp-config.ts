@@ -70,8 +70,8 @@ function launch(): { command: string; args: string[] } {
       const root = findPackageRoot(path.dirname(fileURLToPath(import.meta.url)));
       const source = path.join(root, 'tersio.ts');
       if (fs.existsSync(source)) return { command: bun, args: [source, 'mcp'] };
-      // A published package has no root source file; its own build is still this package, while
-      // the `tersio` on PATH may be an older installation. Repointing must use this tree.
+      // A published package has no root source file; with bun present its own build is still this
+      // package, while the `tersio` on PATH may be an older installation.
       const built = path.join(root, 'dist', 'tersio.js');
       if (fs.existsSync(built)) return { command: bun, args: [built, 'mcp'] };
     } catch {

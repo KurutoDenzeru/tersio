@@ -145,6 +145,31 @@ test.each(cases)(
   },
 );
 
+test('a return to gateway after a local turn warns again', async () => {
+  await fixture('gateway', async () => {
+    const compress = vi.fn<SessionGateway['compress']>(async (payload) => payload);
+    gateway.startSessionGateway.mockResolvedValue({
+      ok: true,
+      detail: 'gateway started',
+      gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress },
+    });
+    const h = await harness(litellmChat);
+    await h.emit('session_start');
+    const policyNotices = () =>
+      h.notify.mock.calls.filter(([message]) => message.includes('LiteLLM compression policy is gateway')).length;
+    await h.emitPayload({ model: litellmChat.id, messages: [] });
+    expect(policyNotices()).toBe(1);
+    // A local turn leaves the last emitted warning as the gateway text; the second gateway notice
+    // must not be swallowed by that shortcut.
+    saveLitellmCompression('omp', 'local');
+    await h.emitPayload({ model: litellmChat.id, messages: [] });
+    expect(compress).toHaveBeenCalledTimes(1);
+    saveLitellmCompression('omp', 'gateway');
+    await h.emitPayload({ model: litellmChat.id, messages: [] });
+    expect(policyNotices()).toBe(2);
+  });
+});
+
 test('the litellm notice fires once per policy change, not once per request', async () => {
   await fixture('gateway', async () => {
     const compress = vi.fn<SessionGateway['compress']>(async (payload) => payload);

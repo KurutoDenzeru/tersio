@@ -507,7 +507,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         check('LiteLLM gateway', false, `enabled, but the config is missing at ${gatewaySettings.configFile} — run: tersio litellm init`);
       } else if (stackUp) {
         check('LiteLLM gateway', true, stackState);
-      } else if (litellmPolicy !== 'gateway') {
+      } else if (litellmPolicy !== 'gateway' && !stack.gatewayUp && !stack.compressorUp) {
         // `start` refuses under this policy, so the fix that cannot work is not the one to print.
         check(
           'LiteLLM gateway',

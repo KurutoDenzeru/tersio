@@ -237,8 +237,8 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
   // so the proxy is not held forever by a process that is gone.
   const sessionId = String(process.pid);
   let routeWarning = '';
-  function warnRoute(message: string, ctx?: ExtensionCtx): void {
-    if (routeWarning === message) return;
+  function warnRoute(message: string, ctx?: ExtensionCtx, force = false): void {
+    if (!force && routeWarning === message) return;
     if (ctx?.ui?.notify) {
       ctx.ui.notify(message, 'warning');
       // A print/JSON run installs a UI whose notify is a no-op, so the warning must also reach stderr.
@@ -454,11 +454,14 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
         if (policy !== 'local') {
           if (litellmNotified !== policy) {
             litellmNotified = policy;
+            // `litellmNotified` is the dedup here: a return to gateway after a local request must
+            // warn again, and the last-message shortcut would swallow the identical text.
             warnRoute(
               policy === 'gateway'
                 ? 'Headroom: LiteLLM compression policy is gateway; the LiteLLM guardrail compresses litellm models and the session compressor skips them.'
                 : 'Headroom: LiteLLM compression policy is off; litellm models are sent uncompressed.',
               ctx,
+              true,
             );
           }
           return;

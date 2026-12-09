@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { expect, test, vi } from 'vitest';
@@ -123,6 +123,21 @@ test('a stale lock from a dead start does not block the next one', async () => {
     const result = await startStack();
     expect(result.ok).toBe(false);
     expect(result.detail).toContain('tersio litellm init');
+  });
+});
+
+test('an unreadable lock file is reclaimed instead of blocking every run', async () => {
+  await withHome(async () => {
+    const file = path.join(path.dirname(gatewayStateFile()), 'stack.lock');
+    mkdirSync(path.dirname(file), { recursive: true });
+    // Empty and garbage locks have no owner: a comparison against '0' would restore them forever.
+    for (const content of ['', 'not-a-pid']) {
+      writeFileSync(file, content);
+      const result = await startStack();
+      expect(result.ok).toBe(false);
+      expect(result.detail).toContain('tersio litellm init');
+      expect(existsSync(file), 'the reclaimed lock is released').toBe(false);
+    }
   });
 });
 
