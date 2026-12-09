@@ -1011,7 +1011,8 @@ test('a repoint with no shared tail keeps the block comment between arguments', 
     // the profile selector moves to the end without changing the length.
     const bin = path.join(home, 'bin');
     mkdirSync(bin, { recursive: true });
-    writeFileSync(path.join(bin, 'bun'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    // Both names: launch() asks for `bun.exe` on Windows and plain `bun` elsewhere.
+    for (const name of ['bun', 'bun.exe']) writeFileSync(path.join(bin, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     vi.stubEnv('PATH', bin);
     const file = path.join(home, '.omp', 'agent', 'mcp.json');
     mkdirSync(path.dirname(file), { recursive: true });
