@@ -216,10 +216,13 @@ export const TERSIO_RELEASE_API = `https://api.github.com/repos/${TERSIO_REPO}/r
 export function litellmRoleIds(config: string): string[] | null {
   const out: string[] = [];
   let inRoles = false;
-  for (const raw of config.split(/\r?\n/)) {
+  // A BOM from a Windows editor would hide the `modelRoles:` header from column zero.
+  for (const raw of config.replace(/^\uFEFF/, '').split(/\r?\n/)) {
     // A trailing comment is legal on the header and on every value.
     const line = raw.replace(/(^|\s)#.*$/, '');
     if (line.trim() === '') continue;
+    // An inline map is a shape this reader cannot resolve: unknown, never "none".
+    if (/^modelRoles:\s*\S/.test(line)) return null;
     if (/^modelRoles:\s*$/.test(line)) {
       inRoles = true;
       continue;
@@ -228,7 +231,8 @@ export function litellmRoleIds(config: string): string[] | null {
     // A key back at column zero ends the block; each role inside it is one indented `role: model` pair.
     if (!/^\s/.test(line)) break;
     const pair = /^\s+([\w.-]+):\s*(.*)$/.exec(line);
-    if (!pair) continue;
+    // A role line this shape cannot read would silently vanish, so the answer is unknown.
+    if (!pair) return null;
     const value = pair[2].trim().replace(/^['"]|['"]$/g, '');
     // A role with no scalar here is a nested map: the reader cannot resolve it, so it says so.
     if (value === '') return null;

@@ -13,7 +13,8 @@ export function tersioSettingsFile(): string {
 
 // Older installs kept these as OMP plugin settings; still read so switching stores does not reset a user's defaults.
 // Cached by (path, text) like the settings file: this runs on the per-request compression path.
-let legacyCache: { file: string; text: string; value: Record<string, unknown> | null } | null = null;
+// One entry per path: the two candidates both exist on some machines and a single slot would thrash.
+const legacyCache = new Map<string, { text: string; value: Record<string, unknown> | null }>();
 function legacyOmpSettings(): Record<string, unknown> | null {
   const configHome = process.env.XDG_CONFIG_HOME || path.join(homeDir(), '.config');
   for (const p of [
@@ -27,8 +28,9 @@ function legacyOmpSettings(): Record<string, unknown> | null {
     } catch {
       continue;
     }
-    if (legacyCache?.file === p && legacyCache.text === text) {
-      if (legacyCache.value) return legacyCache.value;
+    const cached = legacyCache.get(p);
+    if (cached && cached.text === text) {
+      if (cached.value) return cached.value;
       continue;
     }
     let value: Record<string, unknown> | null = null;
@@ -39,7 +41,7 @@ function legacyOmpSettings(): Record<string, unknown> | null {
     } catch {
       /* tolerate corrupt file */
     }
-    legacyCache = { file: p, text, value };
+    legacyCache.set(p, { text, value });
     if (value) return value;
   }
   return null;
@@ -81,14 +83,19 @@ export function readPluginSettings(): Record<string, unknown> {
   if (!legacy) return file;
   // The file wins per key, not as a whole: a write that creates only one key must not hide the
   // legacy store, or every other default reads as unset. Host sections merge the same way.
-  return {
-    ...legacy,
-    ...file,
-    hosts: {
-      ...(legacy.hosts as Record<string, unknown> | undefined),
-      ...(file.hosts as Record<string, unknown> | undefined),
-    },
-  };
+  // Host sections merge field by field: a file entry for one host must not hide the legacy
+  // fields beside it, or a partial write reads every other default of that host as unset.
+  const legacyHosts = (legacy.hosts as Record<string, unknown> | undefined) ?? {};
+  const fileHosts = (file.hosts as Record<string, unknown> | undefined) ?? {};
+  const hosts: Record<string, unknown> = { ...legacyHosts };
+  for (const [name, section] of Object.entries(fileHosts)) {
+    const before = hosts[name];
+    hosts[name] =
+      before && typeof before === 'object' && !Array.isArray(before) && section && typeof section === 'object' && !Array.isArray(section)
+        ? { ...(before as Record<string, unknown>), ...(section as Record<string, unknown>) }
+        : section;
+  }
+  return { ...legacy, ...file, hosts };
 }
 
 /** Retention windows the settings store accepts; `0` keeps everything. */
@@ -194,6 +201,13 @@ function fileOnlySettings(): Record<string, unknown> {
   return readSettingsFile() ?? {};
 }
 
+/** One host's section as this file stores it, without the merged legacy fallback. */
+function fileHostSection(stored: Record<string, unknown>, host: HostScope): Record<string, unknown> {
+  const hosts = stored.hosts as Record<string, unknown> | undefined;
+  const section = hosts?.[host];
+  return section && typeof section === 'object' && !Array.isArray(section) ? (section as Record<string, unknown>) : {};
+}
+
 /** Persist the policy for one host, or as the shared default when no host is named. */
 export function saveLitellmCompression(host: HostScope | null, value: LitellmCompression): boolean {
   const file = tersioSettingsFile();
@@ -205,7 +219,9 @@ export function saveLitellmCompression(host: HostScope | null, value: LitellmCom
         ...stored,
         hosts: {
           ...(stored.hosts as Record<string, unknown> | undefined),
-          [host]: { ...hostDefaults(host), litellmCompression: value },
+          // The file's own host section, never hostDefaults(): that one reads the merged stores,
+          // and a write must not copy legacy values in behind the user's back.
+          [host]: { ...fileHostSection(stored, host), litellmCompression: value },
         },
       }
       : { ...stored, litellmCompression: value };
@@ -265,12 +281,13 @@ export function saveStatusVisible(host: HostScope, visible: boolean): boolean {
   const file = tersioSettingsFile();
   try {
     mkdirSync(path.dirname(file), { recursive: true });
-    const stored = readPluginSettings();
+    // The file's own values, never the merged store: a write must not snapshot legacy defaults.
+    const stored = fileOnlySettings();
     const next = {
       ...stored,
       hosts: {
         ...(stored.hosts as Record<string, unknown> | undefined),
-        [host]: { ...hostDefaults(host), statusVisible: visible },
+        [host]: { ...fileHostSection(stored, host), statusVisible: visible },
       },
     };
     writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
@@ -308,7 +325,8 @@ export function saveModeState(host: HostScope, state: SavedModeState, writeHeadr
   const file = tersioSettingsFile();
   try {
     mkdirSync(path.dirname(file), { recursive: true });
-    const stored = readPluginSettings();
+    // Same rule as the other writers: only this file's values are re-serialized.
+    const stored = fileOnlySettings();
     const patch: Record<string, unknown> = {
       cavemanDefault: state.caveman,
       rtkDefault: state.rtk === 'on',
@@ -325,7 +343,7 @@ export function saveModeState(host: HostScope, state: SavedModeState, writeHeadr
       comboSetupComplete: true,
       hosts: {
         ...(stored.hosts as Record<string, unknown> | undefined),
-        [host]: { ...hostDefaults(host), ...hostPatch },
+        [host]: { ...fileHostSection(stored, host), ...hostPatch },
       },
     };
     writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
@@ -340,14 +358,15 @@ export function saveComboSetup(level: string, host?: HostScope | null): boolean 
   const file = tersioSettingsFile();
   mkdirSync(path.dirname(file), { recursive: true });
   const patch = { comboDefault: level, ...COMBO_MODE_DEFAULTS[level as keyof typeof COMBO_MODE_DEFAULTS] };
-  const stored = readPluginSettings();
+  // Only this file's values are re-serialized; the legacy store stays where it is.
+  const stored = fileOnlySettings();
   // A host scope writes its own section, so this agent's preset never becomes every agent's.
   const next = host
     ? {
       ...stored,
       hosts: {
         ...(stored.hosts as Record<string, unknown> | undefined),
-        [host]: { ...hostDefaults(host), ...patch },
+        [host]: { ...fileHostSection(stored, host), ...patch },
       },
     }
     : { ...stored, ...patch };

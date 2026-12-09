@@ -6,7 +6,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { HOST_CAPS, hostCap } from './host-caps.ts';
-import { findTopLevelKey, spliceNestedKey, spliceStringArrayTail, spliceTopLevelKey } from './jsonc-edit.ts';
+import { findTopLevelKey, spliceNestedKey, splicePath, spliceStringArrayTail, spliceTopLevelKey } from './jsonc-edit.ts';
 import { findPackageRoot, ompMcpProfile, resolveHostBinary } from './utils.ts';
 
 export { spliceTopLevelKey } from './jsonc-edit.ts';
@@ -270,12 +270,44 @@ function isTersioScript(script: string): boolean {
   return (IS_WINDOWS ? suffix.toLowerCase() : suffix) === 'node_modules/@krtclcdy/tersio/dist/tersio.js';
 }
 
+/**
+ * Flags a user adds to the entry through the documented `mcp --dashboard` wiring. They are
+ * preserved verbatim; any other flag is the user's own command and the entry stays theirs.
+ */
+const PROFILE_TAIL = '--tersio-omp-profile=';
+
+/** The profile selector anywhere in the array, and the rest. A hand edit can put it before a flag. */
+function splitProfile(args: string[]): { rest: string[]; tail: string[] } {
+  return {
+    rest: args.filter((arg) => !arg.startsWith(PROFILE_TAIL)),
+    tail: args.filter((arg) => arg.startsWith(PROFILE_TAIL)),
+  };
+}
+
+function splitOmpFlags(args: string[]): { core: string[]; flags: string[] } {
+  const core = [...args];
+  const flags: string[] = [];
+  for (;;) {
+    const tail = core.at(-1);
+    if (tail === '--dashboard' || tail === '--open') {
+      flags.unshift(core.pop()!);
+      continue;
+    }
+    if (core.length >= 2 && core.at(-2) === '--port') {
+      flags.unshift(...(core.splice(-2) as [string, string]));
+      continue;
+    }
+    break;
+  }
+  return { core, flags };
+}
+
 function ownedOmpArgs(server: unknown): string[] | null {
   if (!server || typeof server !== 'object' || Array.isArray(server)) return null;
   if (Object.keys(server).some((key) => key !== 'command' && key !== 'args' && key !== 'enabled')) return null;
   const { command, args } = server as { command?: unknown; args?: unknown };
   if (typeof command !== 'string' || !Array.isArray(args) || !args.every((arg) => typeof arg === 'string')) return null;
-  const core = args.at(-1)?.startsWith('--tersio-omp-profile=') ? args.slice(0, -1) : args;
+  const core = splitOmpFlags(splitProfile(args).rest).core;
   if (core.length === 1 && core[0] === 'mcp') {
     if (command === 'tersio' || command === resolveHostBinary('tersio')) return args;
     try {
@@ -289,22 +321,103 @@ function ownedOmpArgs(server: unknown): string[] | null {
   return null;
 }
 
+/**
+ * The entry an existing Tersio server should carry: this install's launcher plus the flags the
+ * user opted into (`--dashboard`, `--port`, `--open`) and the OMP profile tail. Null when the
+ * entry is absent or is not provably Tersio's — a custom launcher is the user's, not ours.
+ */
+function desiredEntry(host: string, server: unknown): { command: string; args: string[] } | null {
+  // Only OMP is recognised here: its ownership rule is the one this build can prove.
+  if (host !== 'omp') return null;
+  const owned = ownedOmpArgs(server);
+  if (!owned) return null;
+  const { core: bare, flags } = splitOmpFlags(splitProfile(owned).rest);
+  const mcpAt = bare.indexOf('mcp');
+  if (mcpAt < 0) return null;
+  const { command, args } = launch();
+  // The profile tail is not part of this answer: refreshOmpProfile owns it and edits it in place,
+  // keeping the comments a caller wrote inside the array.
+  return { command, args: [...args.slice(0, args.indexOf('mcp') + 1), ...flags] };
+}
+
+/** True when an existing Tersio entry points at another copy of the CLI (a registry install, an old checkout). */
+export function tersioMcpStale(host: string): boolean {
+  const file = mcpFile(host);
+  if (!file) return false;
+  const data = readJson(file);
+  if (!data) return false;
+  const server = serverMap(host, data).tersio;
+  const desired = desiredEntry(host, server);
+  if (!desired) return false;
+  const current = server as { command?: unknown; args?: unknown };
+  // The profile tail is entry()'s own, and refreshOmpProfile owns it: comparing it here would
+  // report every freshly written entry as stale and make --fix a no-op that always "succeeds".
+  const currentArgs = splitProfile(
+    (Array.isArray(current.args) ? current.args : []).filter((arg): arg is string => typeof arg === 'string'),
+  ).rest;
+  return current.command !== desired.command || !isDeepStrictEqual(currentArgs, desired.args);
+}
+
+/**
+ * Points an existing Tersio entry at this install, keeping its flags. Never adds an entry: a
+ * machine that switched the MCP server off must not get it back from a build or a repair.
+ */
+export function repointTersioMcp(host: string): boolean {
+  const file = mcpFile(host);
+  if (!file) return false;
+  const data = readJson(file);
+  if (!data) return false;
+  const servers = serverMap(host, data);
+  if (!Object.hasOwn(servers, SERVER)) return true;
+  const desired = desiredEntry(host, servers[SERVER]);
+  if (!desired) return true;
+  const server = servers[SERVER] as Record<string, unknown>;
+  const { rest: currentArgs, tail } = splitProfile(
+    (Array.isArray(server.args) ? server.args : []).filter((arg): arg is string => typeof arg === 'string'),
+  );
+  if (server.command === desired.command && isDeepStrictEqual(currentArgs, desired.args)) return true;
+  const next = { ...server, command: desired.command, args: [...desired.args, ...tail] };
+  const key = mcpKey(host);
+  data[key] = { ...servers, [SERVER]: next };
+  // Two field edits, not a whole-document rewrite: this file is the user's, and the sibling path
+  // (refreshOmpProfile) is reached through the same comment-preserving editor.
+  let before: string;
+  try {
+    before = fs.readFileSync(file, 'utf8');
+  } catch {
+    return false;
+  }
+  const edited = editJsonc(file, data, (text) => {
+    const withCommand = splicePath(text, [key, SERVER, 'command'], next.command);
+    return withCommand === null ? null : splicePath(withCommand, [key, SERVER, 'args'], next.args);
+  });
+  if (edited === null) return false;
+  // A build now rewrites a file a running agent reads, so the swap is a rename, not a truncate.
+  return writeMcpEdits([{ file, before, next: edited }]);
+}
+
 function refreshOmpProfile(file: string): boolean {
   const data = readJson(file);
   if (!data) return false;
   const server = serverMap('omp', data).tersio;
   const args = ownedOmpArgs(server);
   if (!args) return true;
-  const previous = args.at(-1)?.startsWith('--tersio-omp-profile=') ? args.at(-1)! : null;
+  const { rest, tail } = splitProfile(args);
   const profile = ompMcpProfile();
   if (profile === null) return true;
   const nextProfile = `--tersio-omp-profile=${profile}`;
-  if (previous === nextProfile) return true;
-  const nextArgs = previous === null ? [...args] : args.slice(0, -1);
-  nextArgs.push(nextProfile);
+  // Exactly one tail, last: a hand edit can leave the old one before a flag, and appending a
+  // second one there would keep the stale profile too.
+  if (tail.length === 1 && tail[0] === nextProfile && args.at(-1) === nextProfile) return true;
+  const nextArgs = [...rest, nextProfile];
   (server as Record<string, unknown>).args = nextArgs;
+  // A tail edit keeps the comments a caller wrote in the array. Only a tail stranded before a
+  // flag cannot be expressed as a tail edit, and that one case rebuilds the whole array.
+  const stranded = tail.length > 0 && args.at(-1) !== tail[0];
   const next = editJsonc(file, data, (text) =>
-    spliceStringArrayTail(text, ['mcpServers', SERVER, 'args'], previous, nextProfile));
+    stranded
+      ? splicePath(text, ['mcpServers', SERVER, 'args'], nextArgs)
+      : spliceStringArrayTail(text, ['mcpServers', SERVER, 'args'], tail[0] ?? null, nextProfile));
   return next !== null && writeIfChanged(file, next);
 }
 
@@ -315,6 +428,8 @@ export function ensureTersioMcp(host: string): boolean {
   if (!file) return false;
   const state = mcpState(host);
   if (!state) return false;
+  // A present entry is left where it points: `tersio update` and a build move it explicitly
+  // (repointTersioMcp), because an install run from another copy must not rewrite this machine.
   if (state.present) return host === 'omp' ? refreshOmpProfile(file) : true;
   const data = readJson(file, host === 'opencode');
   if (!data) return false;

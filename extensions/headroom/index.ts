@@ -449,6 +449,8 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
       // A Gateway guardrail owns compression for its own models, so the session child stays out of them.
       if (model?.provider === 'litellm') {
         const policy = readLitellmCompression(host);
+        // Back under local, the next switch to another policy must warn again.
+        if (policy === 'local') litellmNotified = '';
         if (policy !== 'local') {
           if (litellmNotified !== policy) {
             litellmNotified = policy;

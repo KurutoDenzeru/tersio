@@ -3,7 +3,14 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { withHome } from '../helpers/env.ts';
 import { runLitellm } from '../../cli/litellm.ts';
-import { readHeadroomDefault, readLitellmCompression } from '../../extensions/shared/plugin-settings.ts';
+import {
+  readHeadroomDefault,
+  readLitellmCompression,
+  saveComboSetup,
+  saveLitellmGatewayEnabled,
+  saveModeState,
+  saveStatusVisible,
+} from '../../extensions/shared/plugin-settings.ts';
 import { storedProfile } from '../../cli/profile.ts';
 
 function settingsFile(home: string): string {
@@ -50,6 +57,31 @@ test('a write never copies legacy OMP plugin settings into the Tersio store', as
     // The legacy keys stay where they are: this file only ever receives what was asked for.
     expect(written.headroomDefault).toBeUndefined();
     expect(written.accent).toBeUndefined();
+  });
+});
+
+test('a mode or status write never snapshots the legacy store into this file', async () => {
+  await withHome(async (home) => {
+    const lockDir = path.join(home, '.omp', 'plugins');
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(
+      path.join(lockDir, 'omp-plugins.lock.json'),
+      JSON.stringify({
+        settings: {
+          '@krtclcdy/tersio': { cavemanDefault: 'ultra', ponytailDefault: 'full', accent: 'amber', statusVisible: false },
+        },
+      }),
+    );
+    // The three writers that still started from the merged store: each must persist only its patch.
+    saveModeState('omp', { caveman: 'lite', rtk: 'on', ponytail: 'off', pstack: 'off', headroom: 'off', level: 'custom' });
+    saveComboSetup('lite');
+    saveStatusVisible('omp', true);
+    const written = stored(home);
+    for (const legacyOnly of ['accent', 'headroomDefault']) expect(written[legacyOnly]).toBeUndefined();
+    // The patch itself landed, and reads still resolve the legacy values.
+    expect(written.cavemanDefault).toBe('lite');
+    expect((written.hosts as Record<string, Record<string, unknown>>).omp.statusVisible).toBe(true);
+    expect((await storedProfile()).headroomDefault).toBe('off');
   });
 });
 
@@ -146,9 +178,25 @@ test('the gateway policy still warns when the managed stack is enabled but nothi
       settingsFile(home),
       JSON.stringify({ litellmGatewayEnabled: true }),
     );
-    // The flag alone is not proof: nothing answers on loopback in a test home, so the warning fires.
+    // The flag alone is not proof: the probe reaches a port nothing listens on here, so the
+    // warning fires. Moving the gateway off 4000 keeps a real local proxy out of the assertion.
+    writeFileSync(settingsFile(home), JSON.stringify({ litellmGatewayEnabled: true, litellmGatewayPort: 1 }));
     const { out } = await quietly(() => runLitellm(['policy', 'gateway']));
     expect(out.join('\n')).toContain('no managed gateway is up');
+  });
+});
+
+test('leaving the gateway policy stops the guardrail that would otherwise double-compress', async () => {
+  await withHome(async (home) => {
+    await quietly(() => runLitellm(['policy', 'gateway']));
+    saveLitellmGatewayEnabled(true);
+    // A developer's real proxy on 4000 would answer the probe and turn "no stack" into a stop.
+    writeFileSync(settingsFile(home), JSON.stringify({ litellmGatewayEnabled: true, litellmGatewayPort: 1 }));
+    // No stack answers in a test home, so the policy must not claim it stopped one.
+    const { out } = await quietly(() => runLitellm(['policy', 'local']));
+    expect(out.join('\n')).toContain('policy: local');
+    expect(out.join('\n')).not.toContain('Managed gateway stopped');
+    expect(readLitellmCompression('omp')).toBe('local');
   });
 });
 

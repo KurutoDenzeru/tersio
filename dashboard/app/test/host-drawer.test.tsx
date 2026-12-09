@@ -427,7 +427,7 @@ test("the OMP row says session only, and the drawer states both proxy ports", as
           endpoint: "http://127.0.0.1:8788/",
           port: 8788,
           sessionBridgePort: 8790,
-          litellm: { policy: "gateway", enabled: true, gatewayUp: true, compressorUp: false },
+          litellm: { policy: "gateway", enabled: true, gatewayUp: true, compressorUp: true },
           targets: [
             {
               name: "omp",
@@ -469,7 +469,39 @@ test("the OMP row says session only, and the drawer states both proxy ports", as
   expect(screen.getByText("http://127.0.0.1:8788/v1")).toBeTruthy()
   // LiteLLM ownership sits next to the route, naming only the models it governs.
   expect(screen.getByText(/compressed by the gateway guardrail/)).toBeTruthy()
-  expect(screen.getByText(/gateway up, compressor down/)).toBeTruthy()
+  expect(screen.getByText(/gateway up, compressor up/)).toBeTruthy()
+})
+
+test("a gateway policy with the stack down reads fail closed, not compressed", async () => {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() { }
+    disconnect() { }
+  })
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+    ok: true,
+    json: async () =>
+      String(url).includes("/api/headroom/route")
+        ? {
+          litellm: { policy: "gateway", enabled: true, gatewayUp: true, compressorUp: false },
+          targets: [],
+        }
+        : { headroom: { present: true }, targets: [] },
+  })))
+  render(
+    <HeadroomDrawer
+      open
+      onOpenChange={() => { }}
+      modes={null}
+      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
+      loaded
+      busy={null}
+      onSet={() => { }}
+      onHostAction={() => { }}
+      onSaved={() => { }}
+    />,
+  )
+  // The policy alone is not the owner: with the compressor down, the guardrail fails closed.
+  expect(await screen.findByText(/fail closed: the policy is gateway but the stack is not answering/)).toBeTruthy()
 })
 
 test("a running gateway under the local policy is reported as two owners, not one", async () => {

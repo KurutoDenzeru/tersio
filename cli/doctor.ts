@@ -60,7 +60,7 @@ import {
 import { sqliteScript, statsDbPath } from '../extensions/shared/agent-stats.ts';
 import { OMP_SUBAGENT_MARKER } from '../extensions/shared/session-state.ts';
 import { hostCap, isPluginHost } from '../extensions/shared/host-caps.ts';
-import { tersioMcpConfigured, tersioMcpFile, tersioMcpMissingPath } from '../extensions/shared/mcp-config.ts';
+import { tersioMcpConfigured, tersioMcpFile, tersioMcpMissingPath, tersioMcpStale } from '../extensions/shared/mcp-config.ts';
 // One definition, in the module that runs the repairs, so the menu and the parser cannot drift.
 import type { FixRequest, FixTarget } from './doctor-fix.ts';
 import { serviceRunning, serviceState } from './doctor-fix.ts';
@@ -349,6 +349,11 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         true,
       );
     } else {
+      // A present entry can still name another copy of the CLI (registry, old checkout).
+      // The launcher differs, not necessarily the copy: a moved bun or a source-vs-dist entry
+      // reads the same way, so the row names the symptom and the repair.
+      if (tersioMcpStale(host.id))
+        warnLine(`${host.label} MCP`, `${mcpScope}launcher differs from this CLI — run: tersio doctor --fix mcp`, true);
       const missingPath = tersioMcpMissingPath(host.id);
       if (missingPath)
         warnLine(
@@ -461,7 +466,10 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const litellmPolicy = readLitellmCompression('omp');
   // The probe phase already read config.yml, and it guards the profile the same way.
   // A missing config.yml is not an unreadable one: nothing is configured, so no role is unknown.
-  const litellmRoles = configText === null ? [] : litellmRoleIds(configText);
+  // A missing config.yml is not an unreadable one: only the second makes every role unknown.
+  const ompConfigFile = ompDir ? path.join(ompDir, 'config.yml') : null;
+  const configUnreadable = ompConfigFile !== null && configText === null && existsSync(ompConfigFile);
+  const litellmRoles = configText === null ? (configUnreadable ? null : []) : litellmRoleIds(configText);
   // A machine that never touched the feature gets no row: doctor's silence is its "nothing to see".
   const litellmUsed = litellmPolicy !== 'local' || litellmRoles === null || litellmRoles.length > 0;
   if (litellmUsed)
@@ -476,7 +484,9 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   if (litellmPolicy === 'gateway' && litellmRoles === null)
     warnLine(
       'LiteLLM compression',
-      'policy gateway, but no litellm role could be read from config.yml, so this policy may own nothing',
+      configUnreadable
+        ? `policy gateway, but ${ompConfigFile} could not be read, so the roles this policy owns are unknown`
+        : 'policy gateway, but no litellm role could be read from config.yml, so this policy may own nothing',
     );
   // Only a configured gateway has keys to check and processes to report; an absent config keeps the rows quiet.
   const gatewaySettings = litellmGatewaySettings();
@@ -502,7 +512,10 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         check('LiteLLM gateway', false, `${stackState} — stop it, then start: tersio litellm stop && tersio litellm start`);
       }
     } else if (!stackUp) {
-      console.log(`  —  LiteLLM gateway: stopped, nothing listening (${stackState}) · optional: tersio litellm enable`);
+      // Under the gateway policy this is not optional: nothing answers, so those models fail.
+      if (readLitellmCompression('omp') === 'gateway')
+        warnLine('LiteLLM gateway', `stopped, nothing listening (${stackState}) while the policy is gateway — litellm models fail closed; run: tersio litellm enable`, true);
+      else console.log(`  —  LiteLLM gateway: stopped, nothing listening (${stackState}) · optional: tersio litellm enable`);
     } else {
       // A stack answering while disabled was started by hand; the flag is what disagrees.
       console.log(`  —  LiteLLM gateway: disabled, but something answers (${stackState}) · tersio litellm enable, or stop it`);
@@ -607,7 +620,7 @@ function fixScope(): FixTarget | null {
 }
 
 function checkFixScope(raw: string): FixTarget {
-  const valid: FixTarget[] = ['extensions', 'registrations', 'rtk', 'ponytail', 'cli', 'service', 'headroom'];
+  const valid: FixTarget[] = ['extensions', 'registrations', 'rtk', 'ponytail', 'cli', 'service', 'headroom', 'mcp'];
   if (!valid.includes(raw as FixTarget)) {
     console.error(`[fail] Invalid --fix scope: ${raw}. Valid: ${valid.join(', ')}`);
     process.exit(1);
@@ -725,6 +738,7 @@ async function runDoctorFix(tally: DoctorSummary, scoped: FixTarget | null): Pro
           label: 'Headroom proxy',
           hint: 'reuse a healthy proxy or start one without stopping existing proxies',
         },
+        { value: 'mcp', label: 'MCP entry path', hint: 'point an existing Tersio MCP entry at this CLI' },
         { value: 'service', label: 'OpenCode service', hint: 'stop an orphaned serve process, then start it' },
       ],
       'all',

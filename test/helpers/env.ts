@@ -92,7 +92,8 @@ export function withHome<T>(fn: (home: string) => T): T {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
-    rmSync(home, { recursive: true, force: true });
+    // A spawned child can still hold a copied binary on Windows; the sibling helper retries for the same reason.
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   };
   try {
     const out = fn(home);

@@ -20,7 +20,7 @@ import { recordActivity } from './activity.ts';
 import type { HostId } from '../extensions/shared/host-caps.ts';
 import { readTextIfExists } from '../extensions/shared/utils.ts';
 import type { CodegraphSyncMode } from '../extensions/shared/plugin-settings.ts';
-import { CODEGRAPH_SYNC_MODES, tersioSettingsFile } from '../extensions/shared/plugin-settings.ts';
+import { CODEGRAPH_SYNC_MODES, readPluginSettings, tersioSettingsFile } from '../extensions/shared/plugin-settings.ts';
 import { setClaudeRtkHook } from '../extensions/shared/claude-state.ts';
 
 function readTextIfExistsSync(file: string): string | null {
@@ -127,18 +127,10 @@ function storedProfileSync(host?: HostId | null): Profile {
  * creates a one-key file, and an all-or-nothing read would then report every other default unset.
  */
 function mergedStored(): StoredSettings | null {
-  const legacy = parseStored(readTextIfExistsSync(legacyOmpLockPath()));
-  const file = parseStored(readTextIfExistsSync(tersioSettingsFile()));
-  if (!file) return legacy;
-  if (!legacy) return file;
-  return {
-    ...legacy,
-    ...file,
-    hosts: {
-      ...(legacy.hosts as Record<string, Record<string, unknown>> | undefined),
-      ...(file.hosts as Record<string, Record<string, unknown>> | undefined),
-    } as StoredSettings['hosts'],
-  };
+  // One merge for every reader: re-deriving it here would let the two stores diverge.
+  const merged = readPluginSettings();
+  if (Object.keys(merged).length > 0) return merged as StoredSettings;
+  return null;
 }
 
 function applyStored(base: Profile, stored: StoredSettings): void {
@@ -188,17 +180,6 @@ function stripRetiredRoutingDefaults(stored: StoredSettings): void {
 
 async function storedProfile(host?: HostId | null): Promise<Profile> {
   return storedProfileSync(host);
-}
-
-function legacyOmpLockPath(): string {
-  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
-  const configHome = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
-  return (
-    [
-      path.join(home, '.omp', 'plugins', 'omp-plugins.lock.json'),
-      path.join(configHome, 'omp', 'plugins', 'omp-plugins.lock.json'),
-    ].find((p) => existsSync(p)) ?? path.join(home, '.omp', 'plugins', 'omp-plugins.lock.json')
-  );
 }
 
 function parseStored(raw: string | null): StoredSettings | null {

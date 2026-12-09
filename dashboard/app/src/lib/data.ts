@@ -351,8 +351,8 @@ export interface HeadroomRouteState {
   endpoint?: string
   /** The port every routed agent points at. */
   port?: number
-  /** Where the OMP session bridge serves its dashboard when the durable proxy holds the shared port. */
-  sessionBridgePort?: number
+  /** Where the OMP session bridge serves its dashboard when the durable proxy holds the shared port; null while none answers. */
+  sessionBridgePort?: number | null
   /** Who compresses LiteLLM-provider models; native models are never part of this decision. */
   litellm?: LitellmCompressionState
 }
@@ -370,7 +370,7 @@ export async function fetchRoutes(): Promise<HeadroomRouteState | null> {
     targets?: Array<HeadroomRouteTarget>
     endpoint?: string
     port?: number
-    sessionBridgePort?: number
+    sessionBridgePort?: number | null
     litellm?: LitellmCompressionState
   }>("/api/headroom/route")
   return body?.targets

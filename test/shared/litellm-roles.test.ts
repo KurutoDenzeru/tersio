@@ -31,10 +31,17 @@ test('a config without modelRoles names no role, and text after the block is not
 test('a trailing comment, a quoted value and a dotted role all still resolve', () => {
   const config = `modelRoles:   # who runs what
   default: 'litellm/gw'
-  fast-model: "litellm/gw-2"   # the cheap one
+  fast.model: "litellm/gw-2"   # the cheap one
   smol: openai-codex/x
 `;
-  expect(litellmRoleIds(config)).toEqual(['default: litellm/gw', 'fast-model: litellm/gw-2']);
+  expect(litellmRoleIds(config)).toEqual(['default: litellm/gw', 'fast.model: litellm/gw-2']);
+});
+
+test('a BOM and an inline map never turn an unreadable block into "no roles"', () => {
+  // A Windows editor writes the BOM; matching column zero through it would report "none".
+  expect(litellmRoleIds('\uFEFFmodelRoles:\n  default: litellm/gw\n')).toEqual(['default: litellm/gw']);
+  // An inline map is a shape this reader cannot resolve, so doctor must say unknown.
+  expect(litellmRoleIds('modelRoles: { default: litellm/gw }\n')).toBeNull();
 });
 
 test('a role whose model is a nested map is reported as unknown, not guessed', () => {

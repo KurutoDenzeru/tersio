@@ -2,7 +2,6 @@
 // action per agent — no per-session wrap, no ledger of which tool was wrapped when.
 
 import type http from 'node:http';
-import net from 'node:net';
 import { hostCap } from '../extensions/shared/host-caps.ts';
 import {
   headroomHostDurable,
@@ -19,7 +18,7 @@ import {
   routeHostOff,
   routeHostOn,
 } from '../extensions/shared/headroom-routes.ts';
-import { liveHeadroomUpstreams } from '../extensions/shared/headroom-runtime.ts';
+import { liveHeadroomUpstreams, tersioBridgeOn } from '../extensions/shared/headroom-runtime.ts';
 import { readHeadroomReport } from '../extensions/shared/agent-stats.ts';
 import { detectHosts } from './hosts.ts';
 import { codexPresent, resolveHeadroomBinary, resolveHostBinary } from '../extensions/shared/utils.ts';
@@ -35,20 +34,6 @@ export interface HeadroomRouteCtx {
 }
 
 /** True when the route was answered. */
-/** A TCP listener on loopback, so a configured port is never reported as a live dashboard. */
-async function portAnswers(port: number, budgetMs = 300): Promise<boolean> {
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  const socket = net.connect({ port, host: '127.0.0.1' });
-  const done = (answer: boolean): void => {
-    socket.destroy();
-    resolve(answer);
-  };
-  socket.setTimeout(budgetMs, () => done(false));
-  socket.once('connect', () => done(true));
-  socket.once('error', () => done(false));
-  return promise;
-}
-
 export async function handleHeadroomRoutes(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -118,7 +103,8 @@ export async function handleHeadroomRoutes(
     // The yield port is a configuration, not a fact: the OMP session bridge only exists while a
     // session runs, so it is reported only when something actually answers there.
     const bridgePort = ompDashboardPort(headroomProxyPort());
-    const bridgeUp = await portAnswers(bridgePort);
+    // Identity comes from the bridge's own header: a bare TCP answer proves only that something listens.
+    const bridgeUp = await tersioBridgeOn(bridgePort);
     // LiteLLM ownership is reported next to the route: policy always, liveness only when the
     // user enabled the managed stack (a probe to a stopped gateway buys nothing).
     const litellmSettings = litellmGatewaySettings();

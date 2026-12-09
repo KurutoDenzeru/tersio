@@ -159,6 +159,20 @@ test('the litellm notice fires once per policy change, not once per request', as
     expect(
       h.notify.mock.calls.filter(([message]) => message.includes('LiteLLM compression policy is gateway')),
     ).toHaveLength(1);
+    // A new policy is a new fact: the notice must fire again for it, once.
+    saveLitellmCompression('omp', 'off');
+    for (let i = 0; i < 2; i += 1) await h.emitPayload({ model: litellmChat.id, messages: [] });
+    expect(
+      h.notify.mock.calls.filter(([message]) => message.includes('LiteLLM compression policy is off')),
+    ).toHaveLength(1);
+    // Back under local the notice state clears, so a later gateway switch warns again.
+    saveLitellmCompression('omp', 'local');
+    await h.emitPayload({ model: litellmChat.id, messages: [] });
+    saveLitellmCompression('omp', 'gateway');
+    await h.emitPayload({ model: litellmChat.id, messages: [] });
+    expect(
+      h.notify.mock.calls.filter(([message]) => message.includes('LiteLLM compression policy is gateway')),
+    ).toHaveLength(2);
   });
 });
 

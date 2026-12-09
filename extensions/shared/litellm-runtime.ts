@@ -5,7 +5,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rm
 import net from 'node:net';
 import path from 'node:path';
 import { readPluginSettings } from './plugin-settings.ts';
-import { resolveHeadroomBinary, tersioHome } from './utils.ts';
+import { resolveHeadroomBinary, tersioHome, withResolvers } from './utils.ts';
 
 /** The pinned proxy release: the guardrail contract this integration is validated against. */
 export const LITELLM_PROXY_PIN = 'litellm[proxy]==1.112.3';
@@ -85,7 +85,7 @@ export function readGatewayState(): GatewayState | null {
 /** The entry whose `guardrail:` is `headroom`, joined back into text for the key checks. */
 function guardrailBlock(text: string): string | null {
   const lines = text.split(/\r?\n/).map((line) => line.replace(/\s+#.*$/, '').trimEnd());
-  const hit = lines.findIndex((line) => /^\s*-?\s*guardrail:\s*headroom$/.test(line));
+  const hit = lines.findIndex((line) => /^\s*-?\s*guardrail:\s*["']?headroom["']?$/.test(line));
   if (hit === -1) return null;
   let start = hit;
   while (start > 0 && !/^\s*-\s/.test(lines[start]!)) start -= 1;
@@ -101,6 +101,10 @@ function configValue(block: string, key: string): string | null {
   const raw = new RegExp(`^\\s*${key}:\\s*(.*?)\\s*$`, 'm').exec(block)?.[1] ?? null;
   return raw === null ? null : raw.replace(/^["']|["']$/g, '');
 }
+
+// YAML booleans the validator must read as false; `False` and `no` are valid in a hand-edited file.
+const YAML_FALSE = new Set(['false', 'no', 'off']);
+const YAML_TRUE = new Set(['true', 'yes', 'on']);
 
 /**
  * The keys without which the guardrail is not the compressor this stack starts.
@@ -119,11 +123,18 @@ export function validateGatewayConfig(text: string, compressorPort: number): str
     problems.push(`api_base: ${apiBase} — expected ${expectedBase}, the compressor this stack starts`);
   }
   const ccr = configValue(block, 'ccr_retrieval');
-  if (ccr !== 'false') {
+  if (ccr === null || !YAML_FALSE.has(ccr.toLowerCase())) {
     problems.push(
       `ccr_retrieval: ${ccr ?? 'missing'} — set false; retrieval injects a tool and extra inference inside the proxy`,
     );
   }
+  // A guardrail that is not pre_call never sees the request, and one that is not default_on is
+  // never selected: both would leave the proxy running with no compressor.
+  const mode = configValue(block, 'mode');
+  if (mode !== 'pre_call') problems.push(`mode: ${mode ?? 'missing'} — set pre_call, the hook the compressor runs on`);
+  const defaultOn = configValue(block, 'default_on');
+  if (defaultOn === null || !YAML_TRUE.has(defaultOn.toLowerCase()))
+    problems.push(`default_on: ${defaultOn ?? 'missing'} — set true, or the guardrail is never selected`);
   const fallback = configValue(block, 'unreachable_fallback');
   if (fallback !== null && fallback !== 'fail_closed') {
     problems.push(
@@ -175,7 +186,7 @@ export async function probeUrl(url: string, budgetMs = 700): Promise<boolean> {
 }
 
 function portFree(port: number): Promise<boolean> {
-  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const { promise, resolve } = withResolvers<boolean>();
   const server = net.createServer();
   server.once('error', () => resolve(false));
   server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)));
@@ -201,27 +212,40 @@ function alive(pid: number): boolean {
   }
 }
 
-/** True when a command line carries `--port <port>`; the recorded pid is only trusted when it does. */
-export function argvHasPort(argv: string | null, port: number): boolean {
+/**
+ * True when a command line carries `--port <port>` and the tool it must be. A recycled pid whose
+ * unrelated command happens to mention the port is not ours to signal.
+ */
+export function argvIs(argv: string | null, port: number, tool: string): boolean {
   if (!argv) return false;
-  return new RegExp(`(^|\\s)--port[ =]${port}(\\s|$)`).test(argv);
+  if (!new RegExp(`(^|\\s)--port[ =]${port}(\\s|$)`).test(argv)) return false;
+  return argv.toLowerCase().includes(tool);
 }
 
 function processArgv(pid: number): string | null {
+  // Windows has no `ps` executable (PowerShell aliases it), so the command line comes from the
+  // process provider instead; the same argv test then decides ownership on every platform.
+  const command = process.platform === 'win32' ? 'powershell' : 'ps';
+  const args = process.platform === 'win32'
+    ? ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`]
+    : ['-o', 'command=', '-p', String(pid)];
   try {
-    const out = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], {
+    const out = execFileSync(command, args, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     return out === '' ? null : out;
   } catch {
-    // A platform without `ps` cannot prove ownership, so nothing is signalled there.
+    // A platform that cannot report a command line cannot prove ownership, so nothing is signalled.
     return null;
   }
 }
 
-function ownedNow(process: OwnedProcess): boolean {
-  return alive(process.pid) && argvHasPort(processArgv(process.pid), process.port);
+/** The substring that identifies each managed child's command line. */
+const TOOL_OF = { gateway: 'litellm', compressor: 'headroom' } as const;
+
+function ownedNow(kind: keyof typeof TOOL_OF, process: OwnedProcess): boolean {
+  return alive(process.pid) && argvIs(processArgv(process.pid), process.port, TOOL_OF[kind]);
 }
 
 function compressorEnv(): NodeJS.ProcessEnv {
@@ -249,16 +273,19 @@ export interface StackResult {
  * A managed child's own words are the only diagnosis when it exits before answering: a missing
  * master key and a bad model list both look like "did not answer" without them.
  */
-function detach(command: string, args: string[], env: NodeJS.ProcessEnv, logName: string): { pid?: number; log: string } {
+function detach(command: string, args: string[], env: NodeJS.ProcessEnv, logName: string): { pid?: number; log: string; error: string | null } {
   const log = path.join(litellmDir(), `${logName}.log`);
   mkdirSync(litellmDir(), { recursive: true });
   const fd = openSync(log, 'w');
   const child = spawn(command, args, { detached: true, stdio: ['ignore', fd, fd], env });
   closeSync(fd);
   child.unref();
-  // A spawn failure surfaces as exitCode; the readiness wait reports it once, not twice.
-  child.on('error', () => {});
-  return { pid: child.pid, log };
+  // A missing binary is not a slow start: keep the reason so the readiness wait can say it.
+  let error: string | null = null;
+  child.on('error', (cause: Error) => {
+    error = cause.message;
+  });
+  return { pid: child.pid, log, error };
 }
 
 /** The last lines a child wrote, for a failure that would otherwise be silent. */
@@ -310,7 +337,7 @@ export async function startStack(): Promise<StackResult> {
   if (problems.length > 0) return { ok: false, detail: problems.join('; ') };
 
   const existing = readGatewayState();
-  if (existing && ownedNow(existing.gateway) && ownedNow(existing.compressor)) {
+  if (existing && ownedNow('gateway', existing.gateway) && ownedNow('compressor', existing.compressor)) {
     return {
       ok: true,
       detail: `already running (gateway pid ${existing.gateway.pid}, compressor pid ${existing.compressor.pid})`,
@@ -344,7 +371,7 @@ export async function startStack(): Promise<StackResult> {
     if (compressor.pid) await terminate(compressor.pid);
     return {
       ok: false,
-      detail: `the compressor did not answer on 127.0.0.1:${settings.compressorPort}${logTail(compressor.log)}`,
+      detail: `the compressor did not answer on 127.0.0.1:${settings.compressorPort}${compressor.error ? ` (${compressor.error})` : ''}${logTail(compressor.log)}`,
     };
   }
 
@@ -372,16 +399,23 @@ export async function startStack(): Promise<StackResult> {
     if (compressor.pid) await terminate(compressor.pid);
     return {
       ok: false,
-      detail: `the LiteLLM proxy did not answer on 127.0.0.1:${settings.port} (first run installs it; try again)${logTail(gateway.log)}`,
+      detail: `the LiteLLM proxy did not answer on 127.0.0.1:${settings.port}${gateway.error ? ` (${gateway.error})` : ' (first run installs it; try again)'}${logTail(gateway.log)}`,
     };
   }
 
-  writeState({
-    startedAt: new Date().toISOString(),
-    config: settings.configFile,
-    gateway: { pid: gateway.pid!, port: settings.port },
-    compressor: { pid: compressor.pid!, port: settings.compressorPort },
-  });
+  // Without the state file nothing can ever stop these two, so a failed write rolls them back.
+  try {
+    writeState({
+      startedAt: new Date().toISOString(),
+      config: settings.configFile,
+      gateway: { pid: gateway.pid!, port: settings.port },
+      compressor: { pid: compressor.pid!, port: settings.compressorPort },
+    });
+  } catch (error) {
+    if (gateway.pid) await terminate(gateway.pid);
+    if (compressor.pid) await terminate(compressor.pid);
+    return { ok: false, detail: `both services stopped: the state file was not written (${(error as Error).message})` };
+  }
   return {
     ok: true,
     detail: `gateway on 127.0.0.1:${settings.port}, compressor on 127.0.0.1:${settings.compressorPort}`,
@@ -403,7 +437,7 @@ export async function stopStack(): Promise<StackResult> {
       handled.push(`${name} pid ${owned.pid} already gone`);
       continue;
     }
-    if (!argvHasPort(processArgv(owned.pid), owned.port)) {
+    if (!argvIs(processArgv(owned.pid), owned.port, TOOL_OF[name])) {
       refused.push(`${name} pid ${owned.pid} is not the process recorded on port ${owned.port}`);
       continue;
     }

@@ -41,8 +41,9 @@ import {
 import { detectHosts, hostExtensionsDir } from './hosts.ts';
 import { opencodeConfigDir } from '../extensions/shared/host-caps.ts';
 import { editOpencodePlugins } from './opencode-config.ts';
+import { repointTersioMcp, tersioMcpHosts, tersioMcpStale } from '../extensions/shared/mcp-config.ts';
 
-type FixTarget = 'extensions' | 'registrations' | 'rtk' | 'ponytail' | 'cli' | 'service' | 'headroom';
+type FixTarget = 'extensions' | 'registrations' | 'rtk' | 'ponytail' | 'cli' | 'service' | 'headroom' | 'mcp';
 type FixRequest = FixTarget | 'all';
 
 /** Pids of `opencode serve --service` processes whose service manager no longer tracks them. The orphan holds the managed port, so the next start exits 1. */
@@ -442,6 +443,25 @@ async function fixHeadroomProxies(): Promise<void> {
   sayTagged(`  [ok] ${result.detail}`);
 }
 
+/**
+ * Points every existing Tersio MCP entry at this CLI. Never adds one: `install` asks, and a
+ * server the user switched off must stay off — this only fixes the path a stale entry carries.
+ */
+async function fixMcp(): Promise<void> {
+  const stale = tersioMcpHosts().filter((host) => tersioMcpStale(host));
+  if (stale.length === 0) {
+    console.log('  Doctor --fix: MCP entries already point at this CLI');
+    return;
+  }
+  if (dryRun) {
+    sayTagged(`  [dry-run] would repoint the Tersio MCP entry for: ${stale.join(', ')}`);
+    return;
+  }
+  const failed = stale.filter((host) => !repointTersioMcp(host));
+  if (failed.length > 0) throw new Error(`could not rewrite the entry for: ${failed.join(', ')}`);
+  sayTagged(`  [ok] MCP entries repointed for: ${stale.join(', ')}`);
+}
+
 async function runDoctorRepairs(targets: FixRequest[]): Promise<string[]> {
   const all = targets.includes('all');
   const want = (t: FixTarget): boolean => all || targets.includes(t);
@@ -462,6 +482,7 @@ async function runDoctorRepairs(targets: FixRequest[]): Promise<string[]> {
   if (want('ponytail')) await attempt('ponytail', () => fixPonytail(getOmpPluginsDir()));
   if (want('cli')) await attempt('cli', fixCli);
   if (want('headroom')) await attempt('headroom', fixHeadroomProxies);
+  if (want('mcp')) await attempt('mcp', fixMcp);
   if (want('service')) await attempt('opencode service', fixOpencodeService);
   return failed;
 }

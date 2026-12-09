@@ -967,10 +967,14 @@ export function HeadroomDrawer({
       target.name === "omp" && !on && headroomInstalled && nodeValue("headroom", "omp", modes) === "on"
     // The badge reads OMP's own section, which can disagree with the shared switch below; every
     // string names the section that decided, so it never points at a control that changes nothing.
-    const ompOverride = target.name === "omp" ? modes?.hosts?.omp?.headroomDefault : undefined
+    // `inherit` is a stored value the shared switch owns, so it is not an OMP override.
+    const storedOverride =
+      target.name === "omp" ? modes?.hosts?.omp?.headroomDefault : undefined
+    const ompOverride = storedOverride === "inherit" ? undefined : storedOverride
     const ompSource = ompOverride === undefined ? "The shared session default" : "OMP's own default"
-    const ompFix =
-      ompOverride === undefined
+    const ompFix = !headroomInstalled
+      ? "Install Headroom first: it is not on PATH, so no session compresses."
+      : ompOverride === undefined
         ? "Turn on Default for new sessions below, or run /headroom on in a session."
         : "Change it with the Headroom row in Oh My Pi's own drawer, or: tersio modes headroom on --host omp"
     const canRestoreOmp = target.name === "omp" && on
@@ -1111,10 +1115,14 @@ export function HeadroomDrawer({
                 {/* Native models are never governed by this switch, so the line names LiteLLM models only. */}
                 LiteLLM models:{" "}
                 {litellm.policy === "gateway"
-                  ? "compressed by the gateway guardrail"
+                  ? !litellm.enabled
+                    ? "fail closed unless an external gateway answers (no managed stack is enabled)"
+                    : litellm.gatewayUp === false || litellm.compressorUp === false
+                      ? "fail closed: the policy is gateway but the stack is not answering"
+                      : "compressed by the gateway guardrail"
                   : litellm.policy === "off"
                     ? "not compressed"
-                    : litellm.enabled
+                    : litellm.gatewayUp && litellm.compressorUp
                       ? "compressed in-session by Tersio and again by the running guardrail — set policy gateway, or stop the stack"
                       : "compressed in-session by Tersio"}
                 {litellm.enabled ? (

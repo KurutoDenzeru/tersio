@@ -6,7 +6,7 @@ import { expect, test, vi } from 'vitest';
 import { withHome } from '../helpers/env.ts';
 import { runLitellm } from '../../cli/litellm.ts';
 import {
-  argvHasPort,
+  argvIs,
   gatewayConfigTemplate,
   gatewayStateFile,
   litellmGatewaySettings,
@@ -15,7 +15,7 @@ import {
   stopStack,
   validateGatewayConfig,
 } from '../../extensions/shared/litellm-runtime.ts';
-import { saveLitellmCompression } from '../../extensions/shared/plugin-settings.ts';
+import { saveLitellmCompression, saveLitellmGatewayEnabled } from '../../extensions/shared/plugin-settings.ts';
 
 const COMPRESSOR = 8792;
 
@@ -65,12 +65,14 @@ test('the template is valid, and each unsafe key is refused by name', () => {
   expect(validateGatewayConfig(noGuardrail, COMPRESSOR)).toEqual([expect.stringContaining('guardrail: headroom')]);
 });
 
-test('a recorded pid is trusted only when its command line carries the recorded port', () => {
-  expect(argvHasPort('headroom proxy --host 127.0.0.1 --port 8792 --mode cache', 8792)).toBe(true);
-  expect(argvHasPort('headroom proxy --port=8792', 8792)).toBe(true);
-  expect(argvHasPort('headroom proxy --port 87920', 8792)).toBe(false);
-  expect(argvHasPort('unrelated --port 4000', 8792)).toBe(false);
-  expect(argvHasPort(null, 8792)).toBe(false);
+test('a recorded pid is trusted only when its command line carries the recorded port and tool', () => {
+  expect(argvIs('headroom proxy --host 127.0.0.1 --port 8792 --mode cache', 8792, 'headroom')).toBe(true);
+  expect(argvIs('headroom proxy --port=8792', 8792, 'headroom')).toBe(true);
+  expect(argvIs('headroom proxy --port 87920', 8792, 'headroom')).toBe(false);
+  expect(argvIs('unrelated --port 4000', 8792, 'headroom')).toBe(false);
+  // A recycled pid whose unrelated command mentions the port is not ours to signal.
+  expect(argvIs('vim --port 8792', 8792, 'headroom')).toBe(false);
+  expect(argvIs(null, 8792, 'headroom')).toBe(false);
 });
 
 test('a start without a config refuses before spawning anything', async () => {
@@ -96,22 +98,19 @@ test('a start with an invalid config names the offending key and records nothing
 
 test('stop refuses a pid it cannot prove, and keeps the state file', async () => {
   await withHome(async () => {
-    // The vitest process is alive but its command line carries no --port 8792.
-    mkdirSync(path.dirname(gatewayStateFile()), { recursive: true });
-    writeFileSync(
-      gatewayStateFile(),
-      JSON.stringify({
-        startedAt: new Date().toISOString(),
-        config: 'x',
-        gateway: { pid: process.pid, port: 4000 },
-        compressor: { pid: process.pid, port: COMPRESSOR },
-      }),
-      'utf8',
-    );
-    const stopped = await stopStack();
-    expect(stopped.ok).toBe(false);
-    expect(stopped.detail).toContain('is not the process recorded');
-    expect(readGatewayState()).not.toBeNull();
+    // A disposable child, never the runner: if the argv guard regressed, this test must not kill vitest.
+    const commander = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+    const compressor = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+    try {
+      recordState({ pid: commander.pid!, port: 4000 }, { pid: compressor.pid!, port: COMPRESSOR });
+      const stopped = await stopStack();
+      expect(stopped.ok).toBe(false);
+      expect(stopped.detail).toContain('is not the process recorded');
+      expect(readGatewayState()).not.toBeNull();
+    } finally {
+      commander.kill('SIGKILL');
+      compressor.kill('SIGKILL');
+    }
   });
 });
 
@@ -161,7 +160,8 @@ test('init writes a private template once and never overwrites an edited config'
     const first = await quietly(() => runLitellm(['init']));
     expect(first.err).toEqual([]);
     expect(validateGatewayConfig(readFileSync(settings.configFile, 'utf8'), settings.compressorPort)).toEqual([]);
-    expect(statSync(settings.configFile).mode & 0o777).toBe(0o600);
+    // Windows has no POSIX mode bits, so the private-file promise is only checkable where they exist.
+    if (process.platform !== 'win32') expect(statSync(settings.configFile).mode & 0o777).toBe(0o600);
 
     writeFileSync(settings.configFile, 'model_list: []\n', 'utf8');
     const second = await quietly(() => runLitellm(['init']));
@@ -202,6 +202,31 @@ test('status names the policy, the stack state and the config verdict', async ()
     expect(text).toContain('(valid)');
     // The policy decides what a stopped stack means, so status names the consequence.
     expect(text).toContain('litellm models fail closed until a gateway answers');
+  });
+});
+
+test('the guardrail must be selected and must run before the call', async () => {
+  await withHome(async () => {
+    const settings = litellmGatewaySettings();
+    // The shipped template is the reference shape: no problem may be reported for it.
+    writeConfig(settings.configFile, gatewayConfigTemplate(settings.compressorPort));
+    expect(validateGatewayConfig(readFileSync(settings.configFile, 'utf8'), settings.compressorPort)).toEqual([]);
+    // Quoting is valid YAML and must not read as a missing guardrail.
+    writeConfig(
+      settings.configFile,
+      gatewayConfigTemplate(settings.compressorPort).replace('guardrail: headroom', 'guardrail: "headroom"'),
+    );
+    expect(validateGatewayConfig(readFileSync(settings.configFile, 'utf8'), settings.compressorPort)).toEqual([]);
+
+    for (const [from, to, expected] of [
+      ['mode: pre_call', 'mode: post_call', 'mode: post_call'],
+      ['default_on: true', 'default_on: false', 'default_on: false'],
+      ['default_on: true', '', 'default_on: missing'],
+    ] as const) {
+      writeConfig(settings.configFile, gatewayConfigTemplate(settings.compressorPort).replace(from, to));
+      const problems = validateGatewayConfig(readFileSync(settings.configFile, 'utf8'), settings.compressorPort);
+      expect(problems.join('; '), `replacing ${from}`).toContain(expected);
+    }
   });
 });
 
@@ -302,6 +327,15 @@ require('node:http').createServer((_req, res) => { res.writeHead(200); res.end('
       expect(stopped.ok, stopped.detail).toBe(true);
       expect(readGatewayState()).toBeNull();
       for (const pid of pids) expect(() => process.kill(pid, 0), `pid ${pid} must be gone`).toThrow(/kill ESRCH/);
+
+      // Leaving gateway must stop the guardrail that would otherwise compress a second time.
+      saveLitellmCompression('omp', 'gateway');
+      saveLitellmGatewayEnabled(true);
+      expect((await startStack()).ok).toBe(true);
+      const flipped = await quietly(() => runLitellm(['policy', 'local', '--host', 'omp']));
+      expect(flipped.out.join('\n')).toContain('Managed gateway stopped');
+      expect(readGatewayState()).toBeNull();
+      expect(litellmGatewaySettings().enabled).toBe(false);
     } finally {
       await stopStack();
       if (previous.bin === undefined) delete process.env.TERSIO_HEADROOM_BIN;
