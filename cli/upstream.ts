@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, promises as fs, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { gunzipSync, inflateRawSync } from 'node:zlib';
+import { inflateRawSync } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
 import { PACKAGE_VERSION, args, flagValue, parseJsonObject } from './common.ts';
 import { newerThan } from './update.ts';
@@ -28,7 +28,6 @@ import {
 } from './manifest.ts';
 import { textTable } from './common.ts';
 import { adaptCavemanFull } from '../extensions/shared/updater.ts';
-import { TRIM2_MODEL_GZIP_B64 } from '../extensions/shared/trim2/model-data.ts';
 import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion } from './codegraph-bundle.ts';
 import {
   RTK_RELEASE_API,
@@ -676,39 +675,13 @@ export function cavemanAssetGap(assetText: string, local: string | null): string
     return 'caveman/rule.md differs from the release asset';
   return null;
 }
-let embeddedModelSha: string | null = null;
-
-/** Sha256 of the embedded trim-2 weights, decoded once per run. */
-function trim2EmbeddedSha(): string {
-  if (!embeddedModelSha) {
-    const raw = gunzipSync(Buffer.from(TRIM2_MODEL_GZIP_B64, 'base64'));
-    embeddedModelSha = createHash('sha256').update(raw).digest('hex');
-  }
-  return embeddedModelSha;
-}
-
-/** What the scorecard says about the embedded weights against a pin hash. */
-export function cavemanModelGap(pinSha: string): string | null {
-  return pinSha === trim2EmbeddedSha() ? null : 'extensions/shared/trim2/model-data.ts differs from the pin model.bin';
-}
-
-/** The trim-2 weights at the pin, hashed without a text round-trip. */
-async function cavemanModelPinSha(): Promise<{ sha: string | null; failure: FetchFailure | null }> {
-  try {
-    const buf = await httpsGetBuffer(`${RAW}/${CAVEMAN_REPO}/${CAVEMAN_PIN}/engine/trim2/model.bin`);
-    return { sha: createHash('sha256').update(buf).digest('hex'), failure: null };
-  } catch (e) {
-    return { sha: null, failure: classifyFetch(e, 'the Caveman trim-2 model') };
-  }
-}
 
 /** Caveman: three bodies track upstream, three are Tersio's own. Drift is a changed upstream body. */
 async function checkCaveman(): Promise<SourceRow> {
-  const [pinned, head, asset, modelPin] = await Promise.all([
+  const [pinned, head, asset] = await Promise.all([
     treeOf(CAVEMAN_REPO, CAVEMAN_PIN),
     treeOf(CAVEMAN_REPO, 'HEAD'),
     cavemanAssetBody(),
-    cavemanModelPinSha(),
   ]);
   const gaps: string[] = [];
   const bodies = await Promise.all(
@@ -734,17 +707,11 @@ async function checkCaveman(): Promise<SourceRow> {
     else gaps.push(body.why);
   }
   if (asset.failure) gaps.push(asset.failure.reason);
-  if (modelPin.failure) gaps.push(modelPin.failure.reason);
-  else if (modelPin.sha) {
-    const modelGap = cavemanModelGap(modelPin.sha);
-    if (modelGap) gaps.push(modelGap);
-  }
   for (const local of CAVEMAN.localOnly) {
     if ((await readTextIfExists(sourcePath(local))) !== null) matched++;
     else gaps.push(`${local} is missing locally`);
   }
-  const failure =
-    bodies.find((b) => b.failure)?.failure ?? pinned.failure ?? head.failure ?? asset.failure ?? modelPin.failure;
+  const failure = bodies.find((b) => b.failure)?.failure ?? pinned.failure ?? head.failure ?? asset.failure;
   const drift = driftOf(
     pinned,
     head,

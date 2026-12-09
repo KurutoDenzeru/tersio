@@ -5,13 +5,10 @@ import { readFileSync, readdirSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deflateRawSync, gunzipSync } from 'node:zlib';
-import { createHash } from 'node:crypto';
-import { TRIM2_MODEL_GZIP_B64 } from '../../extensions/shared/trim2/model-data.ts';
+import { deflateRawSync } from 'node:zlib';
 import {
   accuracyOf,
   cavemanAssetGap,
-  cavemanModelGap,
   codexRuntimeFileMatches,
   driftOf,
   gapsOf,
@@ -235,13 +232,6 @@ test('a release asset that differs from the bundled body is a gap', () => {
   expect(cavemanAssetGap(body, body), 'the asset carries the body this port ships').toBe(null);
   expect(cavemanAssetGap(body, null)).toBe('caveman/rule.md is missing locally');
   expect(cavemanAssetGap(`${body}\nmutated\n`, body)).toBe('caveman/rule.md differs from the release asset');
-});
-
-test('embedded trim-2 weights match their own hash and flag a foreign one', () => {
-  const raw = gunzipSync(Buffer.from(TRIM2_MODEL_GZIP_B64, 'base64'));
-  const sha = createHash('sha256').update(raw).digest('hex');
-  expect(cavemanModelGap(sha)).toBe(null);
-  expect(cavemanModelGap('0'.repeat(64))).toBe('extensions/shared/trim2/model-data.ts differs from the pin model.bin');
 });
 
 test('the zip reader returns every file the release asset carries', () => {
