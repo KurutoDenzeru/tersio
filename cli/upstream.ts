@@ -75,7 +75,7 @@ const PSTACK_REPO = 'cursor/plugins';
 const PSTACK_PATH = 'pstack/skills/poteto-mode/';
 
 /** Pins are deliberate: bump one only after reviewing the upstream diff it names. */
-export const CAVEMAN_PIN = 'v4.1.0';
+export const CAVEMAN_PIN = 'v5.1.0';
 // c742dd6 is the newest commit that touched a body we track; every tracked pstack body was re-ported to it.
 export const PSTACK_PIN = 'c742dd61706fbacc1b95f1a20b7b988cf096ce6c';
 
@@ -653,8 +653,8 @@ async function cavemanAssetBody(): Promise<{ text: string | null; failure: Fetch
       token ? { headers: { Authorization: `Bearer ${token}` } } : {},
     );
     const asset = release.assets?.find((a) => a.name === 'caveman.skill');
-    if (!asset?.browser_download_url)
-      return { text: null, failure: { status: 'error', reason: `the ${CAVEMAN_PIN} release ships no caveman.skill` } };
+    // Upstream stopped shipping caveman.skill after v4.1.0. A release with no asset skips this check; the raw body at the pin still gates the row.
+    if (!asset?.browser_download_url) return { text: null, failure: null };
     const entries = zipEntries(await httpsGetBuffer(asset.browser_download_url));
     const body = entries.get('caveman/SKILL.md');
     if (!body)
@@ -706,7 +706,7 @@ async function checkCaveman(): Promise<SourceRow> {
     if (body.why === null) matched++;
     else gaps.push(body.why);
   }
-  if (asset.text === null) gaps.push(asset.failure?.reason ?? 'the caveman.skill asset could not be read');
+  if (asset.failure) gaps.push(asset.failure.reason);
   for (const local of CAVEMAN.localOnly) {
     if ((await readTextIfExists(sourcePath(local))) !== null) matched++;
     else gaps.push(`${local} is missing locally`);
@@ -1015,7 +1015,10 @@ async function checkCodegraph(): Promise<SourceRow> {
       api: CODEGRAPH_NPM_LATEST,
       repo: CODEGRAPH_REPO,
       localVersion: installedCodegraphVersion,
-      normalize: (value) => String(value || '').replace(/^v/i, '').trim(),
+      normalize: (value) =>
+        String(value || '')
+          .replace(/^v/i, '')
+          .trim(),
       feed: async (api) => (await fetchJson<{ version?: string }>(api)).version ?? null,
       link: (version) => `https://www.npmjs.com/package/@colbymchenry/codegraph/v/${version}`,
       gapWhenMissing: false,

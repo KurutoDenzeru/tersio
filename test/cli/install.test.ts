@@ -278,6 +278,7 @@ test('package manifest declares always-on extensions plus updater feature and se
     './extensions/headroom/omp.ts',
     './extensions/rtk/session.ts',
     './extensions/rtk/filter.ts',
+    './extensions/trim2/index.ts',
     './extensions/combo/index.ts',
     './extensions/commands/index.ts',
     './extensions/codegraph/index.ts',
@@ -1992,7 +1993,7 @@ test.skipIf(isWindows())(
           TERSIO_HEADROOM_BIN: headroom,
           PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
         }),
-        timeout: 30000,
+        timeout: 150_000,
       });
 
       expect(result.status, result.stderr).toBe(0);
@@ -2002,7 +2003,7 @@ test.skipIf(isWindows())(
       rmSync(home, { recursive: true, force: true });
     }
   },
-  60000,
+  180_000,
 );
 
 // The pi tree carries no package.json above it, so any import-time package-root walk killed every

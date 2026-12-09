@@ -295,7 +295,8 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
             texts.every(Boolean) ? texts.map((t) => sha256Hex(t as string).slice(0, 8)).join('+') : null,
           )
         : Promise.resolve(null),
-      pluginsDir ? settle(cavemanRemoteRule(controller.signal), 1500) : Promise.resolve(null),
+      // Caveman's probe chains the release feed and two body fetches, so it gets the exec-sized budget, not the 1.5s feed budget.
+      pluginsDir ? settle(cavemanRemoteRule(controller.signal), 6000) : Promise.resolve(null),
       ponytailPkg ? readTextIfExists(ponytailPkg) : Promise.resolve(null),
     ]);
   controller.abort();
@@ -347,12 +348,16 @@ function planLines(plan: UpdatePlan): { stale: string[]; status: string[] } {
     return { stale, status };
   }
   // The rule body carries no version, so the tag recorded at pull time names it; the pin covers a fresh install.
+  // Equal bodies at a newer tag mean only the recorded tag lags: the run below advances the stamp, so the line names the tag it settles on.
   const ruleCurrent = (readState().cavemanUpstream?.tag ?? CAVEMAN_PIN).replace(/^v/, '');
-  if (plan.ruleLocal && plan.rule && plan.ruleLocal === plan.rule.hashes)
-    status.push(`Caveman rule: ${ruleCurrent} (up to date)`);
+  const ruleLatest = plan.rule?.tag.replace(/^v/, '');
+  const bodiesCurrent = Boolean(plan.ruleLocal && plan.rule && plan.ruleLocal === plan.rule.hashes);
+  if (bodiesCurrent && ruleLatest && newerThan(ruleLatest, ruleCurrent))
+    status.push(`Caveman rule: ${ruleCurrent} → ${ruleLatest} (bodies unchanged)`);
+  else if (bodiesCurrent) status.push(`Caveman rule: ${ruleCurrent} (up to date)`);
   else if (plan.rule) {
-    status.push(`Caveman rule: ${ruleCurrent} → ${plan.rule.tag.replace(/^v/, '')}`);
-    stale.push(`Caveman rule: ${ruleCurrent} → ${plan.rule.tag.replace(/^v/, '')}`);
+    status.push(`Caveman rule: ${ruleCurrent} → ${ruleLatest}`);
+    stale.push(`Caveman rule: ${ruleCurrent} → ${ruleLatest}`);
   } else if (plan.ruleLocal) status.push(`Caveman rule: ${ruleCurrent}`);
   else status.push('Caveman rule: not installed');
   if (plan.ponytail) status.push(`Ponytail: ${plan.ponytail} (bundled with tersio)`);
@@ -436,6 +441,11 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
       );
     }
     return;
+  }
+  // Bodies already match the newest release, so only the recorded tag lags: advance it, as the in-session updater does.
+  if (plan.ruleLocal && plan.rule && plan.ruleLocal === plan.rule.hashes) {
+    const recorded = readState().cavemanUpstream?.tag ?? CAVEMAN_PIN;
+    if (newerThan(plan.rule.tag, recorded)) patchState({ cavemanUpstream: { tag: plan.rule.tag, at: Date.now() } });
   }
   console.log(status.join('\n'));
   if (targets.length === 0 && !cliStale) {
