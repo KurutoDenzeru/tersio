@@ -1005,6 +1005,72 @@ test('a stranded profile tail keeps the comments inside the argument array', () 
   });
 });
 
+test('a repoint with no shared tail keeps the block comment between arguments', () => {
+  withHome((home) => {
+    // A bun on PATH makes the desired entry a four-argument one, like an entry this build wrote:
+    // the profile selector moves to the end without changing the length.
+    const bin = path.join(home, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(path.join(bin, 'bun'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    vi.stubEnv('PATH', bin);
+    const file = path.join(home, '.omp', 'agent', 'mcp.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    const stale = path.join(home, 'node_modules', '@krtclcdy', 'tersio', 'dist', 'tersio.js');
+    mkdirSync(path.dirname(stale), { recursive: true });
+    writeFileSync(stale, '', 'utf8');
+    // The array is reordered, not just shortened: no suffix is shared, so only an element-by-element
+    // rewrite can keep the comment that sits before the last argument.
+    writeFileSync(
+      file,
+      `{
+  "mcpServers": {
+    "tersio": {
+      "command": "bun",
+      "args": [${JSON.stringify(stale)}, "mcp", "--tersio-omp-profile=default", /* dashboard */ "--dashboard"]
+    }
+  }
+}
+`,
+      'utf8',
+    );
+    expect(tersioMcpStale('omp')).toBe(true);
+    expect(repointTersioMcp('omp')).toBe(true);
+    const text = readFileSync(file, 'utf8');
+    expect(text).toContain('/* dashboard */');
+    expect(text).not.toContain(stale);
+    expect(tersioMcpStale('omp')).toBe(false);
+  });
+});
+
+test('a duplicate selector before a comment is removed without dropping the comment', () => {
+  withHome((home) => {
+    vi.stubEnv('OMP_PROFILE', 'work');
+    vi.stubEnv('PATH', path.join(home, 'empty-bin'));
+    const file = path.join(home, '.omp', 'profiles', 'work', 'agent', 'mcp.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    // The last selector has a comment before it: the separator has to be found from the element
+    // before it, or the removal gives up and rewrites the whole array.
+    writeFileSync(
+      file,
+      `{
+  "mcpServers": {
+    "tersio": {
+      "command": "tersio",
+      "args": ["mcp", "--tersio-omp-profile=old", "--dashboard", /* keep */ "--tersio-omp-profile=old"]
+    }
+  }
+}
+`,
+      'utf8',
+    );
+    expect(ensureTersioMcp('omp')).toBe(true);
+    const text = readFileSync(file, 'utf8');
+    expect(text).toContain('/* keep */');
+    expect(text.match(/--tersio-omp-profile=old/g)).toBeNull();
+    expect(text.match(/--tersio-omp-profile=work/g)).toHaveLength(1);
+  });
+});
+
 test('repointing keeps the comments around the entry and the other servers', () => {
   withHome((home) => {
     vi.stubEnv('PATH', path.join(home, 'empty-bin'));

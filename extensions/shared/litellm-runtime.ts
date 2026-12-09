@@ -363,8 +363,8 @@ function acquireStackLock(): (() => void) | string | null {
   };
   try {
     mkdirSync(litellmDir(), { recursive: true });
-  } catch {
-    return null;
+  } catch (error) {
+    return `cannot create the LiteLLM state directory ${litellmDir()} (${(error as Error).message})`;
   }
   const took = take();
   if (typeof took === 'string') return took;

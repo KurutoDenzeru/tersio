@@ -128,9 +128,10 @@ test('a stale lock from a dead start does not block the next one', async () => {
 
 test('a staged lock left by a killed run does not wedge the next one', async () => {
   await withHome(async () => {
-    // A SIGKILL can leave `stack.lock.<pid>.<token>.staged` behind; it must never block a new run.
+    // A SIGKILL can leave the staged file behind. Its name carries a token, so this pre-fix fixed
+    // name is the one a revert to a shared name would create: it must never block a new run.
     mkdirSync(path.dirname(gatewayStateFile()), { recursive: true });
-    writeFileSync(path.join(path.dirname(gatewayStateFile()), `stack.lock.${process.pid}.deadbeef.staged`), 'x');
+    writeFileSync(path.join(path.dirname(gatewayStateFile()), `stack.lock.${process.pid}.staged`), 'x');
     // The staged file is not the refusal: the missing config is.
     const result = await startStack();
     expect(result.ok).toBe(false);

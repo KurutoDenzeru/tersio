@@ -341,7 +341,24 @@ export function spliceStringArrayPrefix(text: string, keys: string[], values: st
     }
     keep++;
   }
-  if (keep === 0) return splicePath(text, keys, values);
+  if (keep === 0) {
+    // No shared tail to keep: with equal lengths nothing shifts, so replace element by element and
+    // the comments between the elements stay where they are.
+    if (spans.length !== values.length) return splicePath(text, keys, values);
+    let out = text;
+    for (let i = spans.length - 1; i >= 0; i--) {
+      const [start, end] = spans[i]!;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text.slice(start, end));
+      } catch {
+        return null;
+      }
+      if (parsed === values[i]) continue;
+      out = `${out.slice(0, start)}${JSON.stringify(values[i])}${out.slice(end)}`;
+    }
+    return out;
+  }
   const head = values.slice(0, values.length - keep).map((value) => JSON.stringify(value));
   const keptFrom = spans[spans.length - keep]![0];
   const replacement = head.length > 0 ? `${head.join(', ')}, ` : '';
@@ -387,23 +404,28 @@ export function withoutStringArrayValue(text: string, keys: string[], value: str
       }
     }
     if (!hit) return out;
+    const hitAt = spans.indexOf(hit);
     const [start, end] = hit;
-    // Locate the separator past any comment, and delete only the element and the comma so the
-    // comment text between them stays.
-    let probe = end;
-    for (;;) {
-      if (probe < out.length && /\s/.test(out[probe]!)) probe++;
-      else if (out[probe] === '/' && (out[probe + 1] === '/' || out[probe + 1] === '*')) {
-        probe = skipComment(out, probe);
-        if (probe < 0) return null;
-      } else break;
-    }
-    if (out[probe] === ',') out = `${out.slice(0, start)}${out.slice(end, probe)}${out.slice(probe + 1)}`;
+    // The separator is found forward from the element (or from the one before it, when the hit is
+    // last), skipping comments, so only the element and the comma go and comments stay.
+    const separator = (from: number): number => {
+      let probe = from;
+      for (;;) {
+        if (probe < out.length && /\s/.test(out[probe]!)) probe++;
+        else if (out[probe] === '/' && (out[probe + 1] === '/' || out[probe + 1] === '*')) {
+          probe = skipComment(out, probe);
+          if (probe < 0) return -1;
+        } else return probe;
+      }
+    };
+    const after = separator(end);
+    if (after < 0) return null;
+    if (out[after] === ',') out = `${out.slice(0, start)}${out.slice(end, after)}${out.slice(after + 1)}`;
     else {
-      let back = start - 1;
-      while (back >= 0 && /\s/.test(out[back]!)) back--;
-      if (out[back] !== ',') return null;
-      out = `${out.slice(0, back)}${out.slice(end)}`;
+      if (hitAt === 0) return null;
+      const before = separator(spans[hitAt - 1]![1]);
+      if (before < 0 || out[before] !== ',') return null;
+      out = `${out.slice(0, before)}${out.slice(before + 1, start)}${out.slice(end)}`;
     }
     removed = true;
   }
