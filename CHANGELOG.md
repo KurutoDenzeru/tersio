@@ -1,3 +1,8 @@
+## v2.25.26
+
+### Changed
+- Tags now publish to npm automatically. The tag job proves the GitHub run identity to npm, so no stored token lives in the repository. The manual dispatch still packs a dry run without a release.
+
 ## v2.25.25
 
 ### Added
