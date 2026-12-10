@@ -208,6 +208,39 @@ export async function cavemanRelease(): Promise<string | null> {
 export const TERSIO_REPO = 'KurutoDenzeru/tersio';
 export const TERSIO_RELEASE_API = `https://api.github.com/repos/${TERSIO_REPO}/releases/latest`;
 
+/**
+ * The `modelRoles:` entries whose provider is `litellm`, read without a YAML dependency.
+ * A role's model is a scalar on the same line, which is the shape OMP writes; anything else is
+ * reported as unknown rather than guessed, so `doctor` never claims a role it did not read.
+ */
+export function litellmRoleIds(config: string): string[] | null {
+  const out: string[] = [];
+  let inRoles = false;
+  // A BOM from a Windows editor would hide the `modelRoles:` header from column zero.
+  for (const raw of config.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    // A trailing comment is legal on the header and on every value.
+    const line = raw.replace(/(^|\s)#.*$/, '');
+    if (line.trim() === '') continue;
+    // An inline map is a shape this reader cannot resolve: unknown, never "none".
+    if (/^modelRoles:\s*\S/.test(line)) return null;
+    if (/^modelRoles:\s*$/.test(line)) {
+      inRoles = true;
+      continue;
+    }
+    if (!inRoles) continue;
+    // A key back at column zero ends the block; each role inside it is one indented `role: model` pair.
+    if (!/^\s/.test(line)) break;
+    const pair = /^\s+([\w.-]+):\s*(.*)$/.exec(line);
+    // A role line this shape cannot read would silently vanish, so the answer is unknown.
+    if (!pair) return null;
+    const value = pair[2].trim().replace(/^['"]|['"]$/g, '');
+    // A role with no scalar here is a nested map: the reader cannot resolve it, so it says so.
+    if (value === '') return null;
+    if (value.split('/')[0] === 'litellm') out.push(`${pair[1]}: ${value}`);
+  }
+  return out;
+}
+
 // A fetch that returns an error page or a truncated body must not reach the extension tree.
 export function ruleBodyProblem(text: string): string | null {
   const trimmed = text.trim();

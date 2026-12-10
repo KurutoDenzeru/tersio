@@ -1,6 +1,8 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createServer } from 'node:http';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { withHome } from '../helpers/env.ts';
 import type { HeadroomRouteCtx } from '../../cli/dashboard-headroom.ts';
@@ -224,6 +226,50 @@ test('an uninspectable OMP profile blocks a conflicting route without starting t
     } finally {
       if (previous === undefined) delete process.env.OMP_PROFILE;
       else process.env.OMP_PROFILE = previous;
+      release();
+    }
+  });
+});
+
+test('the session bridge is reported only when it answers as Tersio, not from any local listener', async () => {
+  await withHome(async (home) => {
+    const release = pinHeadroom(home);
+    const bridge = createServer((_req, res) => {
+      res.setHeader('x-tersio-omp-dashboard', '1');
+      res.writeHead(200).end('{}');
+    });
+    const stranger = createServer((_req, res) => {
+      // A real service on the port, answering JSON: identity still comes from the header.
+      res.setHeader('content-type', 'application/json');
+      res.writeHead(200).end('{"hello":true}');
+    });
+    const port = async (server: ReturnType<typeof createServer>): Promise<number> => {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      return (server.address() as AddressInfo).port;
+    };
+    const bridgePort = await port(bridge);
+    const strangerPort = await port(stranger);
+    const previousPort = process.env.TERSIO_OMP_HEADROOM_DASHBOARD_PORT;
+    try {
+      piHome(home);
+      // The bridge's read allowlist has no /api/headroom/route, so the probe must go to /dashboard/.
+      process.env.TERSIO_OMP_HEADROOM_DASHBOARD_PORT = String(bridgePort);
+      const ours = collector();
+      await handleHeadroomRoutes(Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'GET' }), fakeResponse(), ours.ctx);
+      expect(ours.sent[0]?.body.sessionBridgePort).toBe(bridgePort);
+
+      // Same shape, no header: a stranger holding the port is not this session's bridge.
+      process.env.TERSIO_OMP_HEADROOM_DASHBOARD_PORT = String(strangerPort);
+      const foreign = collector();
+      await handleHeadroomRoutes(Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'GET' }), fakeResponse(), foreign.ctx);
+      expect(foreign.sent[0]?.body.sessionBridgePort).toBeNull();
+    } finally {
+      if (previousPort === undefined) delete process.env.TERSIO_OMP_HEADROOM_DASHBOARD_PORT;
+      else process.env.TERSIO_OMP_HEADROOM_DASHBOARD_PORT = previousPort;
+      await Promise.all([
+        new Promise<void>((resolve) => bridge.close(() => resolve())),
+        new Promise<void>((resolve) => stranger.close(() => resolve())),
+      ]);
       release();
     }
   });

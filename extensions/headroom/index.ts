@@ -17,7 +17,7 @@ import {
 import { hostIdOf, injectPromptText, onHostEvent, sessionChangeEvents, setExtensionLabel } from '../shared/host.ts';
 import { announceStatus } from '../shared/status.ts';
 import type { HostScope } from '../shared/plugin-settings.ts';
-import { readHeadroomDefault, saveModeState } from '../shared/plugin-settings.ts';
+import { readHeadroomDefault, readLitellmCompression, saveModeState } from '../shared/plugin-settings.ts';
 import { isRecord, resolveHeadroomBinary, setOmpHostPaths } from '../shared/utils.ts';
 import { startSessionGateway } from '../shared/headroom-session-gateway.ts';
 import type { SessionGateway } from '../shared/headroom-session-gateway.ts';
@@ -127,6 +127,8 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
   let currentMode = DEFAULT_MODE;
   let lastInjected: string | undefined = undefined;
   let unroutedNotified = false;
+  // The last LiteLLM policy this session complained about, so a per-request decision warns once per change.
+  let litellmNotified = '';
   let lastRepairedModel = '';
   // A gateway host gets a session-only Headroom child; provider ownership remains untouched.
   let sessionGateway: SessionGateway | null = null;
@@ -235,8 +237,8 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
   // so the proxy is not held forever by a process that is gone.
   const sessionId = String(process.pid);
   let routeWarning = '';
-  function warnRoute(message: string, ctx?: ExtensionCtx): void {
-    if (routeWarning === message) return;
+  function warnRoute(message: string, ctx?: ExtensionCtx, force = false): void {
+    if (!force && routeWarning === message) return;
     if (ctx?.ui?.notify) {
       ctx.ui.notify(message, 'warning');
       // A print/JSON run installs a UI whose notify is a no-op, so the warning must also reach stderr.
@@ -331,6 +333,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
 
   function restoreMode(ctx?: ExtensionCtx): void {
     unroutedNotified = false;
+    litellmNotified = '';
     lastRepairedModel = '';
     const entries = sessionEntries(ctx);
     // A subagent's branch has no Tersio entries; reconciling it would wipe shared state.
@@ -443,6 +446,27 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
         return;
       }
       if (currentMode !== 'on') return;
+      // A Gateway guardrail owns compression for its own models, so the session child stays out of them.
+      if (model?.provider === 'litellm') {
+        const policy = readLitellmCompression(host);
+        // Back under local, the next switch to another policy must warn again.
+        if (policy === 'local') litellmNotified = '';
+        if (policy !== 'local') {
+          if (litellmNotified !== policy) {
+            litellmNotified = policy;
+            // `litellmNotified` is the dedup here: a return to gateway after a local request must
+            // warn again, and the last-message shortcut would swallow the identical text.
+            warnRoute(
+              policy === 'gateway'
+                ? 'Headroom: LiteLLM compression policy is gateway; the LiteLLM guardrail compresses litellm models and the session compressor skips them.'
+                : 'Headroom: LiteLLM compression policy is off; litellm models are sent uncompressed.',
+              ctx,
+              true,
+            );
+          }
+          return;
+        }
+      }
       if (!model || !Object.hasOwn(OMP_PAYLOAD_APIS, model.api) || !isRecord(event) || !isRecord(event.payload)) {
         warnRoute('Headroom: this request has no supported payload event and bypasses compression.', ctx);
         return;

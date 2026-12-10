@@ -3,6 +3,7 @@
 import {
   applyUpdate,
   codegraph,
+  litellm,
   codexHook,
   commandArg,
   currency,
@@ -41,12 +42,13 @@ Commands:
   mcp           Start the Tersio MCP server on stdio, for any MCP client
   modes         Read or set session defaults, scoped with --host
   codegraph    Index and query the codebase (status, init, sync, watch, hooks install, explore <symbol>)
+  litellm      Who compresses litellm models (status, policy local|gateway|off)
   uninstall    Remove the managed extensions
   version      Print the package version
   help         Show this help
 
 Options:
-  --fix (doctor: repairs all; --fix=<scope> repairs one of extensions, registrations, rtk, ponytail, cli, service)
+  --fix (doctor: repairs all; --fix=<scope> repairs one of extensions, registrations, rtk, ponytail, cli, mcp, service, headroom)
   --scope user (legacy; accepted and ignored — user scope is the only scope)
   --host omp|pi|opencode|pig|dsh|codex (install|uninstall|update: target agent; a terminal asks instead)
   --keep-ponytail (uninstall: keep the bundled Ponytail copy — removed by default)
@@ -153,6 +155,12 @@ async function main(): Promise<void> {
   if (codegraph) {
     const { runCodegraph } = await import('./cli/codegraph.ts');
     await runCodegraph(process.argv.slice(3));
+    closeRL();
+    return;
+  }
+  if (litellm) {
+    const { runLitellm } = await import('./cli/litellm.ts');
+    await runLitellm(process.argv.slice(3));
     closeRL();
     return;
   }

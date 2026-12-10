@@ -3,7 +3,13 @@
 
 import type http from 'node:http';
 import { hostCap } from '../extensions/shared/host-caps.ts';
-import { headroomHostDurable, headroomProxyUrl, type HeadroomUpstreams } from '../extensions/shared/headroom-proxy.ts';
+import {
+  headroomHostDurable,
+  headroomProxyPort,
+  headroomProxyUrl,
+  ompDashboardPort,
+  type HeadroomUpstreams,
+} from '../extensions/shared/headroom-proxy.ts';
 import { describeHeadroomRoute, readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
 import {
   headroomRestartConflict,
@@ -12,10 +18,12 @@ import {
   routeHostOff,
   routeHostOn,
 } from '../extensions/shared/headroom-routes.ts';
-import { liveHeadroomUpstreams } from '../extensions/shared/headroom-runtime.ts';
+import { liveHeadroomUpstreams, tersioBridgeOn } from '../extensions/shared/headroom-runtime.ts';
 import { readHeadroomReport } from '../extensions/shared/agent-stats.ts';
 import { detectHosts } from './hosts.ts';
 import { codexPresent, resolveHeadroomBinary, resolveHostBinary } from '../extensions/shared/utils.ts';
+import { readLitellmCompression } from '../extensions/shared/plugin-settings.ts';
+import { gatewayStatus, litellmGatewaySettings } from '../extensions/shared/litellm-runtime.ts';
 
 export interface HeadroomRouteCtx {
   json: (res: Pick<http.ServerResponse, 'writeHead' | 'end'>, code: number, body: unknown) => void;
@@ -90,7 +98,35 @@ export async function handleHeadroomRoutes(
           detail: describeHeadroomRoute(route),
         };
       });
-    ctx.json(res, 200, { ok: bin !== null, endpoint: headroomProxyUrl(), targets });
+    // The port travels with the route list: one line states where agents point and where the
+    // OMP session bridge answers when the durable proxy holds the shared port.
+    // The yield port is a configuration, not a fact: the OMP session bridge only exists while a
+    // session runs, so it is reported only when something actually answers there.
+    const bridgePort = ompDashboardPort(headroomProxyPort());
+    // Identity comes from the bridge's own header: a bare TCP answer proves only that something listens.
+    const bridgeUp = await tersioBridgeOn(bridgePort);
+    // LiteLLM ownership is reported next to the route: policy always, liveness only when the
+    // user enabled the managed stack (a probe to a stopped gateway buys nothing).
+    const litellmSettings = litellmGatewaySettings();
+    const litellm = {
+      policy: readLitellmCompression('omp'),
+      enabled: litellmSettings.enabled,
+      gatewayUp: null as boolean | null,
+      compressorUp: null as boolean | null,
+    };
+    if (litellmSettings.enabled) {
+      const status = await gatewayStatus();
+      litellm.gatewayUp = status.gatewayUp;
+      litellm.compressorUp = status.compressorUp;
+    }
+    ctx.json(res, 200, {
+      ok: bin !== null,
+      endpoint: headroomProxyUrl(),
+      port: headroomProxyPort(),
+      sessionBridgePort: bridgeUp ? bridgePort : null,
+      targets,
+      litellm,
+    });
     return true;
   }
   if (req.url === '/api/headroom/route' && req.method === 'POST') {

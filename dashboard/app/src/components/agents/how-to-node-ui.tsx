@@ -26,6 +26,7 @@ import {
   fetchRoutes,
   type HeadroomRouteTarget,
   type HealthReport,
+  type LitellmCompressionState,
   postRoute,
   postVendorAction,
   type VendorRow,
@@ -269,9 +270,11 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
         if (row.field === "codegraphDefault" && NO_EXTENSION_HOSTS[host]) return null
         const raw = current[row.field]
         const isRtk = row.field === "rtkDefault"
+        // Headroom stores "on"/"off" strings, rtk a boolean; both render as one switch.
+        const isToggle = isRtk || row.field === "headroomDefault"
         const value = String(raw ?? "off")
         const locked = !loaded
-        if (isRtk) {
+        if (isToggle) {
           return (
             <div key={row.field} className="flex items-center justify-between gap-3">
               <div className="min-w-0">
@@ -285,7 +288,7 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
               </div>
               <Switch
                 size="sm"
-                checked={Boolean(raw)}
+                checked={isRtk ? Boolean(raw) : value === "on"}
                 onCheckedChange={(on: boolean) => save(row, on ? "on" : "off")}
                 disabled={locked}
                 aria-label={`${row.label} default for ${host}`}
@@ -893,6 +896,9 @@ export function HeadroomDrawer({
   const toast = useToast()
   const [routes, setRoutes] = useState<Array<HeadroomRouteTarget> | null>(null)
   const [endpoint, setEndpoint] = useState<string | null>(null)
+  const [port, setPort] = useState<number | null>(null)
+  const [sessionBridgePort, setSessionBridgePort] = useState<number | null>(null)
+  const [litellm, setLitellm] = useState<LitellmCompressionState | null>(null)
   const [health, setHealth] = useState<HealthReport | null>(null)
   const [routeBusy, setRouteBusy] = useState<string | null>(null)
   // The installer updates the parent's host state, so a finished install re-reads the rows.
@@ -910,6 +916,9 @@ export function HeadroomDrawer({
     void fetchRoutes().then((state) => {
       setRoutes(state?.targets ?? null)
       setEndpoint(state?.endpoint ?? null)
+      setPort(state?.port ?? null)
+      setSessionBridgePort(state?.sessionBridgePort ?? null)
+      setLitellm(state?.litellm ?? null)
     })
   }
 
@@ -952,6 +961,22 @@ export function HeadroomDrawer({
 
   const renderRow = (target: HeadroomRouteTarget) => {
     const on = target.routed
+    // OMP never takes a durable route (its upstream cannot be verified before sending), so the
+    // row states what actually compresses it: the session gateway the shared default starts.
+    const sessionOnly =
+      target.name === "omp" && !on && headroomInstalled && nodeValue("headroom", "omp", modes) === "on"
+    // The badge reads OMP's own section, which can disagree with the shared switch below; every
+    // string names the section that decided, so it never points at a control that changes nothing.
+    // `inherit` is a stored value the shared switch owns, so it is not an OMP override.
+    const storedOverride =
+      target.name === "omp" ? modes?.hosts?.omp?.headroomDefault : undefined
+    const ompOverride = storedOverride === "inherit" ? undefined : storedOverride
+    const ompSource = ompOverride === undefined ? "The shared session default" : "OMP's own default"
+    const ompFix = !headroomInstalled
+      ? "Install Headroom first: it is not on PATH, so no session compresses."
+      : ompOverride === undefined
+        ? "Turn on Default for new sessions below, or run /headroom on in a session."
+        : "Change it with the Headroom row in Oh My Pi's own drawer, or: tersio modes headroom on --host omp"
     const canRestoreOmp = target.name === "omp" && on
     const present = target.agentPresent !== false
     const installed = target.agentInstalled === true
@@ -983,9 +1008,15 @@ export function HeadroomDrawer({
               "mono shrink-0 rounded border px-1.5 py-0.5 text-[9px]",
               on ? "border-success/40 text-success" : "border-line text-dim",
             )}
-            title={target.detail}
+            title={
+              sessionOnly
+                ? `OMP never takes a durable route: its upstream cannot be verified before sending. ${ompSource} compresses its payloads in-session.`
+                : !on && target.name === "omp"
+                  ? `${ompSource} is off, so a new OMP session starts uncompressed. ${ompFix}`
+                  : target.detail
+            }
           >
-            {on ? routeKind(target) : "off"}
+            {on ? routeKind(target) : sessionOnly ? "session only" : "off"}
           </span>
         )}
         {present && !installed && !canRestoreOmp ? (
@@ -1003,16 +1034,16 @@ export function HeadroomDrawer({
             )}
             Install
           </Button>
-        ) : !present && !canRestoreOmp ? null : (
-          <span className="relative inline-flex">
-            <Switch
-              size="sm"
-              checked={on}
-              disabled={routeBusy !== null || (!headroomInstalled && !canRestoreOmp) || (target.name === "omp" && !on)}
-              onCheckedChange={(next: boolean) => toggleRoute(target.name, next)}
-              aria-label={"Route " + target.label + " through headroom"}
-            />
-          </span>
+        ) : !canRestoreOmp && (target.name === "omp" || !present) ? null : (
+          // OMP has no durable route, so its row carries no switch; a routed install keeps
+          // this one, because switching off is the only way back from the dashboard.
+          <Switch
+            size="sm"
+            checked={on}
+            disabled={routeBusy !== null || (!headroomInstalled && !canRestoreOmp)}
+            onCheckedChange={(next: boolean) => toggleRoute(target.name, next)}
+            aria-label={"Route " + target.label + " through headroom"}
+          />
         )}
       </div>
     )
@@ -1050,8 +1081,9 @@ export function HeadroomDrawer({
             <p className="m-0 text-[10px] leading-relaxed text-dim">
               Only Tersio agents appear here. A switch points that agent&apos;s provider endpoint at
               the local proxy and keeps it there across restarts; switching off puts the old URL
-              back. "Tersio missing" means the agent is on this machine but its Tersio tree is not;
-              Install writes it.
+              back. OMP has no route switch: its compression comes from the default below, and a
+              leftover OMP route can only be restored. "Tersio missing" means the agent is on this
+              machine but its Tersio tree is not; Install writes it.
             </p>
             {routes === null ? (
               <Skeleton className="h-8 w-full rounded-md" />
@@ -1062,6 +1094,45 @@ export function HeadroomDrawer({
                 No supported agent was detected on this machine.
               </p>
             )}
+            {endpoint ? (
+              <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-track/40 px-2.5 py-2 text-[10px] leading-relaxed text-dim">
+                {port !== null ? (
+                  <span>
+                    Proxy port <span className="mono text-ink">{port}</span>
+                  </span>
+                ) : null}
+                {port !== null && sessionBridgePort && sessionBridgePort !== port ? (
+                  <span className="text-dim">
+                    · OMP session bridge, while a session runs,{" "}
+                    <span className="mono text-ink">{sessionBridgePort}</span>
+                  </span>
+                ) : null}
+                <span className="mono text-dim">{endpoint}v1</span>
+              </p>
+            ) : null}
+            {litellm && (litellm.policy !== "local" || litellm.enabled) ? (
+              <p className="m-0 rounded-lg border border-line bg-track/40 px-2.5 py-2 text-[10px] leading-relaxed text-dim">
+                {/* Native models are never governed by this switch, so the line names LiteLLM models only. */}
+                LiteLLM models:{" "}
+                {litellm.policy === "gateway"
+                  ? !litellm.enabled
+                    ? "fail closed unless an external gateway answers (no managed stack is enabled)"
+                    : litellm.gatewayUp === false || litellm.compressorUp === false
+                      ? "fail closed: the policy is gateway but the stack is not answering"
+                      : "compressed by the gateway guardrail"
+                  : litellm.policy === "off"
+                    ? "not compressed"
+                    : litellm.gatewayUp && litellm.compressorUp
+                      ? "compressed in-session by Tersio and again by the running guardrail — set policy gateway, or stop the stack"
+                      : "compressed in-session by Tersio"}
+                {litellm.enabled ? (
+                  <span className="mono">
+                    {" "}&middot; gateway {litellm.gatewayUp ? "up" : "down"}, compressor{" "}
+                    {litellm.compressorUp ? "up" : "down"}
+                  </span>
+                ) : null}
+              </p>
+            ) : null}
             {routes?.some((target) => !target.durable) && endpoint ? (
               <p className="m-0 rounded-lg border border-line bg-track/40 px-2.5 py-2 text-[10px] leading-relaxed text-dim">
                 {/* Named from the routes, so a host that keeps headroom's own block never reads as an endpoint swap. */}
@@ -1069,8 +1140,8 @@ export function HeadroomDrawer({
                   .filter((target) => !target.durable)
                   .map((target) => target.label)
                   .join(", ")}{" "}
-                route through <span className="mono text-ink">{endpoint}v1</span>. The switch saves
-                the old endpoint and restores it.
+                swap their provider endpoint for the proxy above. The switch saves the old endpoint
+                and restores it.
               </p>
             ) : null}
 

@@ -613,6 +613,16 @@ export const DEFAULT_ROWS_UI: Array<{
       ],
     },
     {
+      field: "headroomDefault",
+      label: "Headroom",
+      glyph: "\u{1F343}",
+      hint: "Compress tool outputs and history below the shell. OMP uses a session-only transport.",
+      options: [
+        { id: "off", label: "Off" },
+        { id: "on", label: "On" },
+      ],
+    },
+    {
       field: "ponytailDefault",
       label: "Ponytail",
       glyph: "🧠",

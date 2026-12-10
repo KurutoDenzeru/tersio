@@ -766,9 +766,11 @@ function startupRouteBlock(): HeadroomRuntimeResult | null {
   }
 }
 
-/** True while a Tersio OMP session bridge answers on this port. */
-async function tersioBridgeOn(port: number): Promise<boolean> {
+/** True while a Tersio OMP session bridge answers on this port: its dashboard header is the identity. */
+export async function tersioBridgeOn(port: number): Promise<boolean> {
   try {
+    // The bridge sets its header before proxying, but headers flush only once the child answers, so
+    // a slow Headroom start reads as "not the bridge" under this budget: a false negative, not a lie.
     const res = await fetch(`http://127.0.0.1:${port}/dashboard/`, { signal: AbortSignal.timeout(700) });
     const ours = res.headers.get('x-tersio-omp-dashboard') === '1';
     await res.body?.cancel();
