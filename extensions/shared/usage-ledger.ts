@@ -19,7 +19,7 @@ import { codexModelIdentity, looksLikeCodexTranscript, parseCodexTranscript } fr
 import { codexHome } from './codex-state.ts';
 import { claudeHome } from './claude-state.ts';
 
-export type UsageKind = 'command' | 'toggle' | 'install' | 'update' | 'rtk-audit';
+export type UsageKind = 'command' | 'toggle' | 'install' | 'update' | 'rtk-audit' | 'trim2-audit';
 
 export interface UsageRow {
   ts: number;

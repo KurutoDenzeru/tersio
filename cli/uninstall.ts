@@ -104,6 +104,7 @@ export const SHIPPED_TREE_DIRS = [
   'rtk',
   'shared',
   'timing',
+  'trim2',
 ] as const;
 
 /** A tree an older build wrote, or a foreign name that was never shipped here. */

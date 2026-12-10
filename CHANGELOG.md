@@ -1,13 +1,15 @@
-## Unreleased
+## v2.25.25
 
 ### Added
 - **Headroom in OMP now works for one chat at a time.** Type `/headroom on` and Tersio starts a private helper on your machine. The helper shrinks what OMP sends and leaves your saved OMP settings unchanged. Thanks to @FrancoStino (#122).
+- **Trim-2 now trims tool output inside Tersio.** Large tool results in pi and OMP keep the lines that answer your current ask. No switch or status line names the feature. Tersio drives the upstream Caveman 5.1.0 trim-2 engine through a bundled sidecar binary. Originals land in the tersio cache by sha256. The `trim2_retrieve` tool returns them. Caveman 5.0 Read less stays a proxy feature. Tersio gets the line model only.
 
 ### Changed
 - **Tersio no longer sets up or restores old permanent Headroom routes in OMP.** Undo an old route first, then turn on the one-chat version. Thanks to @FrancoStino (#122).
 
 ### Fixed
 - **The dashboard moves to a new address after a clash.** Tersio shows you the new address when Headroom needs the old spot. Health checks and settings repairs now report a problem and do not stop Tersio. Thanks to @FrancoStino (#122).
+- **The Caveman rule label tracks the newest release again.** The pin moves to v5.1.0. The three tracked bodies stay byte-identical from v4.1.0 to v5.1.0, so no mode text changes. A `tersio update` run now advances the recorded tag when the bodies already match the newest release. The plan line no longer reports the old tag as up to date. The upstream check also accepts a Caveman release with no `caveman.skill` asset, which upstream stopped shipping after v4.1.0.
 
 ## v2.25.24
 
@@ -349,23 +351,6 @@
 ### Fixed
  - Updating no longer loops. If you installed Tersio with bun, `tersio update` refreshed the npm copy instead, so the old version stayed on your path and offered the same update every time. It now refreshes whichever copy is running, and says which one it used.
  - The closing line names your agent instead of always saying OMP. Tersio installs into OMP, pi, and OpenCode, so the uninstall message now names the one you removed.
-
-## v2.25.11
-
-### Changed
- - Benchmarks no longer fill your chat history. A run used to open a new chat for every single try, so one full benchmark left hundreds of them. The whole run now happens in one chat, and the chat is reset between tries so each one still starts fresh. The benchmark guide explains how.
- - The pstack mode ships one more skill, the TypeScript one. It is the only upstream skill that does not need a special command or Cursor, so it comes with its examples. The mode now points at it, because this app cannot trigger a skill by file type the way Cursor does.
-
-### Fixed
- - Tersio now installs and starts on pi. pi could not find the app's list of extensions, so it tried to load every file in the folder and crashed on one meant for OpenCode. The app now says which files to load. Tested on the real package in a clean setup: the crash is gone, all eight extensions load, and the six Ponytail skills come with them. Thanks to @casperdcl, who found the missing `pi` key and sent the fix in #61.
- - Tersio now works on OpenCode without breaking your permissions. OpenCode decides what a command may do, and Tersio used to rewrite the command in a way that could let a blocked command through. It now asks OpenCode first and leaves the command alone when the answer is no. If your OpenCode is too old to ask, it falls back to the old behaviour.
- - Checking for updates no longer stops at npm. A release can now be found through GitHub as well, so a version that is tagged but not yet on npm is still offered.
- - `tersio update` now tells you what it did. The report it built was being thrown away, so you never saw which version your Caveman rules came from. It also works when GitHub limits anonymous requests.
- - The health check no longer hangs. It used to wait up to 30 seconds on one optional lookup, which made the whole check slow and unreliable. That lookup now gives up after 2.5 seconds.
- - The upstream scorecard now checks the files you actually ship. It reads the release archive for the Caveman rules, not just the repository, so a release whose archive disagrees with its source no longer reads as clean.
- - A stale install now tells you which way it is stale, and the exact command that fixes it.
- - The benchmark files now say what each number counts. Sizes are labelled in bytes and characters, run counts match the tables, and each result file names the rules and versions it measured.
- - The Windows test suite no longer fails on a busy machine. One test needed more time than it was given.
 
 
 [Showing lines 1-358 of 429 (50.0KB limit). Use offset=359 to continue.]

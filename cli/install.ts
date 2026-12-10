@@ -527,6 +527,12 @@ async function stepCodegraph(extDir: string, options: InstallOptions): Promise<v
   await copySources(extDir, filesUnder('codegraph'), 'codegraph/index.ts', options);
 }
 
+// The model rides inside the shared trim-2 modules as embedded data; the install only copies files.
+async function stepTrim2(extDir: string, options: InstallOptions): Promise<void> {
+  if (!options.quiet) reportLine('optional', '✂️ Trim-2 — query-aware tool-output trimmer');
+  await copySources(extDir, filesUnder('trim2'), 'trim2/index.ts', options);
+}
+
 // The tree ships no node_modules, so the ruleset rides along as files. Both hosts need the same six.
 async function stepPonytailBundle(treeDir: string, options: InstallOptions): Promise<void> {
   const root = PONYTAIL_DIR;
@@ -565,6 +571,7 @@ async function stepOpencode(options: InstallOptions): Promise<void> {
   await stepPstack(dir, options);
   await stepHeadroom(dir, options);
   await stepCodegraph(dir, options);
+  await stepTrim2(dir, options);
   await copySources(dir, filesUnder('commands'), 'commands/index.ts', options);
   await stepPonytailBundle(dir, options);
   await copySources(dir, rootFiles(), 'server.ts', options);
@@ -1029,6 +1036,7 @@ async function stepPiLayer(options: InstallOptions): Promise<void> {
   await stepPstack(extDir, options);
   await stepHeadroom(extDir, options);
   await stepCodegraph(extDir, options);
+  await stepTrim2(extDir, options);
   await stepTersioCommands(extDir, options);
   await stepPonytailForPi(agentDir, options, 'pi');
   await reapObsoleteTreeDirs(extDir, options);
@@ -1054,6 +1062,7 @@ async function stepPigLayer(options: InstallOptions): Promise<void> {
   await stepPstack(extDir, options);
   await stepHeadroom(extDir, options);
   await stepCodegraph(extDir, options);
+  await stepTrim2(extDir, options);
   await stepTersioCommands(extDir, options);
   await stepPonytailForPi(agentDir, options, 'pig');
   await reapObsoleteTreeDirs(extDir, options);
@@ -1610,6 +1619,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   await capture('pstack', () => stepPstack(extDir, installOptions));
   await capture('headroom', () => stepHeadroom(extDir, installOptions));
   await capture('codegraph', () => stepCodegraph(extDir, installOptions));
+  await capture('trim2', () => stepTrim2(extDir, installOptions));
   await capture('commands', () => stepTersioCommands(extDir, installOptions));
   await capture('skills', () => stepOmpSkills(path.dirname(pluginExtDir), installOptions));
   if (ownsTree) await capture('plugin entry', () => stepPluginEntry(extDir, installOptions));
