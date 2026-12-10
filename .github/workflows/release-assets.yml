@@ -53,10 +53,6 @@ jobs:
         run: |
           tar -xzOf tersio-npm.tgz package/package.json \
             | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const v=JSON.parse(d).version;if(v!==process.env.GITHUB_REF_NAME.slice(1)){console.error('version mismatch: '+v);process.exit(1)}})"
-      - name: Print OIDC claims (diagnostic)
-        run: |
-          step=$(curl -s -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=npm")
-          echo "$step" | python3 -c "import sys,json,base64; t=json.load(sys.stdin).get('value',''); seg=t.split('.')[1]+'='*(-len(t.split('.')[1])%4); p=json.loads(base64.urlsafe_b64decode(seg)); print({k:p.get(k) for k in ['aud','repository','repository_owner','workflow','job_workflow_ref','ref','sub','event_name','actor']})" 2>/dev/null || echo "probe token fetch failed"
       - name: Publish package
         if: github.event_name == 'push' || inputs.publish
         run: npm publish tersio-npm.tgz --access public --provenance
