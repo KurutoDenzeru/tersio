@@ -35,3 +35,16 @@ jobs:
             tersio-npm.tgz --clobber --repo "${GITHUB_REPOSITORY}" \
             || gh release create "${GITHUB_REF_NAME}" install.sh install.ps1 \
               tersio-npm.tgz --generate-notes --repo "${GITHUB_REPOSITORY}"
+      - name: Publish to npm
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Verify packed version matches tag
+        run: |
+          tar -xzOf tersio-npm.tgz package/package.json \
+            | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const v=JSON.parse(d).version;if(v!==process.env.GITHUB_REF_NAME.slice(1)){console.error('version mismatch: '+v);process.exit(1)}})"
+      - name: Publish package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish tersio-npm.tgz --access public
