@@ -1,13 +1,21 @@
 // One MCP server for every Tersio host. Retrieval, modes, and stats live in `tersio mcp`; no
 // second Headroom MCP entry is installed.
 
-import fs, { realpathSync } from 'node:fs';
+import fs, {realpathSync} from 'node:fs';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
-import { fileURLToPath } from 'node:url';
-import { HOST_CAPS, hostCap } from './host-caps.ts';
-import { findTopLevelKey, spliceNestedKey, splicePath, spliceStringArrayPrefix, spliceStringArrayTail, spliceTopLevelKey, withoutStringArrayValue } from './jsonc-edit.ts';
-import { findPackageRoot, ompMcpProfile, resolveHostBinary } from './utils.ts';
+import {isDeepStrictEqual} from 'node:util';
+import {fileURLToPath} from 'node:url';
+import {HOST_CAPS, hostCap} from './host-caps.ts';
+import {
+    findTopLevelKey,
+    spliceNestedKey,
+    splicePath,
+    spliceStringArrayPrefix,
+    spliceStringArrayTail,
+    spliceTopLevelKey,
+    withoutStringArrayValue
+} from './jsonc-edit.ts';
+import {findPackageRoot, ompMcpProfile, resolveHostBinary} from './utils.ts';
 
 export { spliceTopLevelKey } from './jsonc-edit.ts';
 
@@ -272,8 +280,8 @@ function isTersioScript(script: string): boolean {
   }
   if (path.basename(resolved) === 'tersio.ts') {
     try {
-      const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(resolved), 'package.json'), 'utf8')) as { name?: unknown; bin?: { tersio?: unknown } };
-      if (manifest.name === '@krtclcdy/tersio' && manifest.bin?.tersio === 'dist/tersio.js' && fs.existsSync(resolved)) return true;
+      const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(resolved), 'package.json'), 'utf8')) as { name?: unknown };
+      if (manifest.name === '@krtclcdy/tersio' && fs.existsSync(resolved)) return true;
     } catch {
       /* An unidentifiable checkout remains a custom launcher. */
     }
@@ -448,7 +456,7 @@ export function ensureTersioMcp(host: string): boolean {
   if (!file) return false;
   const state = mcpState(host);
   if (!state) return false;
-  // An existing entry stays untouched here; the installer can repoint recognised launchers.
+  // Existing launchers stay put; OMP's profile may refresh before the installer repoints them.
   if (state.present) return host === 'omp' ? refreshOmpProfile(file) : true;
   const data = readJson(file, host === 'opencode');
   if (!data) return false;

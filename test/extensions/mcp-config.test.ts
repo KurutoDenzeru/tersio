@@ -1,21 +1,21 @@
-import fs, { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import {fileURLToPath} from 'node:url';
+import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 import {
-  enabledTersioMcpEntry,
-  ensureTersioMcp,
-  removeTersioMcp,
-  spliceTopLevelKey,
-  tersioMcpConfigured,
-  tersioMcpFile,
-  tersioMcpMissingPath,
-  tersioMcpStale,
-  tersioMcpSupported,
-  repointTersioMcp,
+    enabledTersioMcpEntry,
+    ensureTersioMcp,
+    removeTersioMcp,
+    repointTersioMcp,
+    spliceTopLevelKey,
+    tersioMcpConfigured,
+    tersioMcpFile,
+    tersioMcpMissingPath,
+    tersioMcpStale,
+    tersioMcpSupported,
 } from '../../extensions/shared/mcp-config.ts';
-import { setOmpHostPaths } from '../../extensions/shared/utils.ts';
-import { withHome } from '../helpers/env.ts';
+import {setOmpHostPaths} from '../../extensions/shared/utils.ts';
+import {withHome} from '../helpers/env.ts';
 
 beforeEach(() => {
   for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME']) vi.stubEnv(name, undefined);
@@ -921,7 +921,7 @@ test('a different Tersio checkout is repointed without taking over unrelated scr
     expect(repointTersioMcp('omp')).toBe(true);
     expect(readFileSync(file, 'utf8')).toBe(entry);
 
-    writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: '@krtclcdy/tersio', bin: { tersio: 'dist/tersio.js' } }));
+    writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: '@krtclcdy/tersio', bin: { tersio: 'other.js' } }));
     expect(tersioMcpStale('omp')).toBe(true);
     expect(repointTersioMcp('omp')).toBe(true);
     const updated = JSON.parse(readFileSync(file, 'utf8')).mcpServers.tersio;

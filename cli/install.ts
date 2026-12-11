@@ -1,7 +1,7 @@
 // cli/install.ts — install flow and all setup steps.
-import { existsSync, promises as fs } from 'node:fs';
+import {existsSync, promises as fs} from 'node:fs';
 import path from 'node:path';
-import type { InstallOptions, WriteOptions } from './common.ts';
+import type {InstallOptions, WriteOptions} from './common.ts';
 import {
   applyUpdate,
   args,
@@ -48,19 +48,19 @@ import {
   tty,
   withInteractiveSpinner,
 } from './interactive.ts';
-import { printWelcome } from './banner.ts';
-import { checkForUpdate, newerThan, runLatestUpdate } from './update.ts';
-import { runUninstall } from './uninstall.ts';
-import { claudeLocalMarketplaceRoot, claudeLocalPluginFiles } from '../extensions/shared/claude-plugin.ts';
+import {printWelcome} from './banner.ts';
+import {checkForUpdate, newerThan, runLatestUpdate} from './update.ts';
+import {runUninstall} from './uninstall.ts';
+import {claudeLocalMarketplaceRoot, claudeLocalPluginFiles} from '../extensions/shared/claude-plugin.ts';
 import {
   CLAUDE_MARKETPLACE_NAME,
   CLAUDE_PLUGIN_ID,
   installedClaudePlugin,
   setClaudeRtkHook,
 } from '../extensions/shared/claude-state.ts';
-import { runDoctor } from './doctor.ts';
-import { runDashboard } from './dashboard.ts';
-import { wireRtk } from './rtk-wiring.ts';
+import {runDoctor} from './doctor.ts';
+import {runDashboard} from './dashboard.ts';
+import {wireRtk} from './rtk-wiring.ts';
 import {
   findPackageRoot,
   homeDir,
@@ -74,25 +74,30 @@ import {
   RTK_INSTALL_DOCS,
   shimCommand,
 } from '../extensions/shared/utils.ts';
-import { patchState } from '../extensions/shared/state.ts';
-import { CAVEMAN_PIN } from './upstream.ts';
-import { headroomHostSupported, headroomProxyUrl } from '../extensions/shared/headroom-proxy.ts';
-import { ensureTersioMcp, repointTersioMcp, tersioMcpConfigured, tersioMcpSupported } from '../extensions/shared/mcp-config.ts';
-import { ensureHeadroomRuntime, headroomFitsMachine } from '../extensions/shared/headroom-runtime.ts';
-import { resolveCodeGraphLibrary } from '../extensions/codegraph/shared.ts';
-import { disableCodeGraphTelemetry, installCodeGraphBundle } from '../extensions/codegraph/install.ts';
-import { headroomRoutePreflight, headroomRouteUpstreams, routeHostOn } from '../extensions/shared/headroom-routes.ts';
-import type { HostDefaultField, Profile } from './profile.ts';
-import { formatCliStatus, saveHostDefaults, storedProfile, storedProfileSync, writePluginSettings } from './profile.ts';
-import { OMP_SESSION_HEADROOM_NOTE } from './modes.ts';
-import type { CodegraphSyncMode } from '../extensions/shared/plugin-settings.ts';
+import {patchState} from '../extensions/shared/state.ts';
+import {CAVEMAN_PIN} from './upstream.ts';
+import {headroomHostSupported, headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
+import {
+  ensureTersioMcp,
+  repointTersioMcp,
+  tersioMcpConfigured,
+  tersioMcpSupported
+} from '../extensions/shared/mcp-config.ts';
+import {ensureHeadroomRuntime, headroomFitsMachine} from '../extensions/shared/headroom-runtime.ts';
+import {resolveCodeGraphLibrary} from '../extensions/codegraph/shared.ts';
+import {disableCodeGraphTelemetry, installCodeGraphBundle} from '../extensions/codegraph/install.ts';
+import {headroomRoutePreflight, headroomRouteUpstreams, routeHostOn} from '../extensions/shared/headroom-routes.ts';
+import type {HostDefaultField, Profile} from './profile.ts';
+import {formatCliStatus, saveHostDefaults, storedProfile, storedProfileSync, writePluginSettings} from './profile.ts';
+import {OMP_SESSION_HEADROOM_NOTE} from './modes.ts';
+import type {CodegraphSyncMode} from '../extensions/shared/plugin-settings.ts';
 import {
   codegraphReachable,
   readRtkDefault,
   supportsCodegraph,
   tersioSettingsFile
 } from '../extensions/shared/plugin-settings.ts';
-import { linkCodeGraphCli } from './codegraph-bundle.ts';
+import {linkCodeGraphCli} from './codegraph-bundle.ts';
 import {
   EXT_DIR,
   filesUnder,
@@ -107,7 +112,7 @@ import {
   syncPluginManifest,
   syncTreeFiles,
 } from './manifest.ts';
-import type { HostEntry } from './hosts.ts';
+import type {HostEntry} from './hosts.ts';
 import {
   detectHosts,
   dshCliProfiles,
@@ -122,8 +127,8 @@ import {
   piTersioSource,
   writeDshMcpCommand,
 } from './hosts.ts';
-import type { HostId } from '../extensions/shared/host-caps.ts';
-import { hostCap, opencodeConfigDir } from '../extensions/shared/host-caps.ts';
+import type {HostId} from '../extensions/shared/host-caps.ts';
+import {hostCap, opencodeConfigDir} from '../extensions/shared/host-caps.ts';
 import {
   CODEX_MARKETPLACE_NAME,
   CODEX_PLUGIN_ID,
@@ -138,7 +143,7 @@ import {
   ensureCodexUserHook,
   installedCodexPlugin,
 } from '../extensions/shared/codex-plugin.ts';
-import { codexPackagedPluginDir } from '../extensions/shared/codex-state.ts';
+import {codexPackagedPluginDir} from '../extensions/shared/codex-state.ts';
 
 /** The install report's bands, named the way the Quick Start canvas names them. */
 type ReportBand = 'modes' | 'config' | 'optional';
@@ -1463,7 +1468,8 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     }
   }
   // One MCP server for every host: retrieval, modes, and stats share `tersio mcp`.
-  if (mcpWanted && !ensureTersioMcp(targetHost) && !quiet) {
+  const mcpReady = mcpWanted && ensureTersioMcp(targetHost);
+  if (mcpWanted && !mcpReady && !quiet) {
     sayTagged(`  [warn] could not configure the Tersio MCP entry for ${hostEntry(targetHost).label}`);
   }
   if (targetHost === 'dsh') {
@@ -1591,7 +1597,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   await capture('self-plugin', async () => {
     selfPlugin = await stepSelfPlugin(getOmpPluginsDir(), installOptions);
   });
-  if (selfPlugin && mcpWanted && !repointTersioMcp(targetHost) && !quiet) {
+  if (selfPlugin && mcpReady && !repointTersioMcp(targetHost) && !quiet) {
     sayTagged(`  [warn] could not configure the Tersio MCP entry for ${hostEntry(targetHost).label}`);
   }
   await capture('ponytail', () => stepPonytail(getOmpPluginsDir(), installOptions));

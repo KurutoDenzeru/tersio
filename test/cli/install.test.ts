@@ -1,36 +1,36 @@
-import { expect, test } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import {expect, test} from 'vitest';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {fileURLToPath} from 'node:url';
 
-import { ensureExtensionInConfig, normalizeExtensionsKey, removeExtensionFromConfig } from '../../cli/common.ts';
-import { GENERATED_TREE_FILES, sourcePath, TREE_FILES, treeFilesFor } from '../../cli/manifest.ts';
+import {ensureExtensionInConfig, normalizeExtensionsKey, removeExtensionFromConfig} from '../../cli/common.ts';
+import {GENERATED_TREE_FILES, sourcePath, TREE_FILES, treeFilesFor} from '../../cli/manifest.ts';
 import {
-  readCavemanDefault,
-  readComboDefault,
-  readPluginSettings,
-  readRtkDefault,
-  saveComboSetup,
-  saveModeState,
+    readCavemanDefault,
+    readComboDefault,
+    readPluginSettings,
+    readRtkDefault,
+    saveComboSetup,
+    saveModeState,
 } from '../../extensions/shared/plugin-settings.ts';
-import type { HostDefaultField } from '../../cli/profile.ts';
-import { saveHostDefaults, storedProfileSync } from '../../cli/profile.ts';
-import { readUsageDb, syncUsageDb } from '../../extensions/shared/usage-store.ts';
-import { ruleBodyProblem } from '../../extensions/shared/utils.ts';
-import { sqliteExec } from '../../extensions/shared/sqlite.ts';
-import { cliEnv, fakeExecutable, fakeRtkBin, hasBun, hasSqlite, isWindows, withHome } from '../helpers/env.ts';
+import type {HostDefaultField} from '../../cli/profile.ts';
+import {saveHostDefaults, storedProfileSync} from '../../cli/profile.ts';
+import {readUsageDb, syncUsageDb} from '../../extensions/shared/usage-store.ts';
+import {ruleBodyProblem} from '../../extensions/shared/utils.ts';
+import {sqliteExec} from '../../extensions/shared/sqlite.ts';
+import {cliEnv, fakeExecutable, fakeRtkBin, hasBun, hasSqlite, isWindows, withHome} from '../helpers/env.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const installer = path.join(root, 'dist', 'tersio.js');
@@ -2150,7 +2150,7 @@ test.skipIf(!hasBun() || isWindows())('global install repoints a checkout only a
     symlinkSync(path.join(root, 'skills'), path.join(pkg, 'skills'), 'dir');
     fakeExecutable(bin, 'omp', 'echo fake-omp', 'echo fake-omp');
     const source = path.join(root, 'tersio.ts');
-    const entry = JSON.stringify({ mcpServers: { tersio: { command: bun, args: [source, 'mcp', '--dashboard'], enabled: true } } });
+    const entry = JSON.stringify({ mcpServers: { tersio: { command: bun, args: [source, 'mcp', '--dashboard', '--tersio-omp-profile=default'], enabled: true } } });
     const pluginPackage = path.join(plugins, 'node_modules', SELF, 'package.json');
     writeFileSync(path.join(plugins, 'package.json'), JSON.stringify({ dependencies: { [SELF]: version } }));
     writeFileSync(pluginPackage, JSON.stringify({ version }));
@@ -2161,7 +2161,10 @@ test.skipIf(!hasBun() || isWindows())('global install repoints a checkout only a
     });
     const success = install();
     expect(success.status, success.stderr).toBe(0);
-    const args = JSON.parse(readFileSync(config, 'utf8')).mcpServers.tersio.args;
+    const updated = JSON.parse(readFileSync(config, 'utf8')).mcpServers.tersio;
+    expect(updated.command).toBe(bun);
+    expect(updated.enabled).toBe(true);
+    const args = updated.args;
     expect(args).toContain(path.join(pkg, 'dist', 'tersio.js'));
     expect(args).toContain('--dashboard');
     expect(args).not.toContain(source);
@@ -2172,7 +2175,7 @@ test.skipIf(!hasBun() || isWindows())('global install repoints a checkout only a
     fakeExecutable(bin, 'bun', 'exit 1', 'exit /b 1');
     const failed = install();
     expect(failed.stdout).toContain('Could not install');
-    expect(JSON.parse(readFileSync(config, 'utf8')).mcpServers.tersio.args).toContain(source);
+    expect(JSON.parse(readFileSync(config, 'utf8')).mcpServers.tersio).toEqual(JSON.parse(entry).mcpServers.tersio);
   } finally {
     rmTree(home);
   }
