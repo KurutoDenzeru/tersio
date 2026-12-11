@@ -22,7 +22,9 @@ import { liveHeadroomUpstreams, tersioBridgeOn } from '../extensions/shared/head
 import { readHeadroomReport } from '../extensions/shared/agent-stats.ts';
 import { detectHosts } from './hosts.ts';
 import { codexPresent, resolveHeadroomBinary, resolveHostBinary } from '../extensions/shared/utils.ts';
-import { readLitellmCompression } from '../extensions/shared/plugin-settings.ts';
+import {
+  effectiveLitellmCompression,
+} from '../extensions/shared/plugin-settings.ts';
 import { gatewayStatus, litellmGatewaySettings } from '../extensions/shared/litellm-runtime.ts';
 
 export interface HeadroomRouteCtx {
@@ -109,7 +111,7 @@ export async function handleHeadroomRoutes(
     // user enabled the managed stack (a probe to a stopped gateway buys nothing).
     const litellmSettings = litellmGatewaySettings();
     const litellm = {
-      policy: readLitellmCompression('omp'),
+      policy: effectiveLitellmCompression(),
       enabled: litellmSettings.enabled,
       gatewayUp: null as boolean | null,
       compressorUp: null as boolean | null,

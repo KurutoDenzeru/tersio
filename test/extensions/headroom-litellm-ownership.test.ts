@@ -42,7 +42,11 @@ const typesafe: AgentModel = {
   baseUrl: 'https://typesafe.example/v1',
 };
 
-async function fixture(policy: LitellmCompression, run: () => Promise<void>): Promise<void> {
+async function fixture(
+  policy: LitellmCompression,
+  run: () => Promise<void>,
+  host: 'omp' | 'pi' = 'omp',
+): Promise<void> {
   await withHome(async (home) => {
     const dir = path.join(home, '.omp', 'agent');
     mkdirSync(dir, { recursive: true });
@@ -61,7 +65,7 @@ async function fixture(policy: LitellmCompression, run: () => Promise<void>): Pr
     vi.stubEnv('TERSIO_HEADROOM_BIN', fakeExecutable(path.join(dir, 'bin'), 'headroom', 'exit 0', 'exit /b 0'));
     setOmpHostPaths(dir);
     resetSharedComboState();
-    saveLitellmCompression('omp', policy);
+    saveLitellmCompression(host, policy);
     gateway.startSessionGateway.mockReset().mockResolvedValue({ ok: false, detail: 'test Headroom child unavailable' });
     try {
       await run();
@@ -73,7 +77,7 @@ async function fixture(policy: LitellmCompression, run: () => Promise<void>): Pr
   });
 }
 
-async function harness(model: AgentModel) {
+async function harness(model: AgentModel, hostId: 'omp' | 'pi' = 'omp') {
   const on = vi.fn<ExtensionApi['on']>();
   const notify = vi.fn<(message: string, level?: string) => void>();
   const ctx: ExtensionCtx = {
@@ -83,7 +87,7 @@ async function harness(model: AgentModel) {
     sessionManager: { getBranch: () => [{ type: 'custom', customType: 'headroom-mode', data: { mode: 'on' } }] },
   };
   await headroomExtension({
-    hostId: 'omp',
+    hostId,
     on,
     setLabel() {},
     registerCommand() {},
@@ -199,6 +203,26 @@ test('the litellm notice fires once per policy change, not once per request', as
       h.notify.mock.calls.filter(([message]) => message.includes('LiteLLM compression policy is gateway')),
     ).toHaveLength(2);
   });
+});
+
+test('pi host: gateway and off policies skip litellm models with one notice', async () => {
+  for (const policy of ['gateway', 'off'] as const) {
+    await fixture(
+      policy,
+      async () => {
+        const h = await harness(litellmChat, 'pi');
+        await h.emit('session_start');
+        const out = await h.emitPayload({ model: litellmChat.id, messages: [] });
+        expect(out).toBeUndefined();
+        expect(
+          h.notify.mock.calls.filter(([message]) =>
+            message.includes(`LiteLLM compression policy is ${policy}`),
+          ),
+        ).toHaveLength(1);
+      },
+      'pi',
+    );
+  }
 });
 
 test('a native request compresses under every policy and never sees the litellm notice', async () => {

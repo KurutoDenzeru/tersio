@@ -237,7 +237,7 @@ test('disable names the order that works, since changing the policy is refused w
       expect(code).toBe(1);
       const text = err.join('\n');
       // The first step must be the one that is not refused, in that order.
-      expect(text).toContain('tersio litellm stop, then: tersio litellm policy local --host omp, then: tersio litellm disable');
+      expect(text).toContain('tersio litellm stop, then: tersio litellm policy local, then: tersio litellm disable');
       expect(text).toContain('--force');
       // Nothing was stopped or cleared: a refused disable must not half-apply.
       expect(readLitellmCompression('omp')).toBe('gateway');

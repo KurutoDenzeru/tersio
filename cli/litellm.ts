@@ -4,6 +4,8 @@ import path from 'node:path';
 import {
   LITELLM_COMPRESSION_MODES,
   LITELLM_GATEWAY_SETTING_KEYS,
+  effectiveLitellmCompression,
+  litellmGatewayWanted,
   readLitellmCompression,
   saveLitellmCompression,
   saveLitellmGatewayEnabled,
@@ -33,13 +35,14 @@ function positional(argv: string[]): string[] {
   return out;
 }
 
-const USAGE = `Usage: tersio litellm [status | policy local|gateway|off] [--host omp]
+const USAGE = `Usage: tersio litellm [status | policy local|gateway|off] [--host <host>]
        tersio litellm init | enable | disable | start | stop [--force]
        tersio litellm set litellmGatewayPort|litellmCompressorPort|litellmGatewayConfig <value>
 
   policy local    the session compressor owns litellm models (default; today's behaviour)
   policy gateway  the LiteLLM guardrail owns them; the session compressor skips them
   policy off      nobody compresses them
+  --host <host>   scope to one host; without it, the shared default rules
   enable          validate ${LITELLM_PROXY_PIN} config, start the compressor and the proxy
   disable         stop both; refuses while a gateway stack answers under the gateway policy unless --force`;
 
@@ -50,6 +53,7 @@ function fail(detail: string): void {
 
 async function printStatus(host: HostScope | undefined): Promise<void> {
   const scope = host ? ` for ${host}` : '';
+  const hostFlag = host ? ` --host ${host}` : '';
   const policy = readLitellmCompression(host);
   console.log(`LiteLLM compression policy${scope}: ${policy}`);
   const settings = litellmGatewaySettings();
@@ -74,7 +78,7 @@ async function printStatus(host: HostScope | undefined): Promise<void> {
     console.log(
       policy === 'gateway'
         ? 'Next: tersio litellm start'
-        : `Next: start refuses under the ${policy} policy; run: tersio litellm disable, or tersio litellm policy gateway --host omp, then start`,
+        : `Next: start refuses under the ${policy} policy; run: tersio litellm disable, or tersio litellm policy gateway${hostFlag}, then start`,
     );
 }
 
@@ -89,6 +93,9 @@ export async function runLitellm(argv: string[]): Promise<void> {
   const words = positional(argv);
   const verb = (words[0] ?? 'status').toLowerCase();
   const scope = host ? ` for ${host}` : '';
+  const hostFlag = host ? ` --host ${host}` : '';
+  const gatewayWanted = () =>
+    host ? readLitellmCompression(host) === 'gateway' : litellmGatewayWanted();
 
   if (verb === 'status') {
     await printStatus(host);
@@ -197,9 +204,9 @@ export async function runLitellm(argv: string[]): Promise<void> {
 
   if (verb === 'enable') {
     // The guardrail must be the owner; enabling it under `local` compresses every litellm request twice.
-    if (readLitellmCompression('omp') !== 'gateway') {
+    if (!gatewayWanted()) {
       fail(
-        'set the policy first: tersio litellm policy gateway --host omp (otherwise both sides compress the same request)',
+        `set the policy first: tersio litellm policy gateway${hostFlag} (otherwise both sides compress the same request)`,
       );
       return;
     }
@@ -216,8 +223,8 @@ export async function runLitellm(argv: string[]): Promise<void> {
   if (verb === 'start') {
     // Same invariant as `enable`: a managed stack only runs while the gateway owns compression,
     // or its guardrail would compress under `off` and compress twice under `local`.
-    if (readLitellmCompression('omp') !== 'gateway') {
-      fail('set the policy first: tersio litellm policy gateway --host omp (otherwise the guardrail and the session disagree)');
+    if (!gatewayWanted()) {
+      fail(`set the policy first: tersio litellm policy gateway${hostFlag} (otherwise the guardrail and the session disagree)`);
       return;
     }
     const started = await startStack();
@@ -233,16 +240,16 @@ export async function runLitellm(argv: string[]): Promise<void> {
       return;
     }
     console.log(`LiteLLM gateway: ${stopped.detail}`);
-    if (readLitellmCompression('omp') === 'gateway') {
+    if (gatewayWanted()) {
       console.log(
-        '[warn] the policy is still gateway: litellm models now fail closed until you run: tersio litellm policy local --host omp',
+        `[warn] the policy is still gateway: litellm models now fail closed until you run: tersio litellm policy local${hostFlag}`,
       );
     }
     return;
   }
 
   if (verb === 'disable') {
-    const policy = readLitellmCompression('omp');
+    const policy = effectiveLitellmCompression();
     // A running stack under `gateway` is the state this command must not create silently: those
     // models would fail closed with no proxy. The order below is the only one that works, because
     // changing the policy away from gateway is itself refused while the stack answers.
@@ -250,7 +257,7 @@ export async function runLitellm(argv: string[]): Promise<void> {
     const answering = status.state !== null && (status.gatewayUp || status.compressorUp);
     if (answering && policy === 'gateway' && !argv.includes('--force')) {
       fail(
-        'the policy is gateway and the stack is answering, so stopping it now would leave litellm models fail closed. Run: tersio litellm stop, then: tersio litellm policy local --host omp, then: tersio litellm disable — or add --force to stop anyway and change the policy later',
+        `the policy is gateway and the stack is answering, so stopping it now would leave litellm models fail closed. Run: tersio litellm stop, then: tersio litellm policy local${hostFlag}, then: tersio litellm disable — or add --force to stop anyway and change the policy later`,
       );
       return;
     }
@@ -266,7 +273,7 @@ export async function runLitellm(argv: string[]): Promise<void> {
     console.log(`LiteLLM gateway disabled: ${stopped.detail}`);
     if (policy === 'gateway')
       console.log(
-        '[warn] the policy is still gateway: litellm models fail closed until you run: tersio litellm policy local --host omp',
+        `[warn] the policy is still gateway: litellm models fail closed until you run: tersio litellm policy local${hostFlag}`,
       );
     return;
   }

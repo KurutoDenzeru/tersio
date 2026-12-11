@@ -440,6 +440,29 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
   pi.on('before_provider_request', async (event, ctx) => {
     const model = ctx.model ?? ctx.models?.current();
     const routed = model ? sameProxyEndpoint(model.baseUrl, headroomProxyUrl()) : false;
+    // One owner per request on every host that loads this extension: a litellm model follows the
+    // policy whether compression runs in the session child (gateway hosts) or at the route proxy.
+    let litellmSkip = false;
+    if (model?.provider === 'litellm') {
+      const policy = readLitellmCompression(host);
+      // Back under local, the next switch to another policy must warn again.
+      if (policy === 'local') litellmNotified = '';
+      else {
+        litellmSkip = true;
+        if (litellmNotified !== policy) {
+          litellmNotified = policy;
+          // `litellmNotified` is the dedup here: a return to gateway after a local request must
+          // warn again, and the last-message shortcut would swallow the identical text.
+          warnRoute(
+            policy === 'gateway'
+              ? 'Headroom: LiteLLM compression policy is gateway; the LiteLLM guardrail compresses litellm models and the session compressor skips them.'
+              : 'Headroom: LiteLLM compression policy is off; litellm models are sent uncompressed.',
+            ctx,
+            true,
+          );
+        }
+      }
+    }
     if (gatewayHost) {
       if (routed) {
         warnRoute(OMP_EXISTING_ROUTE, ctx);
@@ -447,26 +470,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
       }
       if (currentMode !== 'on') return;
       // A Gateway guardrail owns compression for its own models, so the session child stays out of them.
-      if (model?.provider === 'litellm') {
-        const policy = readLitellmCompression(host);
-        // Back under local, the next switch to another policy must warn again.
-        if (policy === 'local') litellmNotified = '';
-        if (policy !== 'local') {
-          if (litellmNotified !== policy) {
-            litellmNotified = policy;
-            // `litellmNotified` is the dedup here: a return to gateway after a local request must
-            // warn again, and the last-message shortcut would swallow the identical text.
-            warnRoute(
-              policy === 'gateway'
-                ? 'Headroom: LiteLLM compression policy is gateway; the LiteLLM guardrail compresses litellm models and the session compressor skips them.'
-                : 'Headroom: LiteLLM compression policy is off; litellm models are sent uncompressed.',
-              ctx,
-              true,
-            );
-          }
-          return;
-        }
-      }
+      if (litellmSkip) return;
       if (!model || !Object.hasOwn(OMP_PAYLOAD_APIS, model.api) || !isRecord(event) || !isRecord(event.payload)) {
         warnRoute('Headroom: this request has no supported payload event and bypasses compression.', ctx);
         return;
@@ -486,6 +490,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
         return;
       }
     }
+    if (litellmSkip) return;
     if (!routed) return;
     try {
       const conflict = headroomRestartConflict(host, {}, liveHeadroomUpstreams());

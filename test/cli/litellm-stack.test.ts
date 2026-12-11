@@ -265,7 +265,7 @@ test('disable with nothing running proceeds, and warns that the gateway policy s
     const { out, code } = await quietly(() => runLitellm(['disable']));
     expect(code).toBeUndefined();
     // The warning names the recovery command the policy step actually accepts.
-    expect(out.join('\n')).toContain('tersio litellm policy local --host omp');
+    expect(out.join('\n')).toContain('tersio litellm policy local');
     expect(readLitellmCompression('omp')).toBe('gateway');
     expect(litellmGatewaySettings().enabled).toBe(false);
   });

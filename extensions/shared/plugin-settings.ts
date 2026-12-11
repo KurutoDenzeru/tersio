@@ -193,6 +193,25 @@ export function readLitellmCompression(host?: HostScope | null): LitellmCompress
   return readChoice('litellmCompression', LITELLM_COMPRESSION_MODES, 'local', host);
 }
 
+/** True when the shared default or any host section selects the gateway policy. */
+export function litellmGatewayWanted(): boolean {
+  if (readLitellmCompression() === 'gateway') return true;
+  const hosts = readPluginSettings().hosts;
+  if (!hosts || typeof hosts !== 'object' || Array.isArray(hosts)) return false;
+  return Object.values(hosts).some(
+    (section) =>
+      section !== null &&
+      typeof section === 'object' &&
+      !Array.isArray(section) &&
+      (section as Record<string, unknown>).litellmCompression === 'gateway',
+  );
+}
+
+/** Stack-wide policy: gateway when any host wants it, else the shared choice. */
+export function effectiveLitellmCompression(): LitellmCompression {
+  return litellmGatewayWanted() ? 'gateway' : readLitellmCompression();
+}
+
 /**
  * The file's own keys, with no legacy fallback: a write must never copy another store's settings
  * into this file. Matches `writePluginSettings`, which also reads the file only.

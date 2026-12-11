@@ -16,7 +16,13 @@ import {
   yes,
 } from './common.ts';
 import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion } from './codegraph-bundle.ts';
-import { CODEGRAPH_HOSTS, readCodegraphDefault, readCodegraphSync, readLitellmCompression } from '../extensions/shared/plugin-settings.ts';
+import {
+  CODEGRAPH_HOSTS,
+  effectiveLitellmCompression,
+  litellmGatewayWanted,
+  readCodegraphDefault,
+  readCodegraphSync,
+} from '../extensions/shared/plugin-settings.ts';
 import { findRepoRoot } from '../extensions/codegraph/shared.ts';
 import { gatewayStatus, litellmGatewaySettings, validateGatewayConfig } from '../extensions/shared/litellm-runtime.ts';
 import type { DetectedHost } from './hosts.ts';
@@ -463,7 +469,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   if (headroomBin !== null) check('Headroom binary', true, headroomVersion);
   else console.log('  —  Headroom: not installed · optional: pip install "headroom-ai[all]", then /headroom on');
   // Who compresses a litellm model. Native models are never part of this decision.
-  const litellmPolicy = readLitellmCompression('omp');
+  const litellmPolicy = effectiveLitellmCompression();
   // The probe phase already read config.yml, and it guards the profile the same way.
   // A missing config.yml is not an unreadable one: nothing is configured, so no role is unknown.
   // A missing config.yml is not an unreadable one: only the second makes every role unknown.
@@ -514,7 +520,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         check(
           'LiteLLM gateway',
           false,
-          `${stackState} — enabled, but the ${litellmPolicy} policy refuses start: ${leftover}tersio litellm disable, or tersio litellm policy gateway --host omp then start`,
+          `${stackState} — enabled, but the ${litellmPolicy} policy refuses start: ${leftover}tersio litellm disable, or tersio litellm policy gateway then start`,
         );
       } else {
         // `start` refuses a half-up stack until the leftover process is gone, so name that first.
@@ -523,7 +529,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     } else if (!stack.gatewayUp && !stack.compressorUp) {
       // Only both down is "nothing listening": one answering half is a partial stack, reported below.
       // Under the gateway policy this is not optional: nothing answers, so those models fail.
-      if (readLitellmCompression('omp') === 'gateway')
+      if (litellmGatewayWanted())
         warnLine('LiteLLM gateway', `stopped, nothing listening (${stackState}) while the policy is gateway — litellm models fail closed; run: tersio litellm enable`, true);
       else console.log(`  —  LiteLLM gateway: stopped, nothing listening (${stackState}) · optional: tersio litellm enable`);
     } else {

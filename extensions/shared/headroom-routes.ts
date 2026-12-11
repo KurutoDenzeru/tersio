@@ -33,6 +33,7 @@ import {
 } from './headroom-routing.ts';
 import { splicePath } from './jsonc-edit.ts';
 import { HOST_CAPS, hostCap, OMP_HEADROOM_DISABLED } from './host-caps.ts';
+import { readLitellmCompression } from './plugin-settings.ts';
 import type { HeadroomRouteRecord } from './state.ts';
 import { patchState, readState } from './state.ts';
 import { homeDir, piAgentDir, pigAgentDir, resolveHeadroomBinary, tersioHome } from './utils.ts';
@@ -667,6 +668,18 @@ export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = hea
     return { ok: false, detail: (e as Error).message };
   }
   if (targets.length === 0) return { ok: false, detail: `no active provider endpoint found for ${host}` };
+  // The LiteLLM guardrail (or nobody) owns litellm models under gateway/off, so the durable local
+  // proxy must not become a second owner by routing that provider here.
+  const litellmPolicy = readLitellmCompression(host);
+  if (litellmPolicy !== 'local') {
+    targets = targets.filter((target) => target.provider !== 'litellm');
+    if (targets.length === 0) {
+      return {
+        ok: true,
+        detail: `${host}: litellm models follow the ${litellmPolicy} policy; no local route written`,
+      };
+    }
+  }
   // A model's own endpoint may spell its path differently, so only the service has to match.
   for (const target of targets) {
     if (!target.model) continue;
