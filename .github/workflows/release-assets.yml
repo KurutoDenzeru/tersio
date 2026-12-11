@@ -7,7 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the packed tarball to npm (validates Trusted Publishing)
+        description: >-
+          Publish the packed tarball to npm (validates Trusted
+          Publishing)
         type: boolean
         default: false
 
@@ -46,13 +48,23 @@ jobs:
       - name: Publish to npm
         uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
       - name: Verify packed version matches tag
         if: github.event_name == 'push'
         run: |
           tar -xzOf tersio-npm.tgz package/package.json \
-            | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const v=JSON.parse(d).version;if(v!==process.env.GITHUB_REF_NAME.slice(1)){console.error('version mismatch: '+v);process.exit(1)}})"
+            | node -e "
+              let d = '';
+              process.stdin.on('data', c => d += c).on('end', () => {
+                const v = JSON.parse(d).version;
+                const want = process.env.GITHUB_REF_NAME.slice(1);
+                if (v !== want) {
+                  console.error('version mismatch: ' + v);
+                  process.exit(1);
+                }
+              });
+            "
       - name: Publish package
         if: github.event_name == 'push' || inputs.publish
         run: npm publish tersio-npm.tgz --access public --provenance
