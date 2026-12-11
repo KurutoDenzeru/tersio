@@ -1,4 +1,4 @@
-## Unreleased
+## v2.25.30
 
 ### Added
 - **LiteLLM gateway option.** `tersio litellm` can run a local LiteLLM middleman that shrinks prompts through Headroom. One rule picks the shrinker per message — Tersio, the middleman, or nobody — on every host, and the default stays Tersio. Thanks to @FrancoStino (#126).
