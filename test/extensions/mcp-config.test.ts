@@ -1,21 +1,21 @@
-import fs, { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import {fileURLToPath} from 'node:url';
+import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 import {
-  enabledTersioMcpEntry,
-  ensureTersioMcp,
-  removeTersioMcp,
-  spliceTopLevelKey,
-  tersioMcpConfigured,
-  tersioMcpFile,
-  tersioMcpMissingPath,
-  tersioMcpStale,
-  tersioMcpSupported,
-  repointTersioMcp,
+    enabledTersioMcpEntry,
+    ensureTersioMcp,
+    removeTersioMcp,
+    repointTersioMcp,
+    spliceTopLevelKey,
+    tersioMcpConfigured,
+    tersioMcpFile,
+    tersioMcpMissingPath,
+    tersioMcpStale,
+    tersioMcpSupported,
 } from '../../extensions/shared/mcp-config.ts';
-import { setOmpHostPaths } from '../../extensions/shared/utils.ts';
-import { withHome } from '../helpers/env.ts';
+import {setOmpHostPaths} from '../../extensions/shared/utils.ts';
+import {withHome} from '../helpers/env.ts';
 
 beforeEach(() => {
   for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME']) vi.stubEnv(name, undefined);
@@ -901,6 +901,33 @@ test('a stale MCP entry is detected and repointed, keeping its flags and denylis
     expect(after.mcpServers.tersio.enabled).toBe(false);
     expect(after.mcpServers.tersio.args).toContain('--dashboard');
     expect(after.mcpServers.tersio.args.join(' ')).not.toContain(stale);
+    expect(tersioMcpStale('omp')).toBe(false);
+  });
+});
+
+test('a different Tersio checkout is repointed without taking over unrelated scripts', () => {
+  withHome((home) => {
+    vi.stubEnv('PATH', path.join(home, 'empty-bin'));
+    const file = path.join(home, '.omp', 'agent', 'mcp.json');
+    const checkout = path.join(home, 'checkout');
+    const script = path.join(checkout, 'tersio.ts');
+    mkdirSync(path.dirname(file), { recursive: true });
+    mkdirSync(checkout, { recursive: true });
+    writeFileSync(script, '');
+    const entry = JSON.stringify({ mcpServers: { tersio: { command: 'bun', args: [script, 'mcp', '--dashboard'], enabled: false } } });
+    writeFileSync(file, entry);
+    writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: 'unrelated', bin: 'dist/tersio.js' }));
+    expect(tersioMcpStale('omp')).toBe(false);
+    expect(repointTersioMcp('omp')).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe(entry);
+
+    writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: '@krtclcdy/tersio', bin: { tersio: 'other.js' } }));
+    expect(tersioMcpStale('omp')).toBe(true);
+    expect(repointTersioMcp('omp')).toBe(true);
+    const updated = JSON.parse(readFileSync(file, 'utf8')).mcpServers.tersio;
+    expect(updated.args).toContain('--dashboard');
+    expect(updated.args).not.toContain(script);
+    expect(updated.enabled).toBe(false);
     expect(tersioMcpStale('omp')).toBe(false);
   });
 });
