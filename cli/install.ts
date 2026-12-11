@@ -77,7 +77,7 @@ import {
 import { patchState } from '../extensions/shared/state.ts';
 import { CAVEMAN_PIN } from './upstream.ts';
 import { headroomHostSupported, headroomProxyUrl } from '../extensions/shared/headroom-proxy.ts';
-import { ensureTersioMcp, tersioMcpConfigured, tersioMcpSupported } from '../extensions/shared/mcp-config.ts';
+import { ensureTersioMcp, repointTersioMcp, tersioMcpConfigured, tersioMcpSupported } from '../extensions/shared/mcp-config.ts';
 import { ensureHeadroomRuntime, headroomFitsMachine } from '../extensions/shared/headroom-runtime.ts';
 import { resolveCodeGraphLibrary } from '../extensions/codegraph/shared.ts';
 import { disableCodeGraphTelemetry, installCodeGraphBundle } from '../extensions/codegraph/install.ts';
@@ -1464,7 +1464,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   }
   // One MCP server for every host: retrieval, modes, and stats share `tersio mcp`.
   if (mcpWanted && !ensureTersioMcp(targetHost) && !quiet) {
-    sayTagged(`  [warn] could not add the Tersio MCP entry for ${hostEntry(targetHost).label}`);
+    sayTagged(`  [warn] could not configure the Tersio MCP entry for ${hostEntry(targetHost).label}`);
   }
   if (targetHost === 'dsh') {
     const [bin, ...rest] = dshRunner();
@@ -1591,6 +1591,9 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   await capture('self-plugin', async () => {
     selfPlugin = await stepSelfPlugin(getOmpPluginsDir(), installOptions);
   });
+  if (selfPlugin && mcpWanted && !repointTersioMcp(targetHost) && !quiet) {
+    sayTagged(`  [warn] could not configure the Tersio MCP entry for ${hostEntry(targetHost).label}`);
+  }
   await capture('ponytail', () => stepPonytail(getOmpPluginsDir(), installOptions));
   await capture('rtk', () => stepRtk(installOptions));
 

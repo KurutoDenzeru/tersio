@@ -905,6 +905,33 @@ test('a stale MCP entry is detected and repointed, keeping its flags and denylis
   });
 });
 
+test('a different Tersio checkout is repointed without taking over unrelated scripts', () => {
+  withHome((home) => {
+    vi.stubEnv('PATH', path.join(home, 'empty-bin'));
+    const file = path.join(home, '.omp', 'agent', 'mcp.json');
+    const checkout = path.join(home, 'checkout');
+    const script = path.join(checkout, 'tersio.ts');
+    mkdirSync(path.dirname(file), { recursive: true });
+    mkdirSync(checkout, { recursive: true });
+    writeFileSync(script, '');
+    const entry = JSON.stringify({ mcpServers: { tersio: { command: 'bun', args: [script, 'mcp', '--dashboard'], enabled: false } } });
+    writeFileSync(file, entry);
+    writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: 'unrelated', bin: 'dist/tersio.js' }));
+    expect(tersioMcpStale('omp')).toBe(false);
+    expect(repointTersioMcp('omp')).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe(entry);
+
+    writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: '@krtclcdy/tersio', bin: { tersio: 'dist/tersio.js' } }));
+    expect(tersioMcpStale('omp')).toBe(true);
+    expect(repointTersioMcp('omp')).toBe(true);
+    const updated = JSON.parse(readFileSync(file, 'utf8')).mcpServers.tersio;
+    expect(updated.args).toContain('--dashboard');
+    expect(updated.args).not.toContain(script);
+    expect(updated.enabled).toBe(false);
+    expect(tersioMcpStale('omp')).toBe(false);
+  });
+});
+
 test('an entry the install just wrote is never stale, and repointing it writes nothing', () => {
   withHome((home) => {
     vi.stubEnv('PATH', path.join(home, 'empty-bin'));
