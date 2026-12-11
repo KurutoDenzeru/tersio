@@ -57,7 +57,7 @@ jobs:
       # Lint rides the ubuntu leg instead of a job of its own: the job cost
       # 65s of setup for a 2s lint, and the install here is already paid.
       - name: Lint
-        if: inputs.os == 'ubuntu-26.04'
+        if: inputs.os == 'ubuntu-slim'
         run: bun run lint
       # The layout suite needs POSIX pty/termios, so pyte installs on Linux
       # only; it self-skips elsewhere.

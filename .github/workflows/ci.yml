@@ -59,7 +59,7 @@ jobs:
           fi
 
   check:
-    name: check (ubuntu-26.04)
+    name: check (ubuntu-slim)
     needs: changes
     if: >-
       needs.changes.outputs.code == 'true' &&
@@ -68,7 +68,7 @@ jobs:
         startsWith(github.event.head_commit.message, 'Merge pull request #'))
     uses: ./.github/workflows/check.yml
     with:
-      os: ubuntu-26.04
+      os: ubuntu-slim
 
   check-windows:
     name: check (windows-latest)
