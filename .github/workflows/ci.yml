@@ -60,6 +60,7 @@ jobs:
 
   check:
     name: check (ubuntu-26.04)
+    needs: changes
     if: >-
       needs.changes.outputs.code == 'true' &&
       !github.event.pull_request.draft &&
@@ -71,6 +72,7 @@ jobs:
 
   check-windows:
     name: check (windows-latest)
+    needs: changes
     if: >-
       needs.changes.outputs.code == 'true' &&
       !github.event.pull_request.draft &&
@@ -84,6 +86,7 @@ jobs:
 
   check-arm:
     name: check (ubuntu-26.04-arm)
+    needs: changes
     if: >-
       needs.changes.outputs.code == 'true' &&
       !github.event.pull_request.draft &&
