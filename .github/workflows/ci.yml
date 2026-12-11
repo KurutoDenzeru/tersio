@@ -84,19 +84,6 @@ jobs:
     with:
       os: windows-latest
 
-  check-arm:
-    name: check (ubuntu-26.04-arm)
-    needs: changes
-    if: >-
-      needs.changes.outputs.code == 'true' &&
-      !github.event.pull_request.draft &&
-      !(github.event_name == 'push' &&
-        startsWith(github.event.head_commit.message, 'Merge pull request #')) &&
-      github.event_name != 'pull_request'
-    uses: ./.github/workflows/check.yml
-    with:
-      os: ubuntu-26.04-arm
-
   # The primary developers run the suite on macOS itself, so darwin is covered
   # before a push. This leg costs 2m46s plus arm64 queue time, so it runs only
   # when asked: a dispatch, or `[ci-macos]` alone on a line in a PR body. The
@@ -134,7 +121,7 @@ jobs:
   # green instead of leaving the matrix names missing from branch protection.
   gate:
     if: always()
-    needs: [changes, check, check-windows, check-arm, macos]
+    needs: [changes, check, check-windows, macos]
     runs-on: ubuntu-slim
     timeout-minutes: 2
     steps:

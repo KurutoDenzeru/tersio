@@ -11,10 +11,16 @@
   "repository": "https://github.com/KurutoDenzeru/tersio",
   "license": "MIT",
   "keywords": [
-    "token-saving",
     "caveman",
+    "claude-code",
+    "codegraph",
+    "combo",
+    "headroom",
+    "mcp",
     "ponytail",
     "pstack",
+    "rtk",
+    "token-saving",
     "usage"
   ]
 }

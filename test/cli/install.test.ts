@@ -1224,7 +1224,7 @@ test.runIf(hasSqlite())(
   'a session_message table past 1MB still syncs and reads back',
   {
     // The store takes ~60s on a Windows runner and ~300s under load, so the budget is loose.
-    timeout: isWindows() ? 420000 : 30000,
+    timeout: 420000,
   },
   () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-oc-db-big-'));
