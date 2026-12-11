@@ -16,8 +16,15 @@ import {
   yes,
 } from './common.ts';
 import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion } from './codegraph-bundle.ts';
-import { CODEGRAPH_HOSTS, readCodegraphDefault, readCodegraphSync } from '../extensions/shared/plugin-settings.ts';
+import {
+  CODEGRAPH_HOSTS,
+  effectiveLitellmCompression,
+  litellmGatewayWanted,
+  readCodegraphDefault,
+  readCodegraphSync,
+} from '../extensions/shared/plugin-settings.ts';
 import { findRepoRoot } from '../extensions/codegraph/shared.ts';
+import { gatewayStatus, litellmGatewaySettings, validateGatewayConfig } from '../extensions/shared/litellm-runtime.ts';
 import type { DetectedHost } from './hosts.ts';
 import {
   detectHosts,
@@ -44,6 +51,7 @@ import { usageDbPath } from '../extensions/shared/usage-store.ts';
 
 import {
   fileContains,
+  litellmRoleIds,
   normalizeRtkVersion,
   ompAgentDir,
   piAgentDir,
@@ -58,7 +66,7 @@ import {
 import { sqliteScript, statsDbPath } from '../extensions/shared/agent-stats.ts';
 import { OMP_SUBAGENT_MARKER } from '../extensions/shared/session-state.ts';
 import { hostCap, isPluginHost } from '../extensions/shared/host-caps.ts';
-import { tersioMcpConfigured, tersioMcpFile, tersioMcpMissingPath } from '../extensions/shared/mcp-config.ts';
+import { tersioMcpConfigured, tersioMcpFile, tersioMcpMissingPath, tersioMcpStale } from '../extensions/shared/mcp-config.ts';
 // One definition, in the module that runs the repairs, so the menu and the parser cannot drift.
 import type { FixRequest, FixTarget } from './doctor-fix.ts';
 import { serviceRunning, serviceState } from './doctor-fix.ts';
@@ -254,7 +262,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     ? Promise.resolve(serviceState())
     : Promise.resolve(null);
   const [
-    [_ompPkgText, _configText],
+    [_ompPkgText, configText],
     [_cavemanIndexText, _rtkIndexText, _updaterIndexText, ponytailPkgText],
     [
       cavemanRuleText,
@@ -347,6 +355,11 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         true,
       );
     } else {
+      // A present entry can still name another copy of the CLI (registry, old checkout).
+      // The launcher differs, not necessarily the copy: a moved bun or a source-vs-dist entry
+      // reads the same way, so the row names the symptom and the repair.
+      if (tersioMcpStale(host.id))
+        warnLine(`${host.label} MCP`, `${mcpScope}launcher differs from this CLI — run: tersio doctor --fix mcp`);
       const missingPath = tersioMcpMissingPath(host.id);
       if (missingPath)
         warnLine(
@@ -455,6 +468,75 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const headroomVersion = headroomVersionRaw?.match(/version\s+(\S+)/)?.[1] ?? headroomVersionRaw ?? '';
   if (headroomBin !== null) check('Headroom binary', true, headroomVersion);
   else console.log('  —  Headroom: not installed · optional: pip install "headroom-ai[all]", then /headroom on');
+  // Who compresses a litellm model. Native models are never part of this decision.
+  const litellmPolicy = effectiveLitellmCompression();
+  // The probe phase already read config.yml, and it guards the profile the same way.
+  // A missing config.yml is not an unreadable one: nothing is configured, so no role is unknown.
+  // A missing config.yml is not an unreadable one: only the second makes every role unknown.
+  const ompConfigFile = ompDir ? path.join(ompDir, 'config.yml') : null;
+  const configUnreadable = ompConfigFile !== null && configText === null && existsSync(ompConfigFile);
+  const litellmRoles = configText === null ? (configUnreadable ? null : []) : litellmRoleIds(configText);
+  // A machine that never touched the feature gets no row: doctor's silence is its "nothing to see".
+  const litellmUsed = litellmPolicy !== 'local' || litellmRoles === null || litellmRoles.length > 0;
+  if (litellmUsed)
+    check(
+      'LiteLLM compression',
+      true,
+      `policy ${litellmPolicy} · litellm roles: ${
+        litellmRoles === null ? 'unknown (no readable scalar role)' : litellmRoles.length ? litellmRoles.join(', ') : 'none'
+      }`,
+    );
+  // A policy this file cannot verify is the state a boolean would hide.
+  if (litellmPolicy === 'gateway' && litellmRoles === null)
+    warnLine(
+      'LiteLLM compression',
+      configUnreadable
+        ? `policy gateway, but ${ompConfigFile} could not be read, so the roles this policy owns are unknown`
+        : 'policy gateway, but no litellm role could be read from config.yml, so this policy may own nothing',
+    );
+  // Only a configured gateway has keys to check and processes to report; an absent config keeps the rows quiet.
+  const gatewaySettings = litellmGatewaySettings();
+  const gatewayConfigured = existsSync(gatewaySettings.configFile);
+  if (gatewayConfigured) {
+    const gatewayText = (await readTextIfExists(gatewaySettings.configFile)) ?? '';
+    const configProblems = validateGatewayConfig(gatewayText, gatewaySettings.compressorPort);
+    if (configProblems.length > 0) warnLine('LiteLLM config', configProblems.join('; '));
+  }
+  // An enabled gateway is reported even without a config file: that state cannot start, and the
+  // missing file is the diagnosis. Nothing was enabled, so there is nothing to report.
+  if (gatewaySettings.enabled || gatewayConfigured) {
+    const stack = await gatewayStatus();
+    const stackUp = stack.gatewayUp && stack.compressorUp;
+    const stackState = `${stack.gatewayUp ? 'up' : 'down'} proxy / ${stack.compressorUp ? 'up' : 'down'} compressor`;
+    if (gatewaySettings.enabled) {
+      if (!gatewayConfigured) {
+        check('LiteLLM gateway', false, `enabled, but the config is missing at ${gatewaySettings.configFile} — run: tersio litellm init`);
+      } else if (stackUp) {
+        check('LiteLLM gateway', true, stackState);
+      } else if (litellmPolicy !== 'gateway') {
+        // `start` refuses under this policy, so the fix that cannot work is not the one to print;
+        // a leftover process still needs its stop first, whatever the policy says.
+        const leftover = stack.gatewayUp || stack.compressorUp ? 'tersio litellm stop, then ' : '';
+        check(
+          'LiteLLM gateway',
+          false,
+          `${stackState} — enabled, but the ${litellmPolicy} policy refuses start: ${leftover}tersio litellm disable, or tersio litellm policy gateway then start`,
+        );
+      } else {
+        // `start` refuses a half-up stack until the leftover process is gone, so name that first.
+        check('LiteLLM gateway', false, `${stackState} — stop it, then start: tersio litellm stop && tersio litellm start`);
+      }
+    } else if (!stack.gatewayUp && !stack.compressorUp) {
+      // Only both down is "nothing listening": one answering half is a partial stack, reported below.
+      // Under the gateway policy this is not optional: nothing answers, so those models fail.
+      if (litellmGatewayWanted())
+        warnLine('LiteLLM gateway', `stopped, nothing listening (${stackState}) while the policy is gateway — litellm models fail closed; run: tersio litellm enable`, true);
+      else console.log(`  —  LiteLLM gateway: stopped, nothing listening (${stackState}) · optional: tersio litellm enable`);
+    } else {
+      // A stack answering while disabled was started by hand; the flag is what disagrees.
+      console.log(`  —  LiteLLM gateway: disabled, but something answers (${stackState}) · tersio litellm enable, or stop it`);
+    }
+  }
   // CodeGraph is on by default, so a missing bundle is a warning: the index it builds is the feature.
   const codegraphVersion = installedCodegraphVersion();
   const graphOn = CODEGRAPH_HOSTS.some((name) => readCodegraphDefault(name) === 'on');
@@ -554,7 +636,7 @@ function fixScope(): FixTarget | null {
 }
 
 function checkFixScope(raw: string): FixTarget {
-  const valid: FixTarget[] = ['extensions', 'registrations', 'rtk', 'ponytail', 'cli', 'service', 'headroom'];
+  const valid: FixTarget[] = ['extensions', 'registrations', 'rtk', 'ponytail', 'cli', 'service', 'headroom', 'mcp'];
   if (!valid.includes(raw as FixTarget)) {
     console.error(`[fail] Invalid --fix scope: ${raw}. Valid: ${valid.join(', ')}`);
     process.exit(1);
@@ -672,6 +754,7 @@ async function runDoctorFix(tally: DoctorSummary, scoped: FixTarget | null): Pro
           label: 'Headroom proxy',
           hint: 'reuse a healthy proxy or start one without stopping existing proxies',
         },
+        { value: 'mcp', label: 'MCP entry path', hint: 'point an existing Tersio MCP entry at this CLI' },
         { value: 'service', label: 'OpenCode service', hint: 'stop an orphaned serve process, then start it' },
       ],
       'all',

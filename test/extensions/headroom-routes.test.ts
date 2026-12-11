@@ -550,7 +550,7 @@ test('route inspection checks other OMP profiles and propagates invalid profile 
     }
   }));
 
-test('residual OMP profiles block proxy starts, even without a live proxy or a requested upstream', () =>
+test('static OMP routes strand other hosts only on a real upstream mismatch', () =>
   withHome((home) => {
     vi.stubEnv('PI_CODING_AGENT_DIR', path.join(home, '.omp', 'agent'));
     vi.stubEnv('PI_CONFIG_DIR', '.omp');
@@ -558,12 +558,21 @@ test('residual OMP profiles block proxy starts, even without a live proxy or a r
     const dir = path.join(home, '.omp', 'profiles', 'work', 'agent');
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'models.yml'), 'providers:\n  fallback:\n    baseUrl: http://127.0.0.1:8787/v1\n');
-    for (const live of [null, {}, { openai: 'https://other.example/v1' }]) {
-      expect(headroomRestartConflict('pi', {}, live)).toContain('existing OMP routes');
-    }
+    // No live proxy: nothing repoints, so a Pi start proceeds on its own config.
+    expect(headroomRestartConflict('pi', {}, null)).toBeNull();
+    expect(headroomRestartConflict('pi', { openai: 'https://other.example/v1' }, null)).toBeNull();
+    // A matching live upstream strands nobody, whatever the static OMP routes say.
+    expect(
+      headroomRestartConflict('pi', { openai: 'https://other.example/v1' }, { openai: 'https://other.example/v1' }),
+    ).toBeNull();
+    expect(headroomRestartConflict('pi', {}, { openai: 'https://other.example/v1' })).toBeNull();
+    // A repoint strands the static OMP routes like any durable route.
+    expect(
+      headroomRestartConflict('pi', { openai: 'https://other.example/v1' }, { openai: 'https://live.example/v1' }),
+    ).toContain('omp');
   }));
 
-test('dashboard refuses runtime and route starts but still restores an OMP route', async () => {
+test('dashboard starts runtime and route beside static OMP routes but still restores an OMP route', async () => {
   await withHome(async (home) => {
     vi.stubEnv('PI_CODING_AGENT_DIR', path.join(home, '.omp', 'agent'));
     vi.stubEnv('PI_CONFIG_DIR', '.omp');
@@ -591,9 +600,10 @@ test('dashboard refuses runtime and route starts but still restores an OMP route
     await request('/api/headroom/runtime');
     body = { name: 'pi', on: true };
     await request('/api/headroom/route');
-    expect(ensureRuntime).not.toHaveBeenCalled();
-    expect(responses[0].body.error).toContain('existing OMP routes');
-    expect(responses[1].body.error).toContain('existing OMP routes');
+    // A static OMP route no longer blocks a Pi start; only a real repoint strands it.
+    expect(ensureRuntime).toHaveBeenCalled();
+    expect(responses[0].body.ok).toBe(true);
+    expect(responses[1].body.error ?? '').not.toContain('existing OMP routes');
     body = { name: 'omp', on: false };
     await request('/api/headroom/route');
     expect(responses[2].body.ok).toBe(true);

@@ -529,7 +529,6 @@ async function stepCodegraph(extDir: string, options: InstallOptions): Promise<v
 
 // The model rides inside the shared trim-2 modules as embedded data; the install only copies files.
 async function stepTrim2(extDir: string, options: InstallOptions): Promise<void> {
-  if (!options.quiet) reportLine('optional', '✂️ Trim-2 — query-aware tool-output trimmer');
   await copySources(extDir, filesUnder('trim2'), 'trim2/index.ts', options);
 }
 

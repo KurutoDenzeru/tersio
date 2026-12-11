@@ -76,11 +76,37 @@ test('doctor reports MISSING components against an empty home', () => {
     expect(result.stdout).toMatch(/Summary: \d+ checks — ✅ \d+ ok, ⚠️ \d+ warn, ❌ \d+ missing/);
     expect(result.stdout, 'no host installed, so no per-host extension rows').not.toMatch(/Caveman extension/);
     // The removed surfaces stay gone: no home row, no extension tree section, no prices feed.
-    for (const gone of ['Home: ok', 'Extensions & plugins', 'Extension tree', 'Usage & records', 'Prices feed']) {
+    for (const gone of ['Home: ok', 'Extensions & plugins', 'Extension tree', 'Usage & records', 'Prices feed', 'LiteLLM compression']) {
       expect(result.stdout).not.toContain(gone);
     }
     expect(result.stdout).not.toMatch(/Tersio CLI/);
     expect(result.stdout).not.toMatch(/available — run tersio update/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('doctor names the LiteLLM roles that exist, and stays silent when none do', () => {
+  const home = missingHome();
+  try {
+    const agentDir = path.join(home, '.omp', 'agent');
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(
+      path.join(agentDir, 'config.yml'),
+      'modelRoles:\n  tiny: litellm/coding-gw\n  main: openai-codex/gpt-6.2-sol\n',
+      'utf8',
+    );
+    const result = spawnSync(process.execPath, [installer, 'doctor'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 15000,
+      env: doctorEnv(home, { PATH: path.join(home, 'empty-bin') }),
+    });
+    expect(result.status, result.stderr).toBe(0);
+    // The positive branch: a litellm role is the only reason this row exists at all.
+    expect(result.stdout).toContain('LiteLLM compression');
+    expect(result.stdout).toContain('tiny: litellm/coding-gw');
+    expect(result.stdout).not.toContain('main: openai-codex/gpt-6.2-sol');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

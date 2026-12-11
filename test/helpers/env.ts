@@ -1,8 +1,11 @@
 // A temp HOME keeps spawned CLI writes away from the real agent trees.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { vi } from 'vitest';
 
 import { sqliteAvailable } from '../../extensions/shared/sqlite.ts';
 
@@ -92,7 +95,8 @@ export function withHome<T>(fn: (home: string) => T): T {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
-    rmSync(home, { recursive: true, force: true });
+    // A spawned child can still hold a copied binary on Windows; the sibling helper retries for the same reason.
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   };
   try {
     const out = fn(home);
@@ -104,4 +108,37 @@ export function withHome<T>(fn: (home: string) => T): T {
     cleanup();
     throw err;
   }
+}
+
+/** Run a CLI command with captured stdout, stderr, and exit code. */
+export async function quietly(
+  run: () => Promise<void>,
+): Promise<{ out: string[]; err: string[]; code: number | undefined }> {
+  const out: string[] = [];
+  const err: string[] = [];
+  const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    out.push(args.join(' '));
+  });
+  const error = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+    err.push(args.join(' '));
+  });
+  const previous = process.exitCode;
+  process.exitCode = undefined;
+  try {
+    await run();
+    return { out, err, code: process.exitCode };
+  } finally {
+    log.mockRestore();
+    error.mockRestore();
+    process.exitCode = previous;
+  }
+}
+
+/** A free loopback port from an ephemeral listen. */
+export async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
 }

@@ -29,6 +29,8 @@ website
 /.idea/
 /.codegraph/
 /.claude/
+# A bun run whose HOME pointed at the checkout writes its transpile cache here.
+/.bun/
 
 # Generated graphify reports, ~136MB of local analysis output
 graphify-out/

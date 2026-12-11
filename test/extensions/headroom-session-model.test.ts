@@ -310,7 +310,7 @@ test('an existing OMP route prevents the session gateway from binding its port',
 });
 
 test.each(['session_start', 'before_provider_request'])(
-  'a non-OMP %s never starts a proxy while an OMP fallback is routed',
+  'a non-OMP %s starts the proxy beside static OMP routes',
   async (event) => {
     await fixture(async (dir) => {
       vi.stubEnv('TERSIO_HEADROOM_BIN', fakeExecutable(path.join(dir, 'bin'), 'headroom', 'exit 0', 'exit /b 0'));
@@ -324,8 +324,8 @@ test.each(['session_start', 'before_provider_request'])(
         await headroomExtension({ hostId: 'pi', on });
         const ctx: ExtensionCtx = { model: proxied, models: { current: () => proxied } };
         await on.mock.calls.find(([name]) => name === event)![1]({}, ctx);
-        expect(ensure).not.toHaveBeenCalled();
-        expect(stderr).toHaveBeenCalledWith(expect.stringContaining('existing OMP routes'));
+        expect(ensure).toHaveBeenCalled();
+        expect(stderr).not.toHaveBeenCalledWith(expect.stringContaining('existing OMP routes'));
       } finally {
         ensure.mockRestore();
         live.mockRestore();
