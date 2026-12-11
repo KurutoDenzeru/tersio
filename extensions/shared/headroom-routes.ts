@@ -792,20 +792,20 @@ function forwardsOf(live: HeadroomUpstreams, dialects: UpstreamDialect[]): strin
   return dialects.map((dialect) => `${dialect} traffic to ${liveUpstream(live, dialect)}`).join(' and ');
 }
 
-/** Refuse starts that could expose residual OMP routes, or repointing that would strand another agent. */
+/** Refuse repointing that would strand another agent. Static OMP routes count like durable routes. */
 export function headroomRestartConflict(
   host: string,
   wanted: HeadroomUpstreams,
   live: HeadroomUpstreams | null,
 ): string | null {
-  if (ompRoutedModelsFiles().length > 0) {
-    return `${host}: Headroom proxy not started because existing OMP routes may send prompts and credentials to an unverified upstream. Restore the original OMP endpoints first.`;
-  }
   if (live === null) return null;
   const mismatched = upstreamMismatches(wanted, live);
-  // A gateway host names its upstream per request, so a proxy restart cannot strand it.
-  const others =
-    mismatched.length > 0 ? headroomRoutedHosts(host).filter((id) => hostCap(id)?.headroomGateway !== true) : [];
+  if (mismatched.length === 0) return null;
+  // A gateway host names its upstream per request, so a proxy restart cannot strand its own models.
+  // Static OMP routes in models files name the proxy port directly, so they strand like durable routes.
+  const others = headroomRoutedHosts(host).filter(
+    (id) => id !== host && (id === 'omp' || hostCap(id)?.headroomGateway !== true),
+  );
   if (others.length === 0) return null;
   return `${host}: the running Headroom forwards ${forwardsOf(live, mismatched)}; repointing it would break ${others.join(', ')}.`;
 }
