@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import net from 'node:net';
 import path from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { withHome } from '../helpers/env.ts';
+import { freePort, quietly, withHome } from '../helpers/env.ts';
 import { runLitellm } from '../../cli/litellm.ts';
 import {
   argvIs,
@@ -22,27 +22,6 @@ const COMPRESSOR = 8792;
 function writeConfig(file: string, text: string): void {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, text, 'utf8');
-}
-
-async function quietly(run: () => Promise<void>): Promise<{ out: string[]; err: string[]; code: number | undefined }> {
-  const out: string[] = [];
-  const err: string[] = [];
-  const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
-    out.push(args.join(' '));
-  });
-  const error = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
-    err.push(args.join(' '));
-  });
-  const previous = process.exitCode;
-  process.exitCode = undefined;
-  try {
-    await run();
-    return { out, err, code: process.exitCode };
-  } finally {
-    log.mockRestore();
-    error.mockRestore();
-    process.exitCode = previous;
-  }
 }
 
 test('the template is valid, and each unsafe key is refused by name', () => {
@@ -355,15 +334,6 @@ require('node:http').createServer((_req, res) => { res.writeHead(200); res.end('
       chmodSync(file, 0o755);
       return file;
     };
-    const freePort = (): Promise<number> =>
-      new Promise((resolve, reject) => {
-        const server = net.createServer();
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', () => {
-          const { port } = server.address() as net.AddressInfo;
-          server.close(() => resolve(port));
-        });
-      });
     const gatewayPort = await freePort();
     let compressorPort = await freePort();
     while (compressorPort === gatewayPort) compressorPort = await freePort();

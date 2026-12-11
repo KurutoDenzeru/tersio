@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { gatewayStateFile, litellmGatewaySettings } from '../../extensions/shared/litellm-runtime.ts';
 import path, { dirname } from 'node:path';
-import { withHome } from '../helpers/env.ts';
+import { freePort, quietly, withHome } from '../helpers/env.ts';
 import { runLitellm } from '../../cli/litellm.ts';
 import {
   readHeadroomDefault,
@@ -22,27 +22,6 @@ function settingsFile(home: string): string {
 
 function stored(home: string): Record<string, unknown> {
   return JSON.parse(readFileSync(settingsFile(home), 'utf8')) as Record<string, unknown>;
-}
-
-async function quietly(run: () => Promise<void>): Promise<{ out: string[]; err: string[]; code: number | undefined }> {
-  const out: string[] = [];
-  const err: string[] = [];
-  const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
-    out.push(args.join(' '));
-  });
-  const error = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
-    err.push(args.join(' '));
-  });
-  const previous = process.exitCode;
-  process.exitCode = undefined;
-  try {
-    await run();
-    return { out, err, code: process.exitCode };
-  } finally {
-    log.mockRestore();
-    error.mockRestore();
-    process.exitCode = previous;
-  }
 }
 
 test('a write never copies legacy OMP plugin settings into the Tersio store', async () => {
@@ -133,14 +112,6 @@ test('policy writes the shared key, and --host writes only that host section', a
     expect(readLitellmCompression()).toBe('gateway');
   });
 });
-
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const port = (server.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
 
 test('an unknown policy is refused and writes nothing', async () => {
   await withHome(async (home) => {

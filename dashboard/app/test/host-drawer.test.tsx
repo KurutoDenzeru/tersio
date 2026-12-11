@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import type { ComponentProps } from "react"
 import { afterEach, expect, test, vi } from "vitest"
 import { HeadroomDrawer, HostDrawer } from "../src/components/agents/how-to-node-ui"
 import { ModeBanner, type ModeState } from "../src/components/agents/shell"
@@ -8,26 +9,62 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+const HOST_STATE = { installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }
+
+const BASE_MODES: ModeState = {
+  comboDefault: "off",
+  comboLevel: "off",
+  cavemanDefault: "off",
+  rtkDefault: false,
+  ponytailDefault: "off",
+  pstackDefault: "off",
+  headroomDefault: "off",
+  codegraphDefault: "off",
+  codegraphSync: "live",
+}
+
+function renderHostDrawer(overrides: Partial<ComponentProps<typeof HostDrawer>> = {}) {
+  return render(
+    <HostDrawer
+      node="host-omp"
+      open
+      onOpenChange={() => { }}
+      modes={null}
+      hostState={HOST_STATE}
+      loaded
+      busy={null}
+      onSet={() => { }}
+      onHostAction={() => { }}
+      onSaved={() => { }}
+      {...overrides}
+    />,
+  )
+}
+
+function renderHeadroomDrawer(overrides: Partial<ComponentProps<typeof HeadroomDrawer>> = {}) {
+  return render(
+    <HeadroomDrawer
+      open
+      onOpenChange={() => { }}
+      modes={null}
+      hostState={HOST_STATE}
+      loaded
+      busy={null}
+      onSet={() => { }}
+      onHostAction={() => { }}
+      onSaved={() => { }}
+      {...overrides}
+    />,
+  )
+}
+
 test("the OMP drawer explains the session-only gateway and owns its Headroom switch", async () => {
   const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ({
     ok: true,
     json: async () => (init?.method === "POST" ? { ok: true } : { headroomDefault: "on", hosts: {} }),
   }))
   vi.stubGlobal("fetch", fetchMock)
-  render(
-    <HostDrawer
-      node="host-omp"
-      open
-      onOpenChange={() => { }}
-      modes={null}
-      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
-      loaded
-      busy={null}
-      onSet={() => { }}
-      onHostAction={() => { }}
-      onSaved={() => { }}
-    />,
-  )
+  renderHostDrawer()
 
   const title = await screen.findByText("Headroom for OMP is session-only")
   const alert = title.closest('[role="alert"]')?.textContent
@@ -46,17 +83,7 @@ test("the OMP drawer explains the session-only gateway and owns its Headroom swi
 })
 
 test("shared Headroom default does not promise that OMP sessions or proxy routes are off", async () => {
-  const modes: ModeState = {
-    comboDefault: "off",
-    comboLevel: "off",
-    cavemanDefault: "off",
-    rtkDefault: false,
-    ponytailDefault: "off",
-    pstackDefault: "off",
-    headroomDefault: "on",
-    codegraphDefault: "on",
-    codegraphSync: "live",
-  }
+  const modes: ModeState = { ...BASE_MODES, headroomDefault: "on", codegraphDefault: "on" }
   vi.stubGlobal("ResizeObserver", class {
     observe() { }
     disconnect() { }
@@ -73,19 +100,7 @@ test("shared Headroom default does not promise that OMP sessions or proxy routes
     ok: true,
     json: async () => ({ headroom: { present: true }, targets: [] }),
   })))
-  render(
-    <HeadroomDrawer
-      open
-      onOpenChange={() => { }}
-      modes={modes}
-      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
-      loaded
-      busy={null}
-      onSet={() => { }}
-      onHostAction={() => { }}
-      onSaved={() => { }}
-    />,
-  )
+  renderHeadroomDrawer({ modes })
   expect(screen.getByText("Shared session default")).toBeTruthy()
   const note = screen.getByText(/This is a default, not the current session state/).textContent
   expect(note).toContain("session-only transport")
@@ -106,20 +121,7 @@ test.each([false, true])("an older rejected save cannot roll back a newer repeat
     }
     return Promise.resolve({ ok: true, json: async () => ({ cavemanDefault: saved, hosts: {} }) })
   }))
-  render(
-    <HostDrawer
-      node="host-omp"
-      open
-      onOpenChange={() => { }}
-      modes={null}
-      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
-      loaded
-      busy={null}
-      onSet={() => { }}
-      onHostAction={() => { }}
-      onSaved={onSaved}
-    />,
-  )
+  renderHostDrawer({ onSaved })
 
   const select = await screen.findByRole("combobox", { name: "Caveman default for omp" })
   await waitFor(() => expect(select.hasAttribute("disabled")).toBe(false))
@@ -160,19 +162,7 @@ test.each([false, true])("OMP route switch permits only restoration (routed: %s)
     }
   })
   vi.stubGlobal("fetch", fetchMock)
-  render(
-    <HeadroomDrawer
-      open
-      onOpenChange={() => { }}
-      modes={null}
-      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
-      loaded
-      busy={null}
-      onSet={() => { }}
-      onHostAction={() => { }}
-      onSaved={() => { }}
-    />,
-  )
+  renderHeadroomDrawer()
 
   await screen.findByText("OMP")
   const route = screen.queryByRole("switch", { name: "Route OMP through headroom" })
@@ -216,29 +206,7 @@ test("with the shared default off, the OMP row explains it instead of leaking th
         }
         : { headroom: { present: true }, targets: [] },
   })))
-  render(
-    <HeadroomDrawer
-      open
-      onOpenChange={() => { }}
-      modes={{
-        comboDefault: "off",
-        comboLevel: "off",
-        cavemanDefault: "off",
-        rtkDefault: false,
-        ponytailDefault: "off",
-        pstackDefault: "off",
-        headroomDefault: "off",
-        codegraphDefault: "off",
-        codegraphSync: "live",
-      }}
-      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
-      loaded
-      busy={null}
-      onSet={() => { }}
-      onHostAction={() => { }}
-      onSaved={() => { }}
-    />,
-  )
+  renderHeadroomDrawer({ modes: BASE_MODES })
   const badge = await screen.findByText("off")
   expect(badge.title).toContain("shared session default is off")
   expect(badge.title).not.toContain("ENOENT")
@@ -270,32 +238,9 @@ function renderOmpRow(modes: ModeState, detail: string) {
         }
         : { headroom: { present: true }, targets: [] },
   })))
-  render(
-    <HeadroomDrawer
-      open
-      onOpenChange={() => { }}
-      modes={modes}
-      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
-      loaded
-      busy={null}
-      onSet={() => { }}
-      onHostAction={() => { }}
-      onSaved={() => { }}
-    />,
-  )
+  renderHeadroomDrawer({ modes })
 }
 
-const BASE_MODES: ModeState = {
-  comboDefault: "off",
-  comboLevel: "off",
-  cavemanDefault: "off",
-  rtkDefault: false,
-  ponytailDefault: "off",
-  pstackDefault: "off",
-  headroomDefault: "off",
-  codegraphDefault: "off",
-  codegraphSync: "live",
-}
 
 test("an OMP-only override names itself in both directions", async () => {
   // OMP's own section says on while the shared default says off: the badge is on, and the
@@ -344,29 +289,7 @@ test("a missing Headroom binary is not reported as session-only compression", as
         }
         : { headroom: { present: false }, targets: [] },
   })))
-  render(
-    <HeadroomDrawer
-      open
-      onOpenChange={() => { }}
-      modes={{
-        comboDefault: "off",
-        comboLevel: "off",
-        cavemanDefault: "off",
-        rtkDefault: false,
-        ponytailDefault: "off",
-        pstackDefault: "off",
-        headroomDefault: "on",
-        codegraphDefault: "off",
-        codegraphSync: "live",
-      }}
-      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
-      loaded
-      busy={null}
-      onSet={() => { }}
-      onHostAction={() => { }}
-      onSaved={() => { }}
-    />,
-  )
+  renderHeadroomDrawer({ modes: { ...BASE_MODES, headroomDefault: "on" } })
   // The default is on, but without the binary nothing compresses: the badge must not claim it does.
   expect(await screen.findByText("off")).toBeTruthy()
   expect(screen.queryByText("session only")).toBeNull()
@@ -384,19 +307,7 @@ test("the drawer never invents a proxy port the server did not report", async ()
         ? { endpoint: "http://127.0.0.1:8787/", targets: [] }
         : { headroom: { present: true }, targets: [] },
   })))
-  render(
-    <HeadroomDrawer
-      open
-      onOpenChange={() => { }}
-      modes={null}
-      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
-      loaded
-      busy={null}
-      onSet={() => { }}
-      onHostAction={() => { }}
-      onSaved={() => { }}
-    />,
-  )
+  renderHeadroomDrawer()
   // The endpoint still shows, but no port is printed: a fallback would be a number nobody measured.
   expect(await screen.findByText("http://127.0.0.1:8787/v1")).toBeTruthy()
   expect(screen.queryByText("8787")).toBeNull()
@@ -408,17 +319,7 @@ test("the OMP row says session only, and the drawer states both proxy ports", as
     observe() { }
     disconnect() { }
   })
-  const modes: ModeState = {
-    comboDefault: "off",
-    comboLevel: "off",
-    cavemanDefault: "off",
-    rtkDefault: false,
-    ponytailDefault: "off",
-    pstackDefault: "off",
-    headroomDefault: "on",
-    codegraphDefault: "on",
-    codegraphSync: "live",
-  }
+  const modes: ModeState = { ...BASE_MODES, headroomDefault: "on", codegraphDefault: "on" }
   vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
     ok: true,
     json: async () =>
@@ -442,19 +343,7 @@ test("the OMP row says session only, and the drawer states both proxy ports", as
         }
         : { headroom: { present: true }, targets: [] },
   })))
-  render(
-    <HeadroomDrawer
-      open
-      onOpenChange={() => { }}
-      modes={modes}
-      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
-      loaded
-      busy={null}
-      onSet={() => { }}
-      onHostAction={() => { }}
-      onSaved={() => { }}
-    />,
-  )
+  renderHeadroomDrawer({ modes })
   // A durable route is disabled for OMP by design; the row must not read as "compression off".
   const badge = await screen.findByText("session only")
   // The paragraph must not describe a switch OMP does not have.
@@ -487,19 +376,7 @@ test("a gateway policy with the stack down reads fail closed, not compressed", a
         }
         : { headroom: { present: true }, targets: [] },
   })))
-  render(
-    <HeadroomDrawer
-      open
-      onOpenChange={() => { }}
-      modes={null}
-      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
-      loaded
-      busy={null}
-      onSet={() => { }}
-      onHostAction={() => { }}
-      onSaved={() => { }}
-    />,
-  )
+  renderHeadroomDrawer()
   // The policy alone is not the owner: with the compressor down, the guardrail fails closed.
   expect(await screen.findByText(/fail closed: the policy is gateway but the stack is not answering/)).toBeTruthy()
   // The health suffix still names which half is down, and the claim it replaces is gone.
@@ -524,19 +401,7 @@ test("a running gateway under the local policy is reported as two owners, not on
         }
         : { headroom: { present: true }, targets: [] },
   })))
-  render(
-    <HeadroomDrawer
-      open
-      onOpenChange={() => { }}
-      modes={null}
-      hostState={{ installed: { omp: true }, present: { omp: true }, versions: {}, modeVersions: {} }}
-      loaded
-      busy={null}
-      onSet={() => { }}
-      onHostAction={() => { }}
-      onSaved={() => { }}
-    />,
-  )
+  renderHeadroomDrawer()
   // `enable` refuses under local, so this state means both compress the same models.
   expect(await screen.findByText(/again by the running guardrail/)).toBeTruthy()
 })

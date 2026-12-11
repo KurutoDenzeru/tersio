@@ -96,6 +96,11 @@ export async function runLitellm(argv: string[]): Promise<void> {
   const hostFlag = host ? ` --host ${host}` : '';
   const gatewayWanted = () =>
     host ? readLitellmCompression(host) === 'gateway' : litellmGatewayWanted();
+  const startGate = (why: string): boolean => {
+    if (gatewayWanted()) return true;
+    fail(`set the policy first: tersio litellm policy gateway${hostFlag} (${why})`);
+    return false;
+  };
 
   if (verb === 'status') {
     await printStatus(host);
@@ -204,12 +209,7 @@ export async function runLitellm(argv: string[]): Promise<void> {
 
   if (verb === 'enable') {
     // The guardrail must be the owner; enabling it under `local` compresses every litellm request twice.
-    if (!gatewayWanted()) {
-      fail(
-        `set the policy first: tersio litellm policy gateway${hostFlag} (otherwise both sides compress the same request)`,
-      );
-      return;
-    }
+    if (!startGate('otherwise both sides compress the same request')) return;
     const started = await startStack();
     if (!started.ok) {
       fail(started.detail);
@@ -223,10 +223,7 @@ export async function runLitellm(argv: string[]): Promise<void> {
   if (verb === 'start') {
     // Same invariant as `enable`: a managed stack only runs while the gateway owns compression,
     // or its guardrail would compress under `off` and compress twice under `local`.
-    if (!gatewayWanted()) {
-      fail(`set the policy first: tersio litellm policy gateway${hostFlag} (otherwise the guardrail and the session disagree)`);
-      return;
-    }
+    if (!startGate('otherwise the guardrail and the session disagree')) return;
     const started = await startStack();
     if (!started.ok) fail(started.detail);
     else console.log(`LiteLLM gateway: ${started.detail}`);
