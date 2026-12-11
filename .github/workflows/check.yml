@@ -1,0 +1,78 @@
+name: Check
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      # Windows extracts 134 MB into ~/.bun/install/cache in about 100s, largely
+      # small-file writes, and the installed trees below already cover it. The
+      # Linux legs keep it: there the same archive lands in about 5s.
+      - name: Cache Bun packages
+        if: runner.os != 'Windows'
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: >-
+            bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock',
+            'dashboard/app/bun.lock', '.bun-version') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+      # Linking, not downloading, dominates Windows time, so the installed
+      # trees are cached directly. restore-keys keeps a lockfile change to an
+      # incremental install instead of a cold one.
+      - name: Cache installed packages
+        if: runner.os == 'Windows'
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            dashboard/app/node_modules
+          key: >-
+            modules-${{ runner.os }}-${{ hashFiles('bun.lock',
+            'dashboard/app/bun.lock', '.bun-version') }}
+          restore-keys: modules-${{ runner.os }}-
+      # Both trees, once. build:dashboard installs the app tree itself, and a
+      # second install of an already-installed tree is the only reason it would
+      # appear to cost anything here.
+      - name: Install
+        run: |
+          bun install --frozen-lockfile
+          bun install --cwd dashboard/app --frozen-lockfile
+      # Lint rides the ubuntu leg instead of a job of its own: the job cost
+      # 65s of setup for a 2s lint, and the install here is already paid.
+      - name: Lint
+        if: inputs.os == 'ubuntu-26.04'
+        run: bun run lint
+      # The layout suite needs POSIX pty/termios, so pyte installs on Linux
+      # only; it self-skips elsewhere.
+      - name: Install pyte
+        if: runner.os == 'Linux'
+        # Pinned: upstream releases cannot break the layout suite.
+        run: python3 -m pip install --quiet pyte==0.8.2
+      # Windows builds the dashboard too: the export and drawer tests read
+      # the single-file bundle, so skipping it only moves the failure into the
+      # suite.
+      # root tsc emits dist/tersio.js, which the suite spawns; it is the build,
+      # not a separate type-check, so every platform runs it.
+      - name: Type-check and test
+        if: runner.os == 'Windows'
+        run: bunx tsc && bun run build:dashboard && bun run test
+      - name: Build and test
+        if: runner.os != 'Windows'
+        run: bun run build && bun run test
