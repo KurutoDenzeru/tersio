@@ -12,6 +12,12 @@ on:
           Publishing)
         type: boolean
         default: false
+      ref:
+        description: >-
+          Git tag or branch to build and pack. An empty
+          value builds the ref that triggered the workflow.
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -24,6 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       # The release packs with the Bun the lockfile was frozen against.
       # A different Bun can break --frozen-lockfile on a future major.
