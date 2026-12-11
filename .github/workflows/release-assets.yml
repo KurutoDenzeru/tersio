@@ -18,6 +18,12 @@ on:
           value builds the ref that triggered the workflow.
         type: string
         default: ''
+      tag:
+        description: >-
+          npm dist-tag for the publish step. The push
+          event and an empty value both use latest.
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -74,4 +80,8 @@ jobs:
             "
       - name: Publish package
         if: github.event_name == 'push' || inputs.publish
-        run: npm publish tersio-npm.tgz --access public --provenance
+        env:
+          NPM_TAG: ${{ inputs.tag || 'latest' }}
+        run: >-
+          npm publish tersio-npm.tgz --access public
+          --provenance --tag "$NPM_TAG"
