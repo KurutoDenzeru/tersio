@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      windows: ${{ steps.filter.outputs.windows }}
       macos: ${{ steps.scope.outputs.macos }}
     steps:
       - uses: actions/checkout@v7
@@ -37,105 +38,61 @@ jobs:
               - '!**/*.md'
               - '!docs/**'
               - '!LICENSE'
+            windows:
+              - 'cli/**'
+              - 'extensions/**'
+              - 'test/helpers/**'
+              - '.github/workflows/ci.yml'
+              - 'bun.lock'
+              - 'dashboard/app/bun.lock'
+              - '.bun-version'
       # The marker must stand alone on a line. A PR that merely documents it,
       # like the one that introduced this gate, would otherwise opt itself in.
       - id: scope
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          if printf '%s' "$PR_BODY" | grep -qxF '[ci-macos]'; then
+          if grep -qxF '[ci-macos]' <<< "$PR_BODY"; then
             echo 'macos=true' >> "$GITHUB_OUTPUT"
           else
             echo 'macos=false' >> "$GITHUB_OUTPUT"
           fi
 
   check:
-    needs: changes
-    # A merge commit from a pull request already ran this exact tree on the PR,
-    # so the post-merge run only repeats it. Direct pushes, local branch merges,
-    # and force pushes still run: their message does not match the PR prefix.
-    # This repo merges with "Merge pull request #N from ...", so the test is
-    # exact; a squash merge falls through to a run, which is the safe side.
+    name: check (ubuntu-26.04)
     if: >-
       needs.changes.outputs.code == 'true' &&
+      !github.event.pull_request.draft &&
       !(github.event_name == 'push' &&
         startsWith(github.event.head_commit.message, 'Merge pull request #'))
-    name: check (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # The arm leg is the project's only linux/arm64 coverage. The
-        # 26.04 labels are GA on GitHub (changelog 2026-09-17).
-        # Windows is on every run: it is the leg that catches drive-letter
-        # paths and locked-file teardown, and it used to run only after merge.
-        os:
-          - ubuntu-26.04
-          - ubuntu-26.04-arm
-          - windows-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      # Windows extracts 134 MB into ~/.bun/install/cache in about 100s, largely
-      # small-file writes, and the installed trees below already cover it. The
-      # Linux legs keep it: there the same archive lands in about 5s.
-      - name: Cache Bun packages
-        if: runner.os != 'Windows'
-        uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: >-
-            bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock',
-            'dashboard/app/bun.lock', '.bun-version') }}
-          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
-      # Linking, not downloading, dominates Windows time, so the installed
-      # trees are cached directly. restore-keys keeps a lockfile change to an
-      # incremental install instead of a cold one.
-      - name: Cache installed packages
-        if: runner.os == 'Windows'
-        uses: actions/cache@v6
-        with:
-          path: |
-            node_modules
-            dashboard/app/node_modules
-          key: >-
-            modules-${{ runner.os }}-${{ hashFiles('bun.lock',
-            'dashboard/app/bun.lock', '.bun-version') }}
-          restore-keys: modules-${{ runner.os }}-
-      # Both trees, once. build:dashboard installs the app tree itself, and a
-      # second install of an already-installed tree is the only reason it would
-      # appear to cost anything here.
-      - name: Install
-        run: |
-          bun install --frozen-lockfile
-          bun install --cwd dashboard/app --frozen-lockfile
-      # Lint rides the ubuntu leg instead of a job of its own: the job cost
-      # 65s of setup for a 2s lint, and the install here is already paid.
-      - name: Lint
-        if: matrix.os == 'ubuntu-26.04'
-        run: bun run lint
-      # The layout suite needs POSIX pty/termios, so pyte installs on Linux
-      # only; it self-skips elsewhere.
-      - name: Install pyte
-        if: runner.os == 'Linux'
-        # Pinned: upstream releases cannot break the layout suite.
-        run: python3 -m pip install --quiet pyte==0.8.2
-      # Windows builds the dashboard too: the export and drawer tests read
-      # the single-file bundle, so skipping it only moves the failure into the
-      # suite.
-      # root tsc emits dist/tersio.js, which the suite spawns; it is the build,
-      # not a separate type-check, so every platform runs it.
-      - name: Type-check and test
-        if: runner.os == 'Windows'
-        run: bunx tsc && bun run build:dashboard && bun run test
-      - name: Build and test
-        if: runner.os != 'Windows'
-        run: bun run build && bun run test
+    uses: ./.github/workflows/check.yml
+    with:
+      os: ubuntu-26.04
+
+  check-windows:
+    name: check (windows-latest)
+    if: >-
+      needs.changes.outputs.code == 'true' &&
+      !github.event.pull_request.draft &&
+      !(github.event_name == 'push' &&
+        startsWith(github.event.head_commit.message, 'Merge pull request #')) &&
+      (needs.changes.outputs.windows == 'true' ||
+        github.event_name != 'pull_request')
+    uses: ./.github/workflows/check.yml
+    with:
+      os: windows-latest
+
+  check-arm:
+    name: check (ubuntu-26.04-arm)
+    if: >-
+      needs.changes.outputs.code == 'true' &&
+      !github.event.pull_request.draft &&
+      !(github.event_name == 'push' &&
+        startsWith(github.event.head_commit.message, 'Merge pull request #')) &&
+      github.event_name != 'pull_request'
+    uses: ./.github/workflows/check.yml
+    with:
+      os: ubuntu-26.04-arm
 
   # The primary developers run the suite on macOS itself, so darwin is covered
   # before a push. This leg costs 2m46s plus arm64 queue time, so it runs only
@@ -174,7 +131,7 @@ jobs:
   # green instead of leaving the matrix names missing from branch protection.
   gate:
     if: always()
-    needs: [changes, check, macos]
+    needs: [changes, check, check-windows, check-arm, macos]
     runs-on: ubuntu-slim
     timeout-minutes: 2
     steps:
