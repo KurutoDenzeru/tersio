@@ -1,21 +1,13 @@
 // One MCP server for every Tersio host. Retrieval, modes, and stats live in `tersio mcp`; no
 // second Headroom MCP entry is installed.
 
-import fs, {realpathSync} from 'node:fs';
+import fs, { realpathSync } from 'node:fs';
 import path from 'node:path';
-import {isDeepStrictEqual} from 'node:util';
-import {fileURLToPath} from 'node:url';
-import {HOST_CAPS, hostCap} from './host-caps.ts';
-import {
-    findTopLevelKey,
-    spliceNestedKey,
-    splicePath,
-    spliceStringArrayPrefix,
-    spliceStringArrayTail,
-    spliceTopLevelKey,
-    withoutStringArrayValue
-} from './jsonc-edit.ts';
-import {findPackageRoot, ompMcpProfile, resolveHostBinary} from './utils.ts';
+import { isDeepStrictEqual } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { HOST_CAPS, hostCap } from './host-caps.ts';
+import { findTopLevelKey, spliceNestedKey, splicePath, spliceStringArrayPrefix, spliceStringArrayTail, spliceTopLevelKey, withoutStringArrayValue } from './jsonc-edit.ts';
+import { findPackageRoot, ompMcpProfile, resolveHostBinary } from './utils.ts';
 
 export { spliceTopLevelKey } from './jsonc-edit.ts';
 
@@ -279,12 +271,8 @@ function isTersioScript(script: string): boolean {
     /* A copied extension tree may have no package manifest. */
   }
   if (path.basename(resolved) === 'tersio.ts') {
-    try {
-      const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(resolved), 'package.json'), 'utf8')) as { name?: unknown };
-      if (manifest.name === '@krtclcdy/tersio' && fs.existsSync(resolved)) return true;
-    } catch {
-      /* An unidentifiable checkout remains a custom launcher. */
-    }
+    const manifest = readJson(path.join(path.dirname(resolved), 'package.json'));
+    if (manifest?.name === '@krtclcdy/tersio' && fs.existsSync(resolved)) return true;
   }
   const suffix = resolved.split(path.sep).slice(-5).join('/');
   return (IS_WINDOWS ? suffix.toLowerCase() : suffix) === 'node_modules/@krtclcdy/tersio/dist/tersio.js';
@@ -307,7 +295,7 @@ function splitProfile(args: string[]): { rest: string[]; tail: string[] } {
 function splitOmpFlags(args: string[]): { core: string[]; flags: string[] } {
   const core = [...args];
   const flags: string[] = [];
-  for (; ;) {
+  for (;;) {
     const tail = core.at(-1);
     if (tail === '--dashboard' || tail === '--open') {
       flags.unshift(core.pop()!);

@@ -1,21 +1,21 @@
-import fs, {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import fs, { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {afterEach, beforeEach, expect, test, vi} from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import {
-    enabledTersioMcpEntry,
-    ensureTersioMcp,
-    removeTersioMcp,
-    repointTersioMcp,
-    spliceTopLevelKey,
-    tersioMcpConfigured,
-    tersioMcpFile,
-    tersioMcpMissingPath,
-    tersioMcpStale,
-    tersioMcpSupported,
+  enabledTersioMcpEntry,
+  ensureTersioMcp,
+  removeTersioMcp,
+  spliceTopLevelKey,
+  tersioMcpConfigured,
+  tersioMcpFile,
+  tersioMcpMissingPath,
+  tersioMcpStale,
+  tersioMcpSupported,
+  repointTersioMcp,
 } from '../../extensions/shared/mcp-config.ts';
-import {setOmpHostPaths} from '../../extensions/shared/utils.ts';
-import {withHome} from '../helpers/env.ts';
+import { setOmpHostPaths } from '../../extensions/shared/utils.ts';
+import { withHome } from '../helpers/env.ts';
 
 beforeEach(() => {
   for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME']) vi.stubEnv(name, undefined);
