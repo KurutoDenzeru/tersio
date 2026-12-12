@@ -2092,8 +2092,19 @@ test.skipIf(!hasBun() || (process.platform !== 'linux' && process.platform !== '
     const mcp = JSON.stringify({ mcpServers: { tersio: { command: 'tersio', args: ['mcp'] } } });
     writeFileSync(path.join(selected, 'mcp.json'), mcp);
     writeFileSync(path.join(defaultAgent, 'mcp.json'), mcp);
-    writeFileSync(path.join(plugins, 'package.json'), JSON.stringify({ dependencies: { [SELF]: 'test' } }));
-    writeFileSync(path.join(plugins, 'node_modules', SELF, 'package.json'), '{}');
+    const version = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+    writeFileSync(path.join(plugins, 'package.json'), JSON.stringify({ dependencies: { [SELF]: version } }));
+    writeFileSync(path.join(plugins, 'node_modules', SELF, 'package.json'), JSON.stringify({ version }));
+    const oldScript = path.join(home, 'node_modules', '@krtclcdy', 'tersio', 'dist', 'tersio.js');
+    writeFileSync(path.join(selected, 'mcp.json'), JSON.stringify({
+      mcpServers: { tersio: { command: 'bun', args: [oldScript, 'mcp', '--dashboard'], enabled: true } },
+    }));
+    const installed = runSource('install', '--host', 'omp', '--yes');
+    expect(installed.status, installed.stderr).toBe(0);
+    const installedEntry = JSON.parse(readFileSync(path.join(selected, 'mcp.json'), 'utf8')).mcpServers.tersio;
+    expect(installedEntry.args).toContain(path.join(root, 'tersio.ts'));
+    expect(installedEntry.args).toContain('--dashboard');
+    expect(installedEntry.args).not.toContain(oldScript);
     writeFileSync(path.join(defaultPlugin, 'package.json'), '{}');
     const removed = runSource('uninstall', '--host', 'omp', '--yes');
     expect(removed.status, removed.stderr).toBe(0);
@@ -2113,6 +2124,50 @@ test.skipIf(!hasBun() || (process.platform !== 'linux' && process.platform !== '
     ], { cwd: root, encoding: 'utf8', timeout: 30000, env });
     expect(detection.status, detection.stderr).toBe(0);
     expect(JSON.parse(detection.stdout)).toMatchObject({ installed: true, via: 'tree', dir: tree });
+  } finally {
+    rmTree(home);
+  }
+});
+
+test.skipIf(!hasBun() || isWindows())('global install repoints a checkout only after plugin registration succeeds', () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-global-install-'));
+  try {
+    const bin = path.join(home, 'bin');
+    const bun = execFileSync('which', ['bun'], { encoding: 'utf8' }).trim();
+    const config = path.join(home, '.omp', 'agent', 'mcp.json');
+    const plugins = path.join(home, '.omp', 'plugins');
+    const pluginPackage = path.join(plugins, 'node_modules', SELF, 'package.json');
+    const checkout = path.join(home, 'checkout');
+    const script = path.join(checkout, 'tersio.ts');
+    fakeExecutable(bin, 'omp', 'echo fake-omp', 'echo fake-omp');
+    mkdirSync(path.dirname(config), { recursive: true });
+    mkdirSync(path.join(plugins, 'node_modules', SELF), { recursive: true });
+    mkdirSync(checkout, { recursive: true });
+    writeFileSync(script, '');
+    writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: SELF }));
+    const entry = { mcpServers: { tersio: { command: bun, args: [script, 'mcp', '--dashboard', '--tersio-omp-profile=default'], enabled: false } } };
+    writeFileSync(config, JSON.stringify(entry));
+    writeFileSync(path.join(plugins, 'package.json'), JSON.stringify({ dependencies: { [SELF]: PACKAGE_VERSION } }));
+    writeFileSync(pluginPackage, JSON.stringify({ version: PACKAGE_VERSION }));
+    const env = cliEnv(home, { PI_OFFLINE: '1', PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}` });
+    const install = () => spawnSync(bun, [path.join(root, 'tersio.ts'), 'install', '--host', 'omp', '--yes'], {
+      cwd: root, encoding: 'utf8', timeout: 30000, env,
+    });
+    const success = install();
+    expect(success.status, success.stderr).toBe(0);
+    const updated = JSON.parse(readFileSync(config, 'utf8')).mcpServers.tersio;
+    expect(updated.command).toBe(bun);
+    expect(updated.enabled).toBe(false);
+    expect(updated.args).toContain(path.join(root, 'tersio.ts'));
+    expect(updated.args).toContain('--dashboard');
+    expect(updated.args).not.toContain(script);
+
+    writeFileSync(config, JSON.stringify(entry));
+    writeFileSync(pluginPackage, JSON.stringify({ version: '0.0.0' }));
+    fakeExecutable(bin, 'npm', 'exit 1', 'exit /b 1');
+    fakeExecutable(bin, 'bun', 'exit 1', 'exit /b 1');
+    install();
+    expect(JSON.parse(readFileSync(config, 'utf8')).mcpServers.tersio).toEqual(entry.mcpServers.tersio);
   } finally {
     rmTree(home);
   }

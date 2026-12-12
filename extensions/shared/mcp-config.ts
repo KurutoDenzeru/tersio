@@ -270,6 +270,10 @@ function isTersioScript(script: string): boolean {
   } catch {
     /* A copied extension tree may have no package manifest. */
   }
+  if (path.basename(resolved) === 'tersio.ts') {
+    const manifest = readJson(path.join(path.dirname(resolved), 'package.json'));
+    if (manifest?.name === '@krtclcdy/tersio' && fs.existsSync(resolved)) return true;
+  }
   const suffix = resolved.split(path.sep).slice(-5).join('/');
   return (IS_WINDOWS ? suffix.toLowerCase() : suffix) === 'node_modules/@krtclcdy/tersio/dist/tersio.js';
 }
@@ -440,8 +444,7 @@ export function ensureTersioMcp(host: string): boolean {
   if (!file) return false;
   const state = mcpState(host);
   if (!state) return false;
-  // A present entry is left where it points: `tersio update` and a build move it explicitly
-  // (repointTersioMcp), because an install run from another copy must not rewrite this machine.
+  // Existing launchers stay put; OMP's profile may refresh before the installer repoints them.
   if (state.present) return host === 'omp' ? refreshOmpProfile(file) : true;
   const data = readJson(file, host === 'opencode');
   if (!data) return false;
