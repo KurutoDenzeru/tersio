@@ -197,7 +197,7 @@ It is display-only — it never enters the model context, so it costs the sessio
 | `/ponytail off\|lite\|full\|ultra\|status` | [Ponytail](https://github.com/DietrichGebert/ponytail) code levels. |
 | `/pstack on\|off\|status` | [pstack](https://github.com/cursor/plugins/tree/main/pstack) rigor mode. Opt-in; `normal mode` clears it. |
 | `/headroom on\|off\|status` | [Headroom](https://github.com/headroomlabs-ai/headroom) compression. Opt-in; for OMP it compresses supported request payloads without replacing provider extensions. Tersio reads its savings and never installs it silently. |
-| `/codegraph on\|off\|status` | [CodeGraph](https://github.com/colbymchenry/codegraph) code search. Opt-in; the sync interval is shared across agents. |
+| `/codegraph on\|off\|status` | [CodeGraph](https://github.com/colbymchenry/codegraph) code search. On by default on OMP, pi, PiG, and OpenCode; the sync interval is shared across agents. |
 | `/tersio status [on\|off\|toggle]` | Active modes and combo level. `on`, `off`, or `toggle` shows or hides the footer status line and saves the choice for this agent. |
 | `/tersio update <ponytail\|rtk\|caveman\|all> [--dry-run]` | Update add-ons. |
 | `/tersio dashboard` | Open the dashboard. |
