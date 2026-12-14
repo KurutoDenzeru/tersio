@@ -1,49 +1,48 @@
 // Upstream scorecard: how faithfully Tersio's five sources track their upstreams, and how current they are.
-import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { existsSync, promises as fs, readdirSync } from 'node:fs';
+import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {existsSync, promises as fs, readdirSync} from 'node:fs';
 import path from 'node:path';
-import { inflateRawSync } from 'node:zlib';
-import { isDeepStrictEqual } from 'node:util';
-import { PACKAGE_VERSION, args, flagValue, parseJsonObject } from './common.ts';
-import { newerThan } from './update.ts';
-import { checkBinarySource } from './upstream-binaries.ts';
-import { readState } from '../extensions/shared/state.ts';
-import { detectHosts, hostExtensionsDir } from './hosts.ts';
-import { CODEX_PLUGIN_FILES, codexPackagedPluginDir } from '../extensions/shared/codex-plugin.ts';
-import { CLAUDE_PLUGIN_FILES, claudePackagedPluginDir } from '../extensions/shared/claude-state.ts';
-import { cacheDelete, cacheGet, cacheKeys, cachePut, cacheStamp } from '../extensions/shared/cache-store.ts';
-import { readRetentionDays } from '../extensions/shared/plugin-settings.ts';
+import {inflateRawSync} from 'node:zlib';
+import {isDeepStrictEqual} from 'node:util';
+import {args, flagValue, PACKAGE_VERSION, parseJsonObject, textTable} from './common.ts';
+import {newerThan} from './update.ts';
+import {checkBinarySource} from './upstream-binaries.ts';
+import {readState} from '../extensions/shared/state.ts';
+import {detectHosts, hostExtensionsDir} from './hosts.ts';
+import {CODEX_PLUGIN_FILES, codexPackagedPluginDir} from '../extensions/shared/codex-plugin.ts';
+import {CLAUDE_PLUGIN_FILES, claudePackagedPluginDir} from '../extensions/shared/claude-state.ts';
+import {cacheDelete, cacheGet, cacheKeys, cachePut, cacheStamp} from '../extensions/shared/cache-store.ts';
+import {readRetentionDays} from '../extensions/shared/plugin-settings.ts';
 import {
-  EXT_DIR,
-  PI_PONYTAIL_FILES,
-  PONYTAIL_BUNDLE_FILES,
-  PONYTAIL_DIR,
-  PONYTAIL_PKG,
-  PONYTAIL_VERSION,
-  shippedOmpManifest,
-  sourcePath,
-  treeFileText,
-  treeFilesFor,
+    EXT_DIR,
+    PI_PONYTAIL_FILES,
+    PONYTAIL_BUNDLE_FILES,
+    PONYTAIL_DIR,
+    PONYTAIL_PKG,
+    PONYTAIL_VERSION,
+    shippedOmpManifest,
+    sourcePath,
+    treeFilesFor,
+    treeFileText,
 } from './manifest.ts';
-import { textTable } from './common.ts';
-import { adaptCavemanFull } from '../extensions/shared/updater.ts';
-import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion } from './codegraph-bundle.ts';
+import {adaptCavemanFull} from '../extensions/shared/updater.ts';
+import {CODEGRAPH_NPM_LATEST, installedCodegraphVersion} from './codegraph-bundle.ts';
 import {
-  RTK_RELEASE_API,
-  RTK_REPO,
-  HEADROOM_RELEASE_API,
-  HEADROOM_REPO,
-  fetchJson,
-  httpsGet,
-  httpsGetBuffer,
-  normalizeRtkVersion,
-  piAgentDir,
-  pigAgentDir,
-  readTextIfExists,
-  resolveHeadroomBinary,
-  resolveRtkBinary,
-  tersioHome,
+    fetchJson,
+    HEADROOM_RELEASE_API,
+    HEADROOM_REPO,
+    httpsGet,
+    httpsGetBuffer,
+    normalizeRtkVersion,
+    piAgentDir,
+    pigAgentDir,
+    readTextIfExists,
+    resolveHeadroomBinary,
+    resolveRtkBinary,
+    RTK_RELEASE_API,
+    RTK_REPO,
+    tersioHome,
 } from '../extensions/shared/utils.ts';
 
 const GH = 'https://api.github.com';
@@ -76,6 +75,7 @@ const PSTACK_PATH = 'pstack/skills/poteto-mode/';
 
 /** Pins are deliberate: bump one only after reviewing the upstream diff it names. */
 export const CAVEMAN_PIN = 'v5.1.0';
+// Keep TRIM2_PIN and its release asset digests in extensions/shared/trim2-sidecar.ts in step.
 // c742dd6 is the newest commit that touched a body we track; every tracked pstack body was re-ported to it.
 export const PSTACK_PIN = 'c742dd61706fbacc1b95f1a20b7b988cf096ce6c';
 

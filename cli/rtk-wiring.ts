@@ -1,10 +1,10 @@
 // RTK owns its own host wiring: one `rtk init -g --agent <name>` writes the hook and registers it.
-import { existsSync, promises as fs } from 'node:fs';
+import {existsSync, promises as fs} from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { piAgentDir, pigAgentDir, shimCommand } from '../extensions/shared/utils.ts';
-import { hostCap } from '../extensions/shared/host-caps.ts';
-import type { HostId } from '../extensions/shared/host-caps.ts';
+import {execFile} from 'node:child_process';
+import {piAgentDir, pigAgentDir, shimCommand} from '../extensions/shared/utils.ts';
+import type {HostId} from '../extensions/shared/host-caps.ts';
+import {hostCap} from '../extensions/shared/host-caps.ts';
 
 export interface WiringOptions {
   dryRun?: boolean;
@@ -60,7 +60,8 @@ async function copyPiHook(source: HostId, options: WiringOptions): Promise<boole
 export async function wireRtk(rtkBin: string, host: HostId, options: WiringOptions = {}): Promise<boolean> {
   const cap = hostCap(host);
   if (cap?.rtkPlugin) {
-    if (!options.dryRun && !options.quiet && options.verbose) console.log('  🗜️ RTK — the Tersio plugin owns the rewrite');
+    if (!options.dryRun && !options.quiet && options.verbose)
+      console.log('  🗜️ RTK — the Tersio plugin owns the rewrite');
     return existsSync(rtkBin);
   }
   const agent = cap?.rtkAgent;

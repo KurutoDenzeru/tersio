@@ -3,7 +3,7 @@
 ### Added
 - **LiteLLM gateway option.** `tersio litellm` can run a local LiteLLM middleman that shrinks prompts through Headroom. One rule picks the shrinker per message — Tersio, the middleman, or nobody — on every host, and the default stays Tersio. Thanks to @FrancoStino (#126).
 
-### Fixed
+### Changed
 - **Headroom starts beside static OMP routes.** A Pi start no longer blocks on OMP files alone; only a real upstream clash blocks it.
 
 ## v2.25.26
@@ -15,7 +15,7 @@
 
 ### Added
 - **Headroom in OMP now works for one chat at a time.** Type `/headroom on` and Tersio starts a private helper on your machine. The helper shrinks what OMP sends and leaves your saved OMP settings unchanged. Thanks to @FrancoStino (#122).
-- **Trim-2 now trims tool output inside Tersio.** Large tool results in pi and OMP keep the lines that answer your current ask. No switch or status line names the feature. Tersio drives the upstream Caveman 5.1.0 trim-2 engine through a bundled sidecar binary. Originals land in the tersio cache by sha256. The `trim2_retrieve` tool returns them. Caveman 5.0 Read less stays a proxy feature. Tersio gets the line model only.
+ Tersio drives the upstream Caveman 5.1.0 trim-2 engine through a sidecar binary. Originals land in the tersio cache by sha256. The `trim2_retrieve` tool returns them. Caveman 5.0 Read less stays a proxy feature. Tersio gets the line model only.
 
 ### Changed
 - **Tersio no longer sets up or restores old permanent Headroom routes in OMP.** Undo an old route first, then turn on the one-chat version. Thanks to @FrancoStino (#122).

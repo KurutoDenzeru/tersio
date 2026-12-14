@@ -1,9 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
-import { acquireSyncLock } from '../../extensions/codegraph/shared.ts';
-import { pruneStaleWatcherStatuses, readWatcherStatus, writeWatcherStatus } from '../../extensions/codegraph/status-file.ts';
+import {afterEach, describe, expect, test} from 'vitest';
+import {acquireSyncLock} from '../../extensions/codegraph/shared.ts';
+import {
+    pruneStaleWatcherStatuses,
+    readWatcherStatus,
+    writeWatcherStatus,
+} from '../../extensions/codegraph/status-file.ts';
 
 const homes: string[] = [];
 const saved = { HOME: process.env.HOME, TERSIO_HOME: process.env.TERSIO_HOME };
@@ -36,7 +40,10 @@ describe('stale status files are reclaimed', () => {
     expect(readWatcherStatus(root)?.isWatching).toBe(true);
 
     const dead = written[0]!.replace(/-\d+\.json$/, '-999999.json');
-    writeFileSync(path.join(dir, dead), JSON.stringify({ updatedAt: Date.now() - 21_000, isWatching: true, isIndexing: false }));
+    writeFileSync(
+      path.join(dir, dead),
+      JSON.stringify({ updatedAt: Date.now() - 21_000, isWatching: true, isIndexing: false }),
+    );
     pruneStaleWatcherStatuses(root);
     expect(existsSync(path.join(dir, dead))).toBe(false);
     expect(readdirSync(dir).filter((n) => n.endsWith('.json'))).toHaveLength(1);
@@ -72,7 +79,10 @@ describe('the sync lock is exclusive across processes', () => {
   test('an abandoned lock is reclaimed once its stamp ages out', async () => {
     const { root, statusDir } = fixture();
     const held = acquireSyncLock(root)!;
-    const lock = path.join(statusDir, readdirSync(statusDir).find((n) => n.endsWith('.lock'))!);
+    const lock = path.join(
+      statusDir,
+      readdirSync(statusDir).find((n) => n.endsWith('.lock'))!,
+    );
     held();
     // Age the lock past the 60s reclaim window without sleeping.
     writeFileSync(lock, '999999');

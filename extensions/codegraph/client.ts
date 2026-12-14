@@ -1,14 +1,14 @@
-import { type ChildProcess, fork } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import {type ChildProcess, fork} from 'node:child_process';
+import {existsSync} from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { resolveHostBinary } from '../shared/utils.ts';
-import { CODEGRAPH_WRITE_TOOLS, findRepoRoot, resolveCodeGraphLibrary } from './shared.ts';
-import type { HostScope } from '../shared/plugin-settings.ts';
-import { readCodegraphDefault, readCodegraphSync } from '../shared/plugin-settings.ts';
-import { clearWatcherStatus, readWatcherStatus, writeWatcherStatus } from './status-file.ts';
-import { installCodeGraphBundle } from './install.ts';
-import type { CodeGraphStats, CodeGraphStatus, ExploreResult } from './types.ts';
+import {fileURLToPath} from 'node:url';
+import {resolveHostBinary} from '../shared/utils.ts';
+import {CODEGRAPH_WRITE_TOOLS, findRepoRoot, resolveCodeGraphLibrary} from './shared.ts';
+import type {HostScope} from '../shared/plugin-settings.ts';
+import {readCodegraphDefault, readCodegraphSync} from '../shared/plugin-settings.ts';
+import {clearWatcherStatus, readWatcherStatus, writeWatcherStatus} from './status-file.ts';
+import {installCodeGraphBundle} from './install.ts';
+import type {CodeGraphStats, CodeGraphStatus, ExploreResult} from './types.ts';
 
 type Request =
   | { op: 'ensure' | 'status' | 'sync' | 'index' | 'stop'; root: string }
@@ -218,15 +218,11 @@ function bootstrapRuntime(root: string, report?: (message: string) => void): Boo
  * bundle is already present, so the MCP tool and any future caller can make a missing install
  * their own problem instead of a dead end.
  */
-export async function ensureCodeGraphBundle(
-  root = process.cwd(),
-  report?: (message: string) => void,
-): Promise<void> {
+export async function ensureCodeGraphBundle(root = process.cwd(), report?: (message: string) => void): Promise<void> {
   const project = findRepoRoot(root);
   if (!project) throw new Error(`CodeGraph needs a git repository at or above ${root}; none found.`);
   if (resolveCodeGraphLibrary()) return;
-  if (process.env.PI_OFFLINE === '1')
-    throw new Error('PI_OFFLINE=1, so the CodeGraph bundle could not be fetched.');
+  if (process.env.PI_OFFLINE === '1') throw new Error('PI_OFFLINE=1, so the CodeGraph bundle could not be fetched.');
   if ((bootstrapRetryAfter.get(project) ?? 0) > Date.now())
     throw new Error('the last CodeGraph install attempt failed; try again in a minute.');
   const state = bootstrapRuntime(project, report);

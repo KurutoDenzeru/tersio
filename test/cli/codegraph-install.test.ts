@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 
-import { expect, test } from 'vitest';
+import {expect, test} from 'vitest';
 
-import { installCodeGraphBundle } from '../../extensions/codegraph/install.ts';
-import { resolveCodeGraphLibrary } from '../../extensions/codegraph/shared.ts';
-import { fakeExecutable, withHome } from '../helpers/env.ts';
+import {installCodeGraphBundle} from '../../extensions/codegraph/install.ts';
+import {resolveCodeGraphLibrary} from '../../extensions/codegraph/shared.ts';
+import {fakeExecutable, withHome} from '../helpers/env.ts';
 
 const version = '1.2.3';
 const target = `${process.platform}-${process.arch}`;
@@ -145,7 +145,10 @@ test('installCodeGraphBundle leaves CodeGraph telemetry off and deletes any pend
     // A queue an earlier install sent nothing of: the opt-out must sweep it, not just stop writing.
     const upstream = path.join(home, '.codegraph');
     mkdirSync(upstream, { recursive: true });
-    writeFileSync(path.join(upstream, 'telemetry-queue.jsonl'), '{"v":2,"d":"2026-01-01","k":"cli_command","n":"init","c":1,"e":0}\n');
+    writeFileSync(
+      path.join(upstream, 'telemetry-queue.jsonl'),
+      '{"v":2,"d":"2026-01-01","k":"cli_command","n":"init","c":1,"e":0}\n',
+    );
 
     expect(await installCodeGraphBundle(version)).toBe(version);
     const config = JSON.parse(readFileSync(path.join(upstream, 'telemetry.json'), 'utf8')) as Record<string, unknown>;

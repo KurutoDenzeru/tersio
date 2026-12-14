@@ -76,6 +76,7 @@ export type PromptInjection = { systemPrompt: string[] } | { systemPrompt: strin
 /** A finished tool call, before its result reaches the model. pi and OMP provide it. */
 export interface ToolResultEvent {
   toolName?: string;
+  input?: Record<string, unknown>;
   content?: Array<{ type?: string; text?: string }>;
   isError?: boolean;
 }

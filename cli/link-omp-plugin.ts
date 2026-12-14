@@ -1,13 +1,13 @@
 // Build step: keep OMP loading this checkout. A maintenance pass (`omp plugin upgrade`,
 // `tersio install`, `tersio doctor --fix`) swaps the plugin for the registry copy, so every
 // build restores the link instead of guarding each command that can break it.
-import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { shimCommand } from './common.ts';
-import { findPackageRoot, ompPluginsDir, resolveHostBinary } from '../extensions/shared/utils.ts';
-import { repointTersioMcp, tersioMcpHosts, tersioMcpStale } from '../extensions/shared/mcp-config.ts';
+import {execFileSync} from 'node:child_process';
+import {existsSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {shimCommand} from './common.ts';
+import {findPackageRoot, ompPluginsDir, resolveHostBinary} from '../extensions/shared/utils.ts';
+import {repointTersioMcp, tersioMcpHosts, tersioMcpStale} from '../extensions/shared/mcp-config.ts';
 
 const root = findPackageRoot(dirname(fileURLToPath(import.meta.url)));
 const pluginsDir = ompPluginsDir();
@@ -32,7 +32,8 @@ if (omp && existsSync(join(root, '.git')) && pluginsDir && existsSync(`${plugins
 if (linked) {
   for (const host of tersioMcpHosts()) {
     try {
-      if (tersioMcpStale(host) && !repointTersioMcp(host)) console.warn(`[link-omp] could not repoint the Tersio MCP entry for ${host}`);
+      if (tersioMcpStale(host) && !repointTersioMcp(host))
+        console.warn(`[link-omp] could not repoint the Tersio MCP entry for ${host}`);
     } catch (error) {
       console.warn(`[link-omp] could not repoint the Tersio MCP entry for ${host}: ${(error as Error).message}`);
     }

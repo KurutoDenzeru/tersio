@@ -1,78 +1,83 @@
 // cli/doctor.ts — installation health checks.
-import { execFileSync } from 'node:child_process';
-import { existsSync, promises as fs, readdirSync, statSync } from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {existsSync, promises as fs, readdirSync, statSync} from 'node:fs';
 import path from 'node:path';
 import {
-  args,
-  BUN_BIN_DIR,
-  dryRun,
-  execP,
-  fix,
-  HOME,
-  OMP_BIN,
-  PACKAGE_VERSION,
-  relTime,
-  shimCommand,
-  yes,
+    args,
+    BUN_BIN_DIR,
+    dryRun,
+    execP,
+    fix,
+    HOME,
+    OMP_BIN,
+    PACKAGE_VERSION,
+    relTime,
+    shimCommand,
+    yes,
 } from './common.ts';
-import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion } from './codegraph-bundle.ts';
+import {CODEGRAPH_NPM_LATEST, installedCodegraphVersion} from './codegraph-bundle.ts';
 import {
-  CODEGRAPH_HOSTS,
-  effectiveLitellmCompression,
-  litellmGatewayWanted,
-  readCodegraphDefault,
-  readCodegraphSync,
+    CODEGRAPH_HOSTS,
+    effectiveLitellmCompression,
+    litellmGatewayWanted,
+    readCodegraphDefault,
+    readCodegraphSync,
 } from '../extensions/shared/plugin-settings.ts';
-import { findRepoRoot } from '../extensions/codegraph/shared.ts';
-import { gatewayStatus, litellmGatewaySettings, validateGatewayConfig } from '../extensions/shared/litellm-runtime.ts';
-import type { DetectedHost } from './hosts.ts';
+import {findRepoRoot} from '../extensions/codegraph/shared.ts';
+import {gatewayStatus, litellmGatewaySettings, validateGatewayConfig} from '../extensions/shared/litellm-runtime.ts';
+import type {DetectedHost} from './hosts.ts';
 import {
-  detectHosts,
-  dshPackageDir,
-  hostAgentInfo,
-  hostExtensionsDir,
-  ompPackageDir,
-  pigPonytailPackageDir,
-  piPonytailPackageDir,
+    detectHosts,
+    dshPackageDir,
+    hostAgentInfo,
+    hostExtensionsDir,
+    ompPackageDir,
+    pigPonytailPackageDir,
+    piPonytailPackageDir,
 } from './hosts.ts';
 import {
-  EXT_DIR,
-  GENERATED_TREE_FILES,
-  isObsoleteTreeFile,
-  PI_PONYTAIL_FILES,
-  PONYTAIL_BUNDLE_FILES,
-  PONYTAIL_VERSION,
-  TREE_PSTACK_FILES,
-  treeFilesFor,
-  treeFileText,
+    EXT_DIR,
+    GENERATED_TREE_FILES,
+    isObsoleteTreeFile,
+    PI_PONYTAIL_FILES,
+    PONYTAIL_BUNDLE_FILES,
+    PONYTAIL_VERSION,
+    TREE_PSTACK_FILES,
+    treeFilesFor,
+    treeFileText,
 } from './manifest.ts';
-import { askInteractiveChoice, askInteractiveConfirm, runInteractivePhase } from './interactive.ts';
-import { usageDbPath } from '../extensions/shared/usage-store.ts';
+import {askInteractiveChoice, askInteractiveConfirm, runInteractivePhase} from './interactive.ts';
+import {usageDbPath} from '../extensions/shared/usage-store.ts';
 
 import {
-  fileContains,
-  litellmRoleIds,
-  normalizeRtkVersion,
-  ompAgentDir,
-  piAgentDir,
-  pigAgentDir,
-  readTextIfExists,
-  resolveHeadroomBinary,
-  resolveHostBinary,
-  resolveRtkBinary,
-  RTK_RELEASE_API,
-  ruleBodyProblem,
+    fileContains,
+    litellmRoleIds,
+    normalizeRtkVersion,
+    ompAgentDir,
+    piAgentDir,
+    pigAgentDir,
+    readTextIfExists,
+    resolveHeadroomBinary,
+    resolveHostBinary,
+    resolveRtkBinary,
+    RTK_RELEASE_API,
+    ruleBodyProblem,
 } from '../extensions/shared/utils.ts';
-import { sqliteScript, statsDbPath } from '../extensions/shared/agent-stats.ts';
-import { OMP_SUBAGENT_MARKER } from '../extensions/shared/session-state.ts';
-import { hostCap, isPluginHost } from '../extensions/shared/host-caps.ts';
-import { tersioMcpConfigured, tersioMcpFile, tersioMcpMissingPath, tersioMcpStale } from '../extensions/shared/mcp-config.ts';
+import {sqliteScript, statsDbPath} from '../extensions/shared/agent-stats.ts';
+import {OMP_SUBAGENT_MARKER} from '../extensions/shared/session-state.ts';
+import {hostCap, isPluginHost} from '../extensions/shared/host-caps.ts';
+import {
+    tersioMcpConfigured,
+    tersioMcpFile,
+    tersioMcpMissingPath,
+    tersioMcpStale,
+} from '../extensions/shared/mcp-config.ts';
 // One definition, in the module that runs the repairs, so the menu and the parser cannot drift.
-import type { FixRequest, FixTarget } from './doctor-fix.ts';
-import { serviceRunning, serviceState } from './doctor-fix.ts';
-import { readState } from '../extensions/shared/state.ts';
-import { CAVEMAN_PIN } from './upstream.ts';
-import { newerThan } from './update.ts';
+import type {FixRequest, FixTarget} from './doctor-fix.ts';
+import {serviceRunning, serviceState} from './doctor-fix.ts';
+import {readState} from '../extensions/shared/state.ts';
+import {CAVEMAN_PIN} from './upstream.ts';
+import {newerThan} from './update.ts';
 
 /** Bytes at the scale a transcript gap reads in: `5.6M`, not `5571992`. */
 function shortBytes(bytes: number): string {
@@ -483,7 +488,11 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       'LiteLLM compression',
       true,
       `policy ${litellmPolicy} · litellm roles: ${
-        litellmRoles === null ? 'unknown (no readable scalar role)' : litellmRoles.length ? litellmRoles.join(', ') : 'none'
+        litellmRoles === null
+          ? 'unknown (no readable scalar role)'
+          : litellmRoles.length
+            ? litellmRoles.join(', ')
+            : 'none'
       }`,
     );
   // A policy this file cannot verify is the state a boolean would hide.
@@ -510,7 +519,11 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     const stackState = `${stack.gatewayUp ? 'up' : 'down'} proxy / ${stack.compressorUp ? 'up' : 'down'} compressor`;
     if (gatewaySettings.enabled) {
       if (!gatewayConfigured) {
-        check('LiteLLM gateway', false, `enabled, but the config is missing at ${gatewaySettings.configFile} — run: tersio litellm init`);
+        check(
+          'LiteLLM gateway',
+          false,
+          `enabled, but the config is missing at ${gatewaySettings.configFile} — run: tersio litellm init`,
+        );
       } else if (stackUp) {
         check('LiteLLM gateway', true, stackState);
       } else if (litellmPolicy !== 'gateway') {
@@ -524,17 +537,30 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         );
       } else {
         // `start` refuses a half-up stack until the leftover process is gone, so name that first.
-        check('LiteLLM gateway', false, `${stackState} — stop it, then start: tersio litellm stop && tersio litellm start`);
+        check(
+          'LiteLLM gateway',
+          false,
+          `${stackState} — stop it, then start: tersio litellm stop && tersio litellm start`,
+        );
       }
     } else if (!stack.gatewayUp && !stack.compressorUp) {
       // Only both down is "nothing listening": one answering half is a partial stack, reported below.
       // Under the gateway policy this is not optional: nothing answers, so those models fail.
       if (litellmGatewayWanted())
-        warnLine('LiteLLM gateway', `stopped, nothing listening (${stackState}) while the policy is gateway — litellm models fail closed; run: tersio litellm enable`, true);
-      else console.log(`  —  LiteLLM gateway: stopped, nothing listening (${stackState}) · optional: tersio litellm enable`);
+        warnLine(
+          'LiteLLM gateway',
+          `stopped, nothing listening (${stackState}) while the policy is gateway — litellm models fail closed; run: tersio litellm enable`,
+          true,
+        );
+      else
+        console.log(
+          `  —  LiteLLM gateway: stopped, nothing listening (${stackState}) · optional: tersio litellm enable`,
+        );
     } else {
       // A stack answering while disabled was started by hand; the flag is what disagrees.
-      console.log(`  —  LiteLLM gateway: disabled, but something answers (${stackState}) · tersio litellm enable, or stop it`);
+      console.log(
+        `  —  LiteLLM gateway: disabled, but something answers (${stackState}) · tersio litellm enable, or stop it`,
+      );
     }
   }
   // CodeGraph is on by default, so a missing bundle is a warning: the index it builds is the feature.

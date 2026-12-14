@@ -3,21 +3,33 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as zlib from 'node:zlib';
 import {
-  homeDir,
-  isPiProcess,
-  isPigProcess,
-  pigAgentDir,
-  piAgentDir,
-  resolveRtkBinary,
-  tersioDataPath,
+    homeDir,
+    isPigProcess,
+    isPiProcess,
+    piAgentDir,
+    pigAgentDir,
+    resolveRtkBinary,
+    tersioDataPath,
 } from './utils.ts';
-import { tersioStateFile } from './state.ts';
-import { eligibleHeads } from './rtk-eligible.ts';
-import { sqliteRead } from './sqlite.ts';
-import { patchState, readState, takeLegacy } from './state.ts';
-import { codexModelIdentity, looksLikeCodexTranscript, parseCodexTranscript } from './codex-transcript.ts';
-import { codexHome } from './codex-state.ts';
-import { claudeHome } from './claude-state.ts';
+import {patchState, readState, takeLegacy, tersioStateFile} from './state.ts';
+import {eligibleHeads} from './rtk-eligible.ts';
+import {sqliteRead} from './sqlite.ts';
+import {codexModelIdentity, looksLikeCodexTranscript, parseCodexTranscript} from './codex-transcript.ts';
+import {codexHome} from './codex-state.ts';
+import {claudeHome} from './claude-state.ts';
+import type {ModelPrice} from './pricing.ts';
+// Pricing lives in ./pricing.ts (live LiteLLM cache + fallback table).
+import {
+    canonicalPriceId,
+    DEFAULT_PRICE,
+    PRICE_TIERS_FIRM,
+    priceFor,
+    type PriceHit,
+    pricesOverridePath,
+    type PriceTier,
+    refreshPricesIfStale,
+} from './pricing.ts';
+import {co2GramsFor, energyWhFor} from './carbon.ts';
 
 export type UsageKind = 'command' | 'toggle' | 'install' | 'update' | 'rtk-audit' | 'trim2-audit';
 
@@ -25,6 +37,83 @@ export interface UsageRow {
   ts: number;
   kind: UsageKind;
   detail: string;
+}
+
+type Trim2Host = 'pi' | 'pig' | 'omp';
+type Trim2Stats = Record<Trim2Host, { bytesSaved: number; calls: number; retrievals: number }>;
+function emptyTrim2Stats(): Trim2Stats {
+  return {
+    pi: { bytesSaved: 0, calls: 0, retrievals: 0 },
+    pig: { bytesSaved: 0, calls: 0, retrievals: 0 },
+    omp: { bytesSaved: 0, calls: 0, retrievals: 0 },
+  };
+}
+
+export function appendTrim2Stat(host: Trim2Host, value: number | 'retrieval'): void {
+  const file = `${ledgerPath()}.trim2`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${host} ${value}\n`, 'utf8');
+  } catch {
+    /* Metrics are best-effort and must not break tool results. */
+  }
+}
+
+let trim2Cache: {
+  file: string;
+  dev: number;
+  ino: number;
+  offset: number;
+  remainder: string;
+  hosts: Trim2Stats;
+} | null = null;
+
+export function readTrim2Stats(): Trim2Stats | null {
+  const file = `${ledgerPath()}.trim2`;
+
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, 'r');
+    const stat = fs.fstatSync(fd);
+    if (
+      !trim2Cache ||
+      trim2Cache.file !== file ||
+      trim2Cache.dev !== stat.dev ||
+      trim2Cache.ino !== stat.ino ||
+      stat.size < trim2Cache.offset
+    )
+      trim2Cache = { file, dev: stat.dev, ino: stat.ino, offset: 0, remainder: '', hosts: emptyTrim2Stats() };
+    const cache = trim2Cache;
+    if (cache.offset < stat.size) {
+      const buffer = Buffer.allocUnsafe(16384);
+      while (cache.offset < stat.size) {
+        const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, stat.size - cache.offset), cache.offset);
+        if (!count) break;
+        cache.offset += count;
+        const lines = (cache.remainder + buffer.toString('utf8', 0, count)).split('\n');
+        cache.remainder = lines.pop() ?? '';
+        for (const line of lines) {
+          const match = /^(pi|pig|omp) (retrieval|[1-9]\d*)$/.exec(line);
+          if (!match) continue;
+          const stats = cache.hosts[match[1] as Trim2Host];
+          if (match[2] === 'retrieval') stats.retrievals++;
+          else {
+            const bytes = Number(match[2]);
+            if (!Number.isSafeInteger(bytes)) continue;
+            stats.calls++;
+            stats.bytesSaved += bytes;
+          }
+        }
+      }
+    }
+    return cache.hosts;
+  } catch (error) {
+    trim2Cache = null;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyTrim2Stats();
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
 }
 
 export function ledgerPath(): string {
@@ -1558,20 +1647,6 @@ export function leadBinary(command: unknown): string {
   return 'bash';
 }
 
-// Pricing lives in ./pricing.ts (live LiteLLM cache + fallback table).
-import {
-  DEFAULT_PRICE,
-  PRICE_TIERS_FIRM,
-  canonicalPriceId,
-  priceFor,
-  pricesOverridePath,
-  refreshPricesIfStale,
-  type PriceHit,
-  type PriceTier,
-} from './pricing.ts';
-import { co2GramsFor, energyWhFor } from './carbon.ts';
-import type { ModelPrice } from './pricing.ts';
-
 export { DEFAULT_PRICE, PRICE_TIERS_FIRM, priceFor, pricesOverridePath, refreshPricesIfStale };
 export { co2GramsFor, energyWhFor };
 export type { PriceHit, PriceTier, ModelPrice };
@@ -1640,7 +1715,7 @@ export function readUsage(): UsageRow[] {
   return rows;
 }
 
-// Delete the ledger file and return the rows cleared. Tersio-owned data only: transcripts and the RTK database stay.
+// Delete usage and Trim-2 ledgers; transcripts and the RTK database stay.
 export function clearUsageLedger(): number {
   const rows = readUsage().length;
   try {
@@ -1648,5 +1723,11 @@ export function clearUsageLedger(): number {
   } catch {
     /* already absent */
   }
+  try {
+    fs.unlinkSync(`${ledgerPath()}.trim2`);
+  } catch {
+    /* already absent */
+  }
+  trim2Cache = null;
   return rows;
 }

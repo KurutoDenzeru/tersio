@@ -1,16 +1,40 @@
 // Upstream caveman-mcp codemode sidecar: one persistent stdio child speaks
 // MCP JSON-RPC; `caveman.trim` inside QuickJS runs the real trim-2 (both
 // forests, pooling) and archives originals in the upstream CCR store.
-// The binary downloads once into the tersio cache from the signed
-// bin-v<version> release. Every failure path returns null so callers keep
-import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+// The binary downloads once into the tersio cache from bin-v<version>; each
+// platform's SHA-256 is pinned from GitHub release API metadata, not asset
+// signatures. Every failure path returns null so callers keep their original
+// output.
+import {type ChildProcess, spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {
+    chmodSync,
+    createReadStream,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    renameSync,
+    rmSync,
+    writeFileSync
+} from 'node:fs';
 import path from 'node:path';
 
-import { httpsDownload, tersioHome } from './utils.ts';
+import {httpsDownload, tersioHome} from './utils.ts';
 
-/** Kept in step with CAVEMAN_PIN in cli/upstream.ts by hand. */
+/** Kept in step with CAVEMAN_PIN in cli/upstream.ts by hand; update TRIM2_DIGESTS with the pin. */
 export const TRIM2_PIN = 'v5.1.0';
+
+// GitHub release asset digests: https://api.github.com/repos/JuliusBrussee/caveman/releases/tags/bin-v5.1.0
+const TRIM2_DIGESTS: Record<string, Record<string, string>> = {
+  'v5.1.0': {
+    darwin_amd64: 'b4cdec68107d53ef74364785f7f871be407e98de182602feb2908cca65c86d39',
+    darwin_arm64: 'c456e5e14b0ae85ff95b0721d05abfce2187f62d5d2473082db93bb07866b86b',
+    linux_amd64: '281f753e9f1e05997306e3a2d3a89a7c598f740c7f25436658a6b7be04ed1fcd',
+    linux_arm64: 'f9668ca40c52720ae0d8ff0be228b0442683bf8be3cc74267f54f96aa60a3534',
+    win32_amd64: '539b5e42bfd2468ba743f37b8e97007147a3c2146c9e73897690b4a9f33d5d70',
+    win32_arm64: '3619fe54f129b57813434b7c8587f3d04958396867be2cf5dc914a409ef6b258',
+  },
+};
 
 const RELEASE_BASE = 'https://github.com/JuliusBrussee/caveman/releases/download';
 const CALL_TIMEOUT_MS = 35_000;
@@ -37,15 +61,22 @@ function cachedBinary(): string {
   return path.join(cacheDir(), `caveman-mcp-${TRIM2_PIN}-${platformKey() ?? 'unknown'}${suffix}`);
 }
 
-function hasExpectedMagic(file: string): boolean {
+async function isVerifiedBinary(file: string, digest: string): Promise<boolean> {
   try {
-    const head = readFileSync(file).subarray(0, 4);
-    if (process.platform === 'win32') return head[0] === 0x4d && head[1] === 0x5a;
-    if (process.platform === 'linux')
-      return head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46;
-    // Mach-O: 32/64-bit, either endianness, plus fat binaries.
-    const magic = head.readUInt32BE(0);
-    return [0xfeedface, 0xfeedfacf, 0xcffaedfe, 0xcafebabe].includes(magic);
+    const hash = createHash('sha256');
+    let head = Buffer.alloc(0);
+    for await (const chunk of createReadStream(file)) {
+      if (head.length < 4) head = Buffer.concat([head, chunk.subarray(0, 4 - head.length)]);
+      hash.update(chunk);
+    }
+    const magic =
+      process.platform === 'win32'
+        ? head[0] === 0x4d && head[1] === 0x5a
+        : process.platform === 'linux'
+          ? head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46
+          : // Mach-O: 32/64-bit, either endianness, plus fat binaries.
+            [0xfeedface, 0xfeedfacf, 0xcffaedfe, 0xcafebabe].includes(head.readUInt32BE(0));
+    return magic && hash.digest('hex') === digest;
   } catch {
     return false;
   }
@@ -54,38 +85,40 @@ function hasExpectedMagic(file: string): boolean {
 let downloadPromise: Promise<string | null> | null = null;
 
 /** The caveman-mcp binary path: env override, cache, or a fresh download. */
-export function ensureTrim2Binary(): Promise<string | null> {
+export async function ensureTrim2Binary(): Promise<string | null> {
   const override = process.env.TERSIO_CAVEMAN_MCP;
-  if (override && existsSync(override)) return Promise.resolve(override);
+  if (override && existsSync(override)) return override;
+  const key = platformKey();
+  const digest = key && TRIM2_DIGESTS[TRIM2_PIN]?.[key];
+  if (!key || !digest) return null;
   const cached = cachedBinary();
   if (existsSync(cached)) {
+    if (!(await isVerifiedBinary(cached, digest))) return null;
     try {
       chmodSync(cached, 0o755);
     } catch {
       // Read-only cache: spawn will surface the failure and callers fail open.
     }
-    return Promise.resolve(cached);
+    return cached;
   }
   if (downloadPromise) return downloadPromise;
   downloadPromise = (async (): Promise<string | null> => {
-    const key = platformKey();
-    if (!key) return null;
+    let tmpDir: string | undefined;
     try {
       mkdirSync(cacheDir(), { recursive: true });
       const asset = `caveman-mcp_${key}`;
       const url = `${RELEASE_BASE}/bin-${TRIM2_PIN}/${asset}`;
-      const tmp = `${cached}.tmp`;
+      tmpDir = mkdtempSync(path.join(cacheDir(), '.download-'));
+      const tmp = path.join(tmpDir, asset);
       await httpsDownload(url, tmp);
-      if (!hasExpectedMagic(tmp)) {
-        rmSync(tmp, { force: true });
-        return null;
-      }
+      if (!(await isVerifiedBinary(tmp, digest))) return null;
       renameSync(tmp, cached);
       chmodSync(cached, 0o755);
       return cached;
     } catch {
       return null;
     } finally {
+      if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
       downloadPromise = null;
     }
   })();

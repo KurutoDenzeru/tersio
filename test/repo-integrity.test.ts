@@ -1,10 +1,10 @@
 // An import target must be git-tracked, not merely on disk, or a fresh checkout fails at `tsc`.
-import { expect, test } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import {expect, test} from 'vitest';
+import {spawnSync} from 'node:child_process';
+import {existsSync, readdirSync, readFileSync, statSync} from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { parseSync } from 'vite';
+import {fileURLToPath} from 'node:url';
+import {parseSync} from 'vite';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -103,7 +103,7 @@ test('tracked sources only import git-tracked files', () => {
   expect(
     violations,
     `tracked sources reference files that are not committed — a fresh clone fails at tsc. ` +
-    `Commit the targets or fix the imports:\n${violations.join('\n')}`,
+      `Commit the targets or fix the imports:\n${violations.join('\n')}`,
   ).toEqual([]);
 });
 
@@ -199,6 +199,6 @@ test('no dashboard chart re-enables a recharts entrance animation', () => {
   expect(
     offenders,
     `set isAnimationActive={false}; a JS entrance animation moves the chart ` +
-    `between two captures of the same page:\n${offenders.join('\n')}`,
+      `between two captures of the same page:\n${offenders.join('\n')}`,
   ).toEqual([]);
 });

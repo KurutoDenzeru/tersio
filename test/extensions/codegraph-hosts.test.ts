@@ -1,10 +1,10 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import {mkdirSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { expect, test, vi } from 'vitest';
+import {expect, test, vi} from 'vitest';
 import codegraphExtension from '../../extensions/codegraph/hosts.ts';
-import { ensureInitializedAndWatching } from '../../extensions/codegraph/client.ts';
-import type { ExtensionApi, ExtensionCtx } from '../../extensions/shared/types.ts';
-import { withHome } from '../helpers/env.ts';
+import {ensureInitializedAndWatching} from '../../extensions/codegraph/client.ts';
+import type {ExtensionApi, ExtensionCtx, SystemPromptEvent} from '../../extensions/shared/types.ts';
+import {withHome} from '../helpers/env.ts';
 
 vi.mock('../../extensions/codegraph/client.ts', () => ({
   ensureInitializedAndWatching: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
@@ -16,30 +16,73 @@ vi.mock('../../extensions/codegraph/client.ts', () => ({
   syncCodeGraph: vi.fn<() => void>(),
 }));
 
-test('OMP respects its own CodeGraph setting over the global setting', async () => {
+function createHarness(hostId: 'omp' | 'pi', cwd?: string) {
+  const handlers = new Map<string, (event: unknown, ctx?: ExtensionCtx) => unknown>();
+  const pi: ExtensionApi = {
+    hostId,
+    cwd,
+    ...(hostId === 'omp' ? { zod: { z: {} } } : {}),
+    on<E>(event: string, handler: (event: E, ctx: ExtensionCtx) => unknown) {
+      handlers.set(event, (value, ctx = {}) => handler(value as E, ctx));
+    },
+  };
+  codegraphExtension(pi);
+  return handlers;
+}
+
+test('OMP respects scoped CodeGraph defaults and declines guidance when off', async () => {
   await withHome(async (home) => {
     const project = path.join(home, 'project');
     const settings = path.join(home, '.tersio', 'settings.json');
     mkdirSync(path.join(project, '.git'), { recursive: true });
     mkdirSync(path.dirname(settings), { recursive: true });
-    const handlers = new Map<string, (event: unknown, ctx: ExtensionCtx) => unknown>();
-    const pi: ExtensionApi = {
-      zod: { z: {} },
-      on<E>(event: string, handler: (event: E, ctx: ExtensionCtx) => unknown) {
-        handlers.set(event, (value, ctx) => handler(value as E, ctx));
-      },
-    };
-    codegraphExtension(pi);
+    const handlers = createHarness('omp');
     const start = handlers.get('session_start');
-    if (!start) throw new Error('session_start was not registered');
+    const beforeStart = handlers.get('before_agent_start');
+    if (!start || !beforeStart) throw new Error('CodeGraph session hooks were not registered');
     const ctx: ExtensionCtx = { cwd: project };
 
     writeFileSync(settings, JSON.stringify({ codegraphDefault: 'on', hosts: { omp: { codegraphDefault: 'off' } } }));
     await start({}, ctx);
     expect(ensureInitializedAndWatching).not.toHaveBeenCalled();
+    const offEvent: SystemPromptEvent = { systemPrompt: ['User text'] };
+    expect(await beforeStart(offEvent, ctx)).toBeUndefined();
 
     writeFileSync(settings, JSON.stringify({ codegraphDefault: 'off', hosts: { omp: { codegraphDefault: 'on' } } }));
     await start({}, ctx);
     expect(ensureInitializedAndWatching).toHaveBeenCalledOnce();
+
+    const event: SystemPromptEvent = { systemPrompt: ['User text'] };
+    const injected = (await beforeStart(event, ctx)) as { systemPrompt: string[] };
+    expect(injected.systemPrompt).toEqual(['User text', expect.stringContaining('exact symbols or paths')]);
+    expect(await beforeStart({ systemPrompt: injected.systemPrompt }, ctx)).toBeUndefined();
+  });
+});
+
+test('Pi guidance uses fresh defaults, appends safely, deduplicates, and tolerates missing event', async () => {
+  await withHome(async (home) => {
+    const settings = path.join(home, '.tersio', 'settings.json');
+    mkdirSync(path.dirname(settings), { recursive: true });
+    const handlers = createHarness('pi', home);
+    const beforeStart = handlers.get('before_agent_start');
+    if (!beforeStart) throw new Error('before_agent_start was not registered');
+
+    const event: SystemPromptEvent = {
+      systemPrompt: 'User prompt',
+      systemPromptOptions: { appendSystemPrompt: 'Existing append text' },
+    };
+    await beforeStart(event);
+    expect(event.systemPromptOptions?.appendSystemPrompt).toContain('Existing append text');
+    expect(event.systemPromptOptions?.appendSystemPrompt).toContain('exact symbols or paths');
+    expect(event.systemPromptOptions?.appendSystemPrompt).toContain('callers and dependencies');
+    const prompt = event.systemPromptOptions?.appendSystemPrompt;
+    await beforeStart(event);
+    expect(event.systemPromptOptions?.appendSystemPrompt).toBe(prompt);
+    await beforeStart(undefined);
+
+    writeFileSync(settings, JSON.stringify({ codegraphDefault: 'off' }));
+    const optedOut: SystemPromptEvent = { systemPrompt: 'User prompt' };
+    expect(await beforeStart(optedOut)).toBeUndefined();
+    expect(optedOut.systemPrompt).toBe('User prompt');
   });
 });

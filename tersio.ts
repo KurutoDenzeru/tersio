@@ -1,33 +1,33 @@
 #!/usr/bin/env node
 // Install Tersio add-ons on any OMP device; see help for commands.
 import {
-  applyUpdate,
-  codegraph,
-  litellm,
-  codexHook,
-  commandArg,
-  currency,
-  dashboard,
-  dashboardBind,
-  dashboardExport,
-  dashboardOpen,
-  dashboardPort,
-  dashboardWatch,
-  doctor,
-  mcp,
-  mcpDashboard,
-  modes,
-  PACKAGE_BIN,
-  PACKAGE_VERSION,
-  showHelp,
-  showVersion,
-  uninstall,
-  unknownCommand,
-  update,
-  upstream,
+    applyUpdate,
+    codegraph,
+    codexHook,
+    commandArg,
+    currency,
+    dashboard,
+    dashboardBind,
+    dashboardExport,
+    dashboardOpen,
+    dashboardPort,
+    dashboardWatch,
+    doctor,
+    litellm,
+    mcp,
+    mcpDashboard,
+    modes,
+    PACKAGE_BIN,
+    PACKAGE_VERSION,
+    showHelp,
+    showVersion,
+    uninstall,
+    unknownCommand,
+    update,
+    upstream,
 } from './cli/common.ts';
-import { closeRL } from './cli/interactive.ts';
-import { preferBun } from './cli/runtime.ts';
+import {closeRL} from './cli/interactive.ts';
+import {preferBun} from './cli/runtime.ts';
 
 // Each command loads its own module: the installer never pays for the dashboard tree, and a version check never pays for the installer. The imports stay static here so a missing file fails loudly.
 
@@ -115,10 +115,14 @@ async function main(): Promise<void> {
   if (mcp) {
     if (mcpDashboard) {
       const url = `http://127.0.0.1:${dashboardPort}/`;
-      const live = dashboardPort > 0 && (await fetch(`${url}api/build`, { signal: AbortSignal.timeout(500) }).then(
-        async (res) => res.ok && (await res.json() as { service?: string }).service === 'tersio-dashboard',
-        () => false,
-      ).catch(() => false));
+      const live =
+        dashboardPort > 0 &&
+        (await fetch(`${url}api/build`, { signal: AbortSignal.timeout(500) })
+          .then(
+            async (res) => res.ok && ((await res.json()) as { service?: string }).service === 'tersio-dashboard',
+            () => false,
+          )
+          .catch(() => false));
       if (live && dashboardOpen) {
         try {
           const { openBrowser } = await import('./cli/dashboard.ts');
@@ -131,7 +135,14 @@ async function main(): Promise<void> {
       if (!live) {
         void import('./cli/dashboard.ts')
           .then(({ runDashboard }) =>
-            runDashboard({ port: dashboardPort, bind: '127.0.0.1', open: dashboardOpen, exportFile: null, currency, embedded: true }),
+            runDashboard({
+              port: dashboardPort,
+              bind: '127.0.0.1',
+              open: dashboardOpen,
+              exportFile: null,
+              currency,
+              embedded: true,
+            }),
           )
           .catch((error: unknown) => {
             const message = error instanceof Error ? error.message : String(error);

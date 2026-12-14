@@ -1,13 +1,13 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import {mkdtempSync, rmSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import {afterEach, beforeEach, expect, test} from 'vitest';
 import comboToggleExtension from '../../extensions/combo/index.ts';
 import tersioCommandsExtension from '../../extensions/commands/index.ts';
-import { readStatusVisible, saveStatusVisible } from '../../extensions/shared/plugin-settings.ts';
-import { resetSharedComboState } from '../../extensions/shared/session-state.ts';
-import { announceStatus, bindStatusHost } from '../../extensions/shared/status.ts';
-import type { ExtensionApi, ExtensionCtx, SessionEntry } from '../../extensions/shared/types.ts';
+import {readStatusVisible, saveStatusVisible} from '../../extensions/shared/plugin-settings.ts';
+import {resetSharedComboState} from '../../extensions/shared/session-state.ts';
+import {announceStatus, bindStatusHost} from '../../extensions/shared/status.ts';
+import type {ExtensionApi, ExtensionCtx, SessionEntry} from '../../extensions/shared/types.ts';
 
 let home: string;
 const prev = process.env.TERSIO_HOME;
@@ -47,11 +47,11 @@ test('/tersio status off|on|toggle writes this host only and moves the footer li
     hostId: 'omp',
     registerCommand: (name: string, def: { handler: (args: string, ctx: ExtensionCtx) => Promise<void> | void }) =>
       commands.set(name, def.handler),
-    on() { },
+    on() {},
   } as unknown as ExtensionApi;
   const calls: Array<string | undefined> = [];
   const ctx = {
-    ui: { setStatus: (_k: string, v: string | undefined) => calls.push(v), notify() { } },
+    ui: { setStatus: (_k: string, v: string | undefined) => calls.push(v), notify() {} },
   } as unknown as ExtensionCtx;
   tersioCommandsExtension(pi);
   const run = commands.get('tersio')!;
@@ -82,7 +82,7 @@ test('/combo status and bare /combo report modes while the footer stays hidden',
     hostId: 'omp',
     registerCommand: (name: string, def: { handler: (args: string, ctx: ExtensionCtx) => Promise<void> }) =>
       commands.set(name, def.handler),
-    on() { },
+    on() {},
   } as unknown as ExtensionApi;
   const footer = new Map<string, string | undefined>([['tersio', 'stale']]);
   const notices: Array<{ message: string; level: string | undefined }> = [];

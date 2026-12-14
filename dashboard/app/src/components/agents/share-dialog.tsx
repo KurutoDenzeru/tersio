@@ -1,23 +1,22 @@
 // The share card: an SVG of the range, rasterized at 1200 wide for a PNG; a text line covers image-less networks.
-import { useEffect, useMemo, useRef, useState } from "react"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { Icon } from "@/components/icon"
-import { useToast } from "@/components/toaster"
-import { useAgentData } from "@/lib/data"
-import { AGENT_RANGE_LABEL } from "@/lib/data"
+import {useEffect, useMemo, useRef, useState} from "react"
+import {Dialog, DialogContent, DialogTitle} from "@/components/ui/dialog"
+import {Icon} from "@/components/icon"
+import {useToast} from "@/components/toaster"
+import type {AgentRange, AgentStats} from "@/lib/data"
+import {AGENT_RANGE_LABEL, useAgentData} from "@/lib/data"
+import type {ActivityBar, GraphCell, GraphStreaks, MonthBand} from "@/lib/graph"
 import {
-  STRIP_MAX_WEEKS,
-  BAND_MAX_WEEKS,
-  dayFactsOf,
-  graphOf,
-  graphWeeks,
-  monthBandsOf,
-  stripOf,
-  streaksOf,
+    BAND_MAX_WEEKS,
+    dayFactsOf,
+    graphOf,
+    graphWeeks,
+    monthBandsOf,
+    streaksOf,
+    STRIP_MAX_WEEKS,
+    stripOf,
 } from "@/lib/graph"
-import type { ActivityBar, GraphCell, GraphStreaks, MonthBand } from "@/lib/graph"
-import type { AgentRange, AgentStats } from "@/lib/data"
-import { fmt, fmtElapsed, fmtShort, pct } from "@/lib/format"
+import {fmt, fmtElapsed, fmtShort, pct} from "@/lib/format"
 
 /** The figures the card and the share text both read. */
 interface Card {
@@ -430,12 +429,20 @@ export function ShareDialog({
 
     try {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })])
-      toast("Image copied", "This system has no share sheet here; paste the image where you need it.", "image")
+      toast(
+        "Image copied",
+        "This system has no share sheet here; paste the image where you need it.",
+        "image",
+      )
       return
     } catch {
       /* no image clipboard either: the file itself is still available below */
     }
-    toast("Paste the image", "Copy it from the button below, then paste it where you need it.", "image")
+    toast(
+      "Paste the image",
+      "Copy it from the button below, then paste it where you need it.",
+      "image",
+    )
   }
 
   // The clipboard gets the picture; a browser without image clipboard still gets the file, pasting into most hosts.

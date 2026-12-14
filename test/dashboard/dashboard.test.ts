@@ -1,17 +1,24 @@
 // Totals check back against the shared EcoLogits port.
-import { expect, test } from 'vitest';
-import { createRequire } from 'node:module';
-import { readFileSync, readdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import {expect, test} from 'vitest';
+import {createRequire} from 'node:module';
+import {readdirSync, readFileSync} from 'node:fs';
+import {homedir} from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {fileURLToPath} from 'node:url';
 
-import { carbonReportForAgents } from '../../dashboard/app/src/lib/carbon.ts';
-import { displayModel, errorRateTone, hostOfSession, relDay, snapshotGroup, vendorOf } from '../../dashboard/app/src/lib/format.ts';
-import { graphOf, graphWeeks, streaksOf, stripOf } from '../../dashboard/app/src/lib/graph.ts';
-import { requestDetailJson } from '../../dashboard/app/src/components/request-drawer.tsx';
-import type { AgentOverall, AgentRow, AgentStats, RecentRequestRow } from '../../dashboard/app/src/lib/data.ts';
-import { footprintFor } from '../../extensions/shared/carbon.ts';
+import {carbonReportForAgents} from '../../dashboard/app/src/lib/carbon.ts';
+import {
+    displayModel,
+    errorRateTone,
+    hostOfSession,
+    relDay,
+    snapshotGroup,
+    vendorOf,
+} from '../../dashboard/app/src/lib/format.ts';
+import {graphOf, graphWeeks, streaksOf, stripOf} from '../../dashboard/app/src/lib/graph.ts';
+import {requestDetailJson} from '../../dashboard/app/src/components/request-drawer.tsx';
+import type {AgentOverall, AgentRow, AgentStats, RecentRequestRow} from '../../dashboard/app/src/lib/data.ts';
+import {footprintFor} from '../../extensions/shared/carbon.ts';
 
 const MIX: AgentOverall = {
   input: 9000,
@@ -550,11 +557,7 @@ const dayMs = 86_400_000;
 const daysAgo = (days: number): number => Date.now() - days * dayMs;
 
 test('a snapshot age reads as days, weeks, months, then years', () => {
-  expect([relDay(daysAgo(0)), relDay(daysAgo(1)), relDay(daysAgo(4))]).toEqual([
-    'today',
-    'yesterday',
-    '4 days ago',
-  ]);
+  expect([relDay(daysAgo(0)), relDay(daysAgo(1)), relDay(daysAgo(4))]).toEqual(['today', 'yesterday', '4 days ago']);
   // 13 days rounds to two weeks; a fortnight reading "a week ago" would be worse than either.
   expect([relDay(daysAgo(7)), relDay(daysAgo(13)), relDay(daysAgo(29))]).toEqual([
     'a week ago',
@@ -580,10 +583,7 @@ test('a snapshot age lands in one bucket, and a year bucket names its year', () 
     'Yesterday',
     'This week',
   ]);
-  expect([snapshotGroup(daysAgo(10)), snapshotGroup(daysAgo(100))]).toEqual([
-    'This month',
-    'This year',
-  ]);
+  expect([snapshotGroup(daysAgo(10)), snapshotGroup(daysAgo(100))]).toEqual(['This month', 'This year']);
   // Past a year the bucket is the year itself, so two old years never share a heading.
   expect(snapshotGroup(daysAgo(800))).toBe(String(new Date(daysAgo(800)).getFullYear()));
 });

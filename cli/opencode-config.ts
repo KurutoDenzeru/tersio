@@ -1,11 +1,11 @@
-import { isDeepStrictEqual } from 'node:util';
-import { findTopLevelKey, spliceTopLevelKey } from '../extensions/shared/jsonc-edit.ts';
+import {isDeepStrictEqual} from 'node:util';
+import {findTopLevelKey, spliceTopLevelKey} from '../extensions/shared/jsonc-edit.ts';
 
 /** Edit plugin entries without rewriting other JSONC values or comments. */
 function parseConfig(text: string): Record<string, unknown> {
-  const stripped = text.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (part) =>
-    part.startsWith('"') ? part : ' ',
-  ).replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g, (part) => part.startsWith('"') ? part : '');
+  const stripped = text
+    .replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (part) => (part.startsWith('"') ? part : ' '))
+    .replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g, (part) => (part.startsWith('"') ? part : ''));
   let value: unknown;
   try {
     value = JSON.parse(stripped.trim() || '{}');
@@ -27,7 +27,8 @@ export function editOpencodePlugins(raw: string, remove: (entry: unknown) => boo
     if (!append) return raw;
     const text = raw.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, '').trim() ? raw : `${raw}\n{}`;
     const next = spliceTopLevelKey(text, 'plugins', kept);
-    if (!next || !isDeepStrictEqual(parseConfig(next), { ...config, plugins: kept })) throw new Error('Cannot safely edit OpenCode config');
+    if (!next || !isDeepStrictEqual(parseConfig(next), { ...config, plugins: kept }))
+      throw new Error('Cannot safely edit OpenCode config');
     return next;
   }
   if (kept.length === plugins.length && !append) return raw;
@@ -41,19 +42,31 @@ export function editOpencodePlugins(raw: string, remove: (entry: unknown) => boo
   let start = -1;
   let closed = false;
   while (pos < raw.length) {
-    if (/\s/.test(raw[pos]!)) { pos++; continue; }
+    if (/\s/.test(raw[pos]!)) {
+      pos++;
+      continue;
+    }
     tokens.lastIndex = pos;
     const token = tokens.exec(raw);
     if (!token) break;
     pos = tokens.lastIndex;
     const value = token[0];
     if (value.startsWith('//') || value.startsWith('/*')) continue;
-    if (depth === 0 && value === ']') { closed = true; break; }
-    if (depth === 0 && value === ',') { commas.push(token.index); continue; }
+    if (depth === 0 && value === ']') {
+      closed = true;
+      break;
+    }
+    if (depth === 0 && value === ',') {
+      commas.push(token.index);
+      continue;
+    }
     if (start < 0) start = token.index;
     if (value === '{' || value === '[') depth++;
     else if (value === '}' || value === ']') depth--;
-    if (depth === 0) { entries.push({ start, end: pos }); start = -1; }
+    if (depth === 0) {
+      entries.push({ start, end: pos });
+      start = -1;
+    }
   }
   if (!closed || entries.length !== plugins.length) throw new Error('Cannot edit OpenCode plugins');
   const edits: { start: number; end: number; text: string }[] = [];
@@ -72,7 +85,9 @@ export function editOpencodePlugins(raw: string, remove: (entry: unknown) => boo
     edits.push({ start: at, end: at, text: `${last ? ', ' : ''}${JSON.stringify(add)}` });
   }
   let next = raw;
-  for (const edit of edits.toSorted((a, b) => b.start - a.start)) next = next.slice(0, edit.start) + edit.text + next.slice(edit.end);
-  if (!isDeepStrictEqual(parseConfig(next), { ...config, plugins: kept })) throw new Error('Cannot safely edit OpenCode config');
+  for (const edit of edits.toSorted((a, b) => b.start - a.start))
+    next = next.slice(0, edit.start) + edit.text + next.slice(edit.end);
+  if (!isDeepStrictEqual(parseConfig(next), { ...config, plugins: kept }))
+    throw new Error('Cannot safely edit OpenCode config');
   return next;
 }

@@ -1,8 +1,8 @@
 // Machine caches live inside the usage ledger, beside the data they describe, so the data home keeps its loose files for user config and human reports.
-import { createRequire } from 'node:module';
+import {createRequire} from 'node:module';
 import path from 'node:path';
-import { tersioHome } from './utils.ts';
-import { sqliteAvailable, sqliteExec, sqliteRead } from './sqlite.ts';
+import {tersioHome} from './utils.ts';
+import {sqliteAvailable, sqliteExec, sqliteRead} from './sqlite.ts';
 
 /** zlib costs about 8MB of resident memory on bun, so a process that never caches never pays for it. */
 let zlibModule: typeof import('node:zlib') | null = null;
@@ -97,6 +97,28 @@ export function cachePut(key: string, value: string): boolean {
     // A database that vanished under the process gets one fresh attempt on the next call.
     ready.delete(file);
     return false;
+  }
+}
+
+/** Reserve a persistent key without replacing a concurrent writer; null means storage failed. */
+export function cachePutIfAbsent(key: string, value: string): string | null {
+  const file = dbFile();
+  if (!ensure(file)) return null;
+  try {
+    sqliteExec(
+      file,
+      `INSERT OR IGNORE INTO cache (key, value, updated_at) VALUES (${quote(key)}, ${quote(encode(value))}, ${Date.now()});`,
+    );
+    const stored = sqliteRead(file, `SELECT value FROM cache WHERE key = ${quote(key)}`)
+      .split('\n')[0]
+      ?.split('\t')[0];
+    if (!stored) return null;
+    const existing = decode(stored);
+    fallback().set(key, existing);
+    return existing;
+  } catch {
+    ready.delete(file);
+    return null;
   }
 }
 

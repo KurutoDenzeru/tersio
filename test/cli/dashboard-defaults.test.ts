@@ -1,13 +1,13 @@
-import { type ChildProcess, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {type ChildProcess, spawn} from 'node:child_process';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { expect, test, vi } from 'vitest';
+import {fileURLToPath} from 'node:url';
+import {expect, test, vi} from 'vitest';
 
-import { resolveHostBinary, withResolvers } from '../../extensions/shared/utils.ts';
-import { fakeExecutable } from '../helpers/env.ts';
+import {resolveHostBinary, withResolvers} from '../../extensions/shared/utils.ts';
+import {fakeExecutable} from '../helpers/env.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const installer = path.join(root, 'dist', 'tersio.js');
@@ -202,14 +202,20 @@ test('dashboard saves OMP Headroom as a session-only default without changing sh
   const before = JSON.stringify({ headroomDefault: 'off', hosts: { pi: { headroomDefault: 'on' } } });
   writeFileSync(file, before);
   try {
-    const { child, url } = await startDashboard(home, repairFixture(home).env);
+    const { child, url } = await startDashboard(home, repairFixture(home).env, true);
     try {
-      const save = (body: Record<string, unknown>) => fetch(`${url}/settings`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+      const save = (body: Record<string, unknown>) =>
+        fetch(`${url}/settings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      const accepted = await save({
+        host: 'omp',
+        headroomDefault: 'on',
+        cavemanDefault: 'full',
+        trim2Default: true,
       });
-      const accepted = await save({ host: 'omp', headroomDefault: 'on', cavemanDefault: 'full' });
       expect(accepted.status).toBe(200);
       expect(await accepted.json()).toMatchObject({
         ok: true,
@@ -219,7 +225,19 @@ test('dashboard saves OMP Headroom as a session-only default without changing sh
       const afterOn = JSON.parse(readFileSync(file, 'utf8'));
       expect(afterOn.headroomDefault).toBe('off');
       expect(afterOn.hosts?.pi?.headroomDefault).toBe('on');
-      expect(afterOn.hosts?.omp).toMatchObject({ headroomDefault: 'on', cavemanDefault: 'full' });
+      expect(afterOn.hosts?.omp).toMatchObject({ headroomDefault: 'on', cavemanDefault: 'full', trim2Default: true });
+      const getAfterOn: { hosts?: Record<string, { trim2Default?: boolean }> } = await (
+        await fetch(`${url}/settings`)
+      ).json();
+      expect(getAfterOn.hosts?.omp?.trim2Default).toBe(true);
+      const trim2 = await (await fetch(`${url}/api/trim2`)).json();
+      expect(trim2.hosts).toMatchObject({
+        pi: { bytesSaved: expect.any(Number), calls: expect.any(Number), retrievals: expect.any(Number) },
+        pig: { bytesSaved: expect.any(Number), calls: expect.any(Number), retrievals: expect.any(Number) },
+        omp: { bytesSaved: expect.any(Number), calls: expect.any(Number), retrievals: expect.any(Number) },
+      });
+      expect((await save({ host: 'omp', trim2Default: false })).status).toBe(200);
+      expect(JSON.parse(readFileSync(file, 'utf8')).hosts.omp.trim2Default).toBe(false);
 
       expect((await save({ host: 'omp', headroomDefault: 'off' })).status).toBe(200);
       const afterOff = JSON.parse(readFileSync(file, 'utf8'));
@@ -230,7 +248,11 @@ test('dashboard saves OMP Headroom as a session-only default without changing sh
       const shared = await save({ headroomDefault: 'on' });
       expect(shared.status).toBe(200);
       expect(await shared.json()).toMatchObject({
-        ok: true, headroomDefault: 'on', warning: expect.stringContaining('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it'),
+        ok: true,
+        headroomDefault: 'on',
+        warning: expect.stringContaining(
+          'discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it',
+        ),
       });
       expect(JSON.parse(readFileSync(file, 'utf8')).headroomDefault).toBe('on');
       expect((await save({ host: 'omp', headroomDefault: 'off' })).status).toBe(200);
@@ -477,7 +499,10 @@ test.skipIf(!bunRuntime() || process.platform !== 'linux')(
     const env = { ...serverEnv(home), PATH: `${bin}${path.delimiter}${process.env.PATH}` };
     const program = sourceCli();
     const launch = (port: number) => {
-      const child = spawn(program.runtime, [program.entry, 'mcp', '--dashboard', '--open', '--port', String(port)], { cwd: root, env });
+      const child = spawn(program.runtime, [program.entry, 'mcp', '--dashboard', '--open', '--port', String(port)], {
+        cwd: root,
+        env,
+      });
       children.add(child);
       child.once('close', () => children.delete(child));
       return child;
@@ -504,25 +529,33 @@ test.skipIf(!bunRuntime() || process.platform !== 'linux')(
       try {
         await vi.waitFor(() => expect(existsSync(opened)).toBe(true), { timeout: 10_000 });
         expect(readFileSync(opened, 'utf8')).toMatch(/^http:\/\/127\.0\.0\.1:\d+/);
-      } finally { await stop(embedded); }
+      } finally {
+        await stop(embedded);
+      }
       writeFileSync(opened, '');
       const dashboard = await startDashboard(home, env, true);
       existing = dashboard.child;
       const reused = launch(Number(new URL(dashboard.url).port));
       try {
         await vi.waitFor(() => expect(readFileSync(opened, 'utf8')).toContain(dashboard.url), { timeout: 10_000 });
-      } finally { await stop(reused); }
+      } finally {
+        await stop(reused);
+      }
       writeFileSync(opened, '');
       await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve));
       const address = blocker.address();
       if (!address || typeof address === 'string') throw new Error('No TCP address');
       const foreign = launch(address.port);
       let stderr = '';
-      foreign.stderr?.on('data', (chunk) => { stderr += String(chunk); });
+      foreign.stderr?.on('data', (chunk) => {
+        stderr += String(chunk);
+      });
       try {
         await vi.waitFor(() => expect(stderr).toContain('[warn] MCP dashboard unavailable:'), { timeout: 10_000 });
         expect(readFileSync(opened, 'utf8')).toBe('');
-      } finally { await stop(foreign); }
+      } finally {
+        await stop(foreign);
+      }
     } finally {
       await Promise.all([...children].map((child) => stop(child)));
       if (existing) await stopDashboard(existing);

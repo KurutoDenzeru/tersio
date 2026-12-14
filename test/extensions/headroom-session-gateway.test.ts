@@ -1,18 +1,17 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {request} from 'node:http';
 import net from 'node:net';
-import { tmpdir } from 'node:os';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
-import { afterEach, expect, test, vi } from 'vitest';
+import {afterEach, expect, test, vi} from 'vitest';
+import type {SessionGateway} from '../../extensions/shared/headroom-session-gateway.ts';
 import {
-  linuxOwnershipCheck,
-  macOwnershipCheck,
-  startSessionGateway as startGateway,
-  windowsOwnershipCheck,
+    linuxOwnershipCheck,
+    macOwnershipCheck,
+    startSessionGateway as startGateway,
+    windowsOwnershipCheck,
 } from '../../extensions/shared/headroom-session-gateway.ts';
-import { ompDashboardPort } from '../../extensions/shared/headroom-proxy.ts';
-import type { SessionGateway } from '../../extensions/shared/headroom-session-gateway.ts';
-
+import {ompDashboardPort} from '../../extensions/shared/headroom-proxy.ts';
 
 const cleanup: Array<() => Promise<void> | void> = [];
 const startSessionGateway: typeof startGateway = (options) =>
@@ -83,14 +82,16 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-async function gateway(bin: string, options: Parameters<typeof startSessionGateway>[0] extends infer T ? Omit<T, 'bin'> : never = {}) {
+async function gateway(
+  bin: string,
+  options: Parameters<typeof startSessionGateway>[0] extends infer T ? Omit<T, 'bin'> : never = {},
+) {
   const started = await startSessionGateway({ bin, readyTimeoutMs: 8_000, ...options });
   expect(started.ok, started.detail).toBe(true);
   const value = started.gateway as SessionGateway;
   cleanup.push(() => value.close());
   return value;
 }
-
 
 test('a missing Headroom binary is an explicit startup error', async () => {
   const started = await startSessionGateway({
@@ -100,7 +101,6 @@ test('a missing Headroom binary is an explicit startup error', async () => {
   expect(started.ok).toBe(false);
   expect(started.detail).toContain('did not start');
 });
-
 
 test('compression preserves provider shape and fields without forwarding credentials', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-compress-'));
@@ -120,8 +120,10 @@ test('compression preserves provider shape and fields without forwarding credent
     expect(sent.headers['chatgpt-account-id']).toBeUndefined();
     expect(sent.remoteOptIn).toBeNull();
     expect(sent.body).toEqual({
-      ...payload, model: typeof payload.model === 'string' ? payload.model : 'fallback',
-      config: {}, gateway: { can_redrive: false, can_relay_response: false }
+      ...payload,
+      model: typeof payload.model === 'string' ? payload.model : 'fallback',
+      config: {},
+      gateway: { can_redrive: false, can_relay_response: false },
     });
   }
   const payload = { model: 'actual', messages: [] };
@@ -134,7 +136,16 @@ test('compression fails closed on unusable results and cancellation', async () =
   const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-compress-'));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const gate = await gateway(fakeHeadroom(dir));
-  for (const model of ['http-error', 'invalid-json', 'wrong-shape', 'obligation', 'headers', 'wrong-model', 'invalid-body', 'invalid-messages']) {
+  for (const model of [
+    'http-error',
+    'invalid-json',
+    'wrong-shape',
+    'obligation',
+    'headers',
+    'wrong-model',
+    'invalid-body',
+    'invalid-messages',
+  ]) {
     await expect(gate.compress({ model, messages: [] }, 'fallback')).rejects.toThrow(/^Headroom: /);
   }
   await expect(gate.compress({ messages: [], input: [] }, 'fallback')).rejects.toThrow('ambiguous');
@@ -161,7 +172,7 @@ test('a TCP gate refuses to forward until the connection is proven owned by the 
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const bin = fakeHeadroom(dir);
   let trusted = true;
-  const owned = await gateway(bin, { ownershipCheck: async () => trusted ? 'owned' : 'unowned' });
+  const owned = await gateway(bin, { ownershipCheck: async () => (trusted ? 'owned' : 'unowned') });
   expect(await owned.compress({ messages: [] }, 'model')).toEqual({ messages: [] });
   const sent = JSON.parse(readFileSync(path.join(dir, 'compress-request.json'), 'utf8'));
   expect(sent.remoteOptIn).toBeNull();
@@ -193,7 +204,10 @@ test('a fixed TCP port starts the owned child and rejects a conflicting listener
   const port = (server.address() as net.AddressInfo).port;
   const marker = path.join(dir, 'spawned');
   const bin = path.join(dir, 'marker-headroom.mjs');
-  writeFileSync(bin, `#!/usr/bin/env node\nimport { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'spawned');\n`);
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node\nimport { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'spawned');\n`,
+  );
   chmodSync(bin, 0o755);
   const conflict = await startSessionGateway({ bin, port });
   expect(conflict.ok).toBe(false);
@@ -215,7 +229,12 @@ test('dashboard exposes only read-only routes and a second session keeps its pri
   const dashboardPort = (reservation.address() as net.AddressInfo).port;
   await new Promise<void>((resolve) => reservation.close(() => resolve()));
   const bin = fakeHeadroom(dir);
-  const first = await startSessionGateway({ bin, dashboardPort, ownershipCheck: async () => 'owned', readyTimeoutMs: 8_000 });
+  const first = await startSessionGateway({
+    bin,
+    dashboardPort,
+    ownershipCheck: async () => 'owned',
+    readyTimeoutMs: 8_000,
+  });
   expect(first.ok, first.detail).toBe(true);
   cleanup.push(() => first.gateway!.close());
   const url = `http://127.0.0.1:${dashboardPort}`;
@@ -224,20 +243,36 @@ test('dashboard exposes only read-only routes and a second session keeps its pri
   expect((await fetch(`${url}/settings/schema`)).status).toBe(200);
   expect((await fetch(`${url}/settings`, { method: 'POST', body: '{}' })).status).toBe(200);
   expect((await fetch(`${url}/settings/apply`, { method: 'POST', body: '{}' })).status).toBe(200);
-  expect((await fetch(`${url}/settings`, {
-    method: 'POST', body: '{}', headers: { origin: 'https://evil.example' },
-  })).status).toBe(403);
+  expect(
+    (
+      await fetch(`${url}/settings`, {
+        method: 'POST',
+        body: '{}',
+        headers: { origin: 'https://evil.example' },
+      })
+    ).status,
+  ).toBe(403);
   const foreignHost = await new Promise<number>((resolve, reject) => {
-    request({ host: '127.0.0.1', port: dashboardPort, path: '/dashboard/', headers: { host: 'evil.example' } }, (res) => {
-      res.resume();
-      resolve(res.statusCode ?? 0);
-    }).on('error', reject).end();
+    request(
+      { host: '127.0.0.1', port: dashboardPort, path: '/dashboard/', headers: { host: 'evil.example' } },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      },
+    )
+      .on('error', reject)
+      .end();
   });
   expect(foreignHost).toBe(403);
   expect((await fetch(`${url}/v1/models`)).status).toBe(403);
   expect((await fetch(`${url}/v1/compress`, { method: 'POST', body: '{}' })).status).toBe(403);
   expect((await fetch(`${url}/dashboard/settings`, { method: 'POST' })).status).toBe(403);
-  const second = await startSessionGateway({ bin, dashboardPort, ownershipCheck: async () => 'owned', readyTimeoutMs: 8_000 });
+  const second = await startSessionGateway({
+    bin,
+    dashboardPort,
+    ownershipCheck: async () => 'owned',
+    readyTimeoutMs: 8_000,
+  });
   expect(second.ok, second.detail).toBe(true);
   cleanup.push(() => second.gateway!.close());
   expect(second.warning).toContain('dashboard may show another session');
@@ -270,9 +305,12 @@ test('the dashboard yields the shared port when a proxy start claims it', async 
   cleanup.push(() => started.gateway!.close());
   expect((await fetch(`http://127.0.0.1:${shared}/dashboard/`)).status).toBe(200);
   writeFileSync(path.join(home, 'headroom-proxy-request'), `${process.pid}:${shared}:${Date.now()}`);
-  await vi.waitFor(async () => {
-    expect((await fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).status).toBe(200);
-  }, { timeout: 10_000, interval: 200 });
+  await vi.waitFor(
+    async () => {
+      expect((await fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).status).toBe(200);
+    },
+    { timeout: 10_000, interval: 200 },
+  );
   expect(moves).toEqual([`http://127.0.0.1:${dedicated}/dashboard/`]);
   await expect(fetch(`http://127.0.0.1:${shared}/dashboard/`)).rejects.toThrow(/fetch failed|ECONNREFUSED/i);
 }, 30_000);
@@ -351,7 +389,11 @@ test('Linux ownership rejects missing and ambiguous tuples', async () => {
   const info = { localAddress: '127.0.0.1', localPort: 8787, remoteAddress: '127.0.0.1', remotePort: 12345 };
   const row = '0: 0100007F:2253 0100007F:3039 01 00000000:00000000 00:00000000 00000000 1000 0 12345';
   expect(await linuxOwnershipCheck(info, process.pid, () => 'header\n')).toBe('unverifiable');
-  expect(await linuxOwnershipCheck(info, process.pid, (file) => file === 'net/tcp' ? `header\n${row}\n${row}` : 'header\n')).toBe('unverifiable');
+  expect(
+    await linuxOwnershipCheck(info, process.pid, (file) =>
+      file === 'net/tcp' ? `header\n${row}\n${row}` : 'header\n',
+    ),
+  ).toBe('unverifiable');
 });
 
 test.skipIf(process.platform !== 'linux')('IPv4 ownership works when IPv6 is unavailable', async () => {
@@ -362,7 +404,12 @@ test.skipIf(process.platform !== 'linux')('IPv4 ownership works when IPv6 is una
   const client = net.connect(port, '127.0.0.1');
   const socket = await accepted;
   try {
-    const tuple = { localAddress: '127.0.0.1', localPort: port, remoteAddress: '127.0.0.1', remotePort: client.localPort! };
+    const tuple = {
+      localAddress: '127.0.0.1',
+      localPort: port,
+      remoteAddress: '127.0.0.1',
+      remotePort: client.localPort!,
+    };
     const readProc = (file: string): string => {
       if (file === 'net/tcp6') throw Object.assign(new Error('missing'), { code: 'ENOENT' });
       return readFileSync(`/proc/${file}`, 'utf8');
@@ -380,11 +427,36 @@ test('macOS ownership checks the complete tuple and fails closed on ambiguity', 
   const record = 'p42\nn127.0.0.1:8787->127.0.0.1:12345\n';
   expect(await macOwnershipCheck(info, 42, () => record)).toBe('owned');
   expect(await macOwnershipCheck(info, 42, () => record + record)).toBe('unverifiable');
-  expect(await macOwnershipCheck(info, 42, () => record, () => '1')).toBe('owned');
-  expect(await macOwnershipCheck(info, 43, () => record, () => '43')).toBe('owned');
+  expect(
+    await macOwnershipCheck(
+      info,
+      42,
+      () => record,
+      () => '1',
+    ),
+  ).toBe('owned');
+  expect(
+    await macOwnershipCheck(
+      info,
+      43,
+      () => record,
+      () => '43',
+    ),
+  ).toBe('owned');
   expect(await macOwnershipCheck(info, 42, () => 'p42\nn127.0.0.1:8787->127.0.0.1:12346\n')).toBe('unverifiable');
-  expect(await macOwnershipCheck(info, 43, () => record, () => '0')).toBe('unowned');
-  expect(await macOwnershipCheck(info, 42, () => { throw new Error('missing lsof'); })).toBe('unverifiable');
+  expect(
+    await macOwnershipCheck(
+      info,
+      43,
+      () => record,
+      () => '0',
+    ),
+  ).toBe('unowned');
+  expect(
+    await macOwnershipCheck(info, 42, () => {
+      throw new Error('missing lsof');
+    }),
+  ).toBe('unverifiable');
 });
 
 test('closing the transport kills an unresponsive child before the OMP 2000 ms handler limit', async () => {
@@ -403,12 +475,21 @@ test('the Windows four-tuple check fails closed on ambiguity, errors and a forei
   expect(await windowsOwnershipCheck(info, 42, run('OWNED'), 'win32')).toBe('owned');
   expect(await windowsOwnershipCheck(info, 42, run('UNOWNED'), 'win32')).toBe('unowned');
   expect(await windowsOwnershipCheck(info, 42, run('AMBIGUOUS'), 'win32')).toBe('unverifiable');
-  expect(await windowsOwnershipCheck(info, 42, vi.fn(async () => { throw new Error('no powershell'); }), 'win32')).toBe(
-    'unverifiable',
-  );
+  expect(
+    await windowsOwnershipCheck(
+      info,
+      42,
+      vi.fn(async () => {
+        throw new Error('no powershell');
+      }),
+      'win32',
+    ),
+  ).toBe('unverifiable');
   expect(await windowsOwnershipCheck(info, 42, run('OWNED'), 'linux')).toBe('unverifiable');
   const runner = run('OWNED');
-  expect(await windowsOwnershipCheck({ ...info, localAddress: "x'; rm -rf" }, 42, runner, 'win32')).toBe('unverifiable');
+  expect(await windowsOwnershipCheck({ ...info, localAddress: "x'; rm -rf" }, 42, runner, 'win32')).toBe(
+    'unverifiable',
+  );
   expect(runner).not.toHaveBeenCalled();
 });
 
@@ -425,8 +506,9 @@ test('a dead Headroom child makes the gate fail closed instead of falling back',
     }
     throw new Error('child still running');
   });
-  await expect(gate.compress({ messages: [] }, 'model'))
-    .rejects.toThrow(/the Headroom child (has exited|is not accepting connections)|ownership could not be verified/);
+  await expect(gate.compress({ messages: [] }, 'model')).rejects.toThrow(
+    /the Headroom child (has exited|is not accepting connections)|ownership could not be verified/,
+  );
 });
 
 test('a claim older than any start cannot move the dashboard even with a live pid', async () => {
@@ -507,7 +589,13 @@ test('a litellm-shaped payload keeps its tools, tool-call ids, cache blocks, ima
       model: 'actual',
       messages: [
         { role: 'system', content: [{ type: 'text', text: 'rules', cache_control: { type: 'ephemeral' } }] },
-        { role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'look' },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+          ],
+        },
         {
           role: 'assistant',
           content: [{ type: 'text', text: 'calling' }],

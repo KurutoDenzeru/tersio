@@ -1,12 +1,23 @@
 // The optional managed LiteLLM Gateway: one proxy plus its own Headroom compressor, owned through a state file.
 // Tersio never writes models.yml or the upstream keys; it validates the user's config and supervises what it started.
-import { execFileSync, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {execFileSync, spawn} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {
+    chmodSync,
+    closeSync,
+    existsSync,
+    linkSync,
+    mkdirSync,
+    openSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+} from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { readPluginSettings } from './plugin-settings.ts';
-import { resolveHeadroomBinary, tersioHome, withResolvers } from './utils.ts';
+import {readPluginSettings} from './plugin-settings.ts';
+import {resolveHeadroomBinary, tersioHome, withResolvers} from './utils.ts';
 
 /** The pinned proxy release: the guardrail contract this integration is validated against. */
 export const LITELLM_PROXY_PIN = 'litellm[proxy]==1.112.3';
@@ -227,9 +238,15 @@ function processArgv(pid: number): string | null {
   // Windows has no `ps` executable (PowerShell aliases it), so the command line comes from the
   // process provider instead; the same argv test then decides ownership on every platform.
   const command = process.platform === 'win32' ? 'powershell' : 'ps';
-  const args = process.platform === 'win32'
-    ? ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`]
-    : ['-o', 'command=', '-p', String(pid)];
+  const args =
+    process.platform === 'win32'
+      ? [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
+        ]
+      : ['-o', 'command=', '-p', String(pid)];
   try {
     const out = execFileSync(command, args, {
       encoding: 'utf8',
@@ -274,7 +291,12 @@ export interface StackResult {
  * A managed child's own words are the only diagnosis when it exits before answering: a missing
  * master key and a bad model list both look like "did not answer" without them.
  */
-function detach(command: string, args: string[], env: NodeJS.ProcessEnv, logName: string): { pid?: number; log: string; error: string | null } {
+function detach(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  logName: string,
+): { pid?: number; log: string; error: string | null } {
   const log = path.join(litellmDir(), `${logName}.log`);
   mkdirSync(litellmDir(), { recursive: true });
   const fd = openSync(log, 'w');

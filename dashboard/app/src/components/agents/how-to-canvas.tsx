@@ -8,7 +8,18 @@ import {cn} from "cn"
 import gsap from "gsap"
 import {useGSAP} from "@gsap/react"
 import {HeadroomDrawer, HostDrawer, ModeDrawer, RtkDrawer} from "./how-to-node-ui"
-import type {Alignment, Box, EdgeKey, GraphEndpoint, GraphEdge, GroupId, GuideLine, HostAction, HostState, NodeId} from "./pipeline-model"
+import type {
+    Alignment,
+    Box,
+    EdgeKey,
+    GraphEdge,
+    GraphEndpoint,
+    GroupId,
+    GuideLine,
+    HostAction,
+    HostState,
+    NodeId,
+} from "./pipeline-model"
 import {
     agentModeRows,
     alignDrag,
@@ -16,6 +27,7 @@ import {
     edgeLit,
     edgePath,
     edgePorts,
+    framePorts,
     HOSTS,
     isOff,
     loadPositions,
@@ -26,7 +38,6 @@ import {
     nodeState,
     nodeTitle,
     pipelineGraph,
-    framePorts,
     portPoint,
     savePositions,
     shortVersion,
@@ -144,7 +155,7 @@ function NodeButton({
         "howto-node absolute z-20 flex cursor-pointer flex-col overflow-hidden rounded-xl border border-line bg-panel text-left outline-none active:cursor-grabbing",
         "hover:border-accent/50 focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40",
         dashed &&
-        "items-center border-2 border-dashed bg-panel text-dim hover:border-accent/50 hover:text-ink",
+          "items-center border-2 border-dashed bg-panel text-dim hover:border-accent/50 hover:text-ink",
         off && "border-2 border-dashed opacity-55",
         accent && "border-accent/40",
         selected && "border-accent ring-2 ring-accent/30",
@@ -353,7 +364,9 @@ export function PipelineCanvas({
         for (const id of members) skip.add(id)
       }
     }
-    const rest = (Object.entries(boxes) as Array<[NodeId, Box]>).filter(([id]) => !skip.has(id)).map(([, b]) => b)
+    const rest = (Object.entries(boxes) as Array<[NodeId, Box]>)
+      .filter(([id]) => !skip.has(id))
+      .map(([, b]) => b)
     return [
       ...rest,
       ...Object.entries(frames)
@@ -361,7 +374,6 @@ export function PipelineCanvas({
         .map(([, b]) => b),
     ]
   }
-
 
   // The add-agent node rides the canvas center when no agent exists yet, so the empty state reads as an invitation instead of an empty grid.
   const addBox = useMemo<Box>(() => {
@@ -405,9 +417,9 @@ export function PipelineCanvas({
       narrow
         ? { x: 16 - minX * scaleToUse, y: topInset - minY * scaleToUse }
         : {
-          x: (containerW - worldW * fit) / 2 - minX * fit,
-          y: topInset + (containerH - topInset - worldH * fit) / 2 - minY * fit,
-        },
+            x: (containerW - worldW * fit) / 2 - minX * fit,
+            y: topInset + (containerH - topInset - worldH * fit) / 2 - minY * fit,
+          },
     )
   }, [containerW, containerH, installedKey, nodeIds, boxes, addBox, noAgents])
 
@@ -878,23 +890,23 @@ export function PipelineCanvas({
 
           {guides
             ? [
-              ...guides.vertical.map((line) => (
-                <div
-                  key={`vg${line.at}`}
-                  aria-hidden="true"
-                  className="pointer-events-none absolute w-px bg-accent/70"
-                  style={{ left: line.at, top: line.from, height: line.to - line.from }}
-                />
-              )),
-              ...guides.horizontal.map((line) => (
-                <div
-                  key={`hg${line.at}`}
-                  aria-hidden="true"
-                  className="pointer-events-none absolute h-px bg-accent/70"
-                  style={{ top: line.at, left: line.from, width: line.to - line.from }}
-                />
-              )),
-            ]
+                ...guides.vertical.map((line) => (
+                  <div
+                    key={`vg${line.at}`}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute w-px bg-accent/70"
+                    style={{ left: line.at, top: line.from, height: line.to - line.from }}
+                  />
+                )),
+                ...guides.horizontal.map((line) => (
+                  <div
+                    key={`hg${line.at}`}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute h-px bg-accent/70"
+                    style={{ top: line.at, left: line.from, width: line.to - line.from }}
+                  />
+                )),
+              ]
             : null}
 
           {nodeIds.map((id) => {
@@ -1032,11 +1044,11 @@ export function PipelineCanvas({
         />
       ) : null}
       {selected !== null &&
-        selected !== "headroom" &&
-        selected !== "rtk" &&
-        !selected.startsWith("host-") &&
-        selected !== "prompt" &&
-        selected !== "output" ? (
+      selected !== "headroom" &&
+      selected !== "rtk" &&
+      !selected.startsWith("host-") &&
+      selected !== "prompt" &&
+      selected !== "output" ? (
         <ModeDrawer
           node={selected}
           open
