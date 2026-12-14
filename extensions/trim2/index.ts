@@ -48,8 +48,8 @@ function lastUserText(entries: SessionEntry[]): string {
 
 export default function trim2Extension(pi: ExtensionApi): void {
   const host = hostIdOf(pi);
-  if (host === 'opencode' || (process.env.TERSIO_TRIM2 !== '1' && !readTrim2Default(host))) return;
-  setExtensionLabel(pi, 'Trim-2 tool-result trimmer');
+  if (host === 'opencode') return;
+  const enabled = process.env.TERSIO_TRIM2 === '1' || readTrim2Default(host);
 
   pi.registerTool?.({
     name: 'trim2_retrieve',
@@ -121,6 +121,9 @@ export default function trim2Extension(pi: ExtensionApi): void {
       };
     },
   });
+
+  if (!enabled) return;
+  setExtensionLabel(pi, 'Trim-2 tool-result trimmer');
 
   // A host that drives its own tool hooks never fires these events, so a handler here would be dead weight.
   if (!hasToolLifecycle(pi)) return;

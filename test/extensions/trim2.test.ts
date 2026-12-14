@@ -119,6 +119,7 @@ function harness(entries: unknown[], omp = false) {
   return {
     ctx,
     fire: (event: ToolResultEvent) => handlers.get('tool_result')!(event as never, ctx),
+    hasHook: () => handlers.has('tool_result'),
     tool: () => tool,
   };
 }
@@ -128,9 +129,11 @@ const userEntry = (text: string): unknown => ({
   message: { role: 'user', content: [{ type: 'text', text }] },
 });
 
-test('Trim-2 stays disabled by default without the explicit environment override', () => {
+test('Trim-2 keeps retrieval available when disabled by default', () => {
   vi.stubEnv('TERSIO_TRIM2', undefined);
-  expect(harness([userEntry(QUERY)]).tool()).toBeNull();
+  const h = harness([userEntry(QUERY)]);
+  expect(h.tool()).toBeDefined();
+  expect(h.hasHook()).toBe(false);
 });
 
 test('host Trim-2 setting enables hook independently of environment override', () => {
@@ -139,7 +142,7 @@ test('host Trim-2 setting enables hook independently of environment override', (
     path.join(process.env.TERSIO_HOME!, 'settings.json'),
     JSON.stringify({ hosts: { pi: { trim2Default: true }, pig: { trim2Default: false } } }),
   );
-  expect(harness([userEntry(QUERY)]).tool()).toBeDefined();
+  expect(harness([userEntry(QUERY)]).hasHook()).toBe(true);
 });
 
 test('hook trims through the sidecar, caches the original, and retrieves both ways', async () => {
@@ -182,22 +185,22 @@ test('hook trims through the sidecar, caches the original, and retrieves both wa
   expect(byId.isError).toBe(false);
   expect(byId.content[0].text).toBe(ctxText);
   vi.stubEnv('TERSIO_TRIM2', undefined);
-  expect(harness([userEntry(QUERY)]).tool()).toBeNull();
-  vi.stubEnv('TERSIO_TRIM2', '1');
-  const reenabled = harness([userEntry(QUERY)]);
-  const reenabledId = (await reenabled.tool()?.execute('again' as never, { args: [id] } as never, reenabled.ctx)) as {
-    isError: boolean;
-    content: Array<{ text: string }>;
-  };
-  expect(reenabledId.isError).toBe(false);
-  expect(reenabledId.content[0].text).toBe(ctxText);
-
-  const byHandle = (await h.tool()?.execute('call-2' as never, { args: ['stub-handle'] } as never, h.ctx)) as {
+  const disabled = harness([userEntry(QUERY)]);
+  for (const key of [id, hash]) {
+    const recovered = (await disabled.tool()!.execute('off' as never, { args: [key] } as never, disabled.ctx)) as {
+      isError: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(recovered.isError).toBe(false);
+    expect(recovered.content[0].text).toBe(ctxText);
+  }
+  const byHandle = (await disabled.tool()?.execute('call-2' as never, { args: ['stub-handle'] } as never, disabled.ctx)) as {
     isError: boolean;
     content: Array<{ text: string }>;
   };
   expect(byHandle.isError).toBe(false);
   expect(byHandle.content[0].text).toBe('upstream original text\nlast line');
+  vi.stubEnv('TERSIO_TRIM2', '1');
   const missingHandle = (await h
     .tool()!
     .execute('call-missing' as never, { args: ['missing-handle'] } as never, h.ctx)) as {
@@ -323,19 +326,23 @@ test('short IDs survive another process and collisions never replace an existing
   expect(cacheGet(`trim2.id.${prefix}`)).toBe(priorHash);
   const script = `
     import extension from ${JSON.stringify(path.resolve('extensions/trim2/index.ts'))};
-    process.env.TERSIO_TRIM2 = '1';
+    delete process.env.TERSIO_TRIM2;
     let tool;
-    extension({ setLabel() {}, on() {}, registerTool(config) { tool = config; } });
+    extension({ setLabel() {}, on() { throw new Error('unexpected hook'); }, registerTool(config) { tool = config; } });
     const result = await tool.execute('restart', { args: [${JSON.stringify(id)}] });
+    const byHash = await tool.execute('restart', { args: [${JSON.stringify(hash)}] });
     const upstream = await tool.execute('restart', { args: ['stub-handle'] });
-    process.stdout.write(JSON.stringify({ result, upstream }), () => process.exit(0));
+    process.stdout.write(JSON.stringify({ result, byHash, upstream }), () => process.exit(0));
   `;
-  const { result, upstream } = JSON.parse(execFileSync('bun', ['-e', script], { encoding: 'utf8' })) as {
+  const { result, byHash, upstream } = JSON.parse(execFileSync('bun', ['-e', script], { encoding: 'utf8' })) as {
     result: { isError: boolean; content: Array<{ text: string }> };
+    byHash: { isError: boolean; content: Array<{ text: string }> };
     upstream: { isError: boolean; content: Array<{ text: string }> };
   };
   expect(result.isError).toBe(false);
   expect(result.content[0].text).toBe(text);
+  expect(byHash.isError).toBe(false);
+  expect(byHash.content[0].text).toBe(text);
   expect(upstream.isError).toBe(false);
   expect(upstream.content[0].text).toBe('upstream original text\nlast line');
 });

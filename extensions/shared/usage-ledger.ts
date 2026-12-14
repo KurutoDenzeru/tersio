@@ -68,6 +68,10 @@ let trim2Cache: {
   hosts: Trim2Stats;
 } | null = null;
 
+export function clearTrim2StatsCache(): void {
+  trim2Cache = null;
+}
+
 export function readTrim2Stats(): Trim2Stats | null {
   const file = `${ledgerPath()}.trim2`;
 
@@ -1728,6 +1732,6 @@ export function clearUsageLedger(): number {
   } catch {
     /* already absent */
   }
-  trim2Cache = null;
+  clearTrim2StatsCache();
   return rows;
 }

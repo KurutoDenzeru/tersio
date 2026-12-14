@@ -1,5 +1,7 @@
 import type * as ChildProcessModule from 'node:child_process';
 import type {spawn as Spawn} from 'node:child_process';
+import {EventEmitter} from 'node:events';
+import {PassThrough, Writable} from 'node:stream';
 import type * as UtilsModule from '../../extensions/shared/utils.ts';
 import type {httpsDownload as HttpsDownload} from '../../extensions/shared/utils.ts';
 import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -12,6 +14,7 @@ const fixture = vi.hoisted(() => ({
   downloadBytes: null as Buffer | null,
   trustedBytes: null as Buffer | null,
   digest: '',
+  hashes: 0,
 }));
 const spawned = vi.hoisted(() => vi.fn<typeof Spawn>());
 
@@ -30,6 +33,7 @@ vi.mock('node:crypto', () => ({
         return this;
       },
       digest() {
+        fixture.hashes++;
         const bytes = Buffer.concat(chunks);
         return fixture.trustedBytes && bytes.equals(fixture.trustedBytes) ? fixture.digest : '0'.repeat(64);
       },
@@ -84,7 +88,8 @@ beforeEach(() => {
   fixture.trustedBytes = trusted = fixtureBytes();
   fixture.digest = fixtureDigests[`${process.platform}_${process.arch === 'arm64' ? 'arm64' : 'amd64'}`] ?? '';
   fixture.downloadBytes = null;
-  spawned.mockClear();
+  fixture.hashes = 0;
+  spawned.mockReset();
   vi.resetModules();
 });
 
@@ -101,16 +106,18 @@ afterEach(() => {
 // Reload for a fresh module-scoped download promise per test.
 const sidecar = () => import('../../extensions/shared/trim2-sidecar.ts');
 
-test('disabled Trim-2 registers nothing and does not touch the sidecar or cache', async () => {
+test('disabled Trim-2 registers recovery without hooks or sidecar and cache activity', async () => {
   const { default: extension } = await import('../../extensions/trim2/index.ts');
   const download = vi.mocked((await import('../../extensions/shared/utils.ts')).httpsDownload);
   download.mockClear();
+  const chain = { min() { return this; }, describe() { return this; } };
   const api = {
+    zod: { z: { object: (value: unknown) => value, array: () => chain, string: () => ({}) } },
     setLabel: vi.fn<(label: string) => void>(),
     registerTool: vi.fn<NonNullable<ExtensionApi['registerTool']>>(),
     on: vi.fn<ExtensionApi['on']>(),
   };
-  for (const hostId of ['pi', 'omp'] as const) {
+  for (const hostId of ['pi', 'pig', 'omp'] as const) {
     for (const flag of [undefined, '0', 'false']) {
       if (flag === undefined) delete process.env.TERSIO_TRIM2;
       else process.env.TERSIO_TRIM2 = flag;
@@ -119,11 +126,157 @@ test('disabled Trim-2 registers nothing and does not touch the sidecar or cache'
     }
   }
   expect(api.setLabel).not.toHaveBeenCalled();
-  expect(api.registerTool).not.toHaveBeenCalled();
+  expect(api.registerTool).toHaveBeenCalledTimes(9);
+  for (const [tool] of api.registerTool.mock.calls) expect(tool.name).toBe('trim2_retrieve');
+  extension({ ...api, hostId: 'opencode' } as ExtensionApi);
+  expect(api.registerTool).toHaveBeenCalledTimes(9);
   expect(api.on).not.toHaveBeenCalled();
   expect(download).not.toHaveBeenCalled();
   expect(spawned).not.toHaveBeenCalled();
   expect(readdirSync(tempHome)).toEqual([]);
+});
+
+test('host settings and environment override only enable the selected hooks', async () => {
+  const { default: extension } = await import('../../extensions/trim2/index.ts');
+  writeFileSync(path.join(tempHome, 'settings.json'), JSON.stringify({
+    hosts: { pi: { trim2Default: true }, pig: { trim2Default: false }, omp: { trim2Default: false } },
+  }));
+  const chain = { min() { return this; }, describe() { return this; } };
+  const api = {
+    zod: { z: { object: (value: unknown) => value, array: () => chain, string: () => ({}) } },
+    registerTool: vi.fn<NonNullable<ExtensionApi['registerTool']>>(),
+    on: vi.fn<ExtensionApi['on']>(),
+  };
+  process.env.TERSIO_TRIM2 = '0';
+  extension({ ...api, hostId: 'pi' } as ExtensionApi);
+  expect(api.on).toHaveBeenCalledTimes(1);
+  api.on.mockClear();
+  extension({ ...api, hostId: 'pig' } as ExtensionApi);
+  extension({ ...api, hostId: 'omp' } as ExtensionApi);
+  expect(api.on).not.toHaveBeenCalled();
+  process.env.TERSIO_TRIM2 = '1';
+  extension({ ...api, hostId: 'omp' } as ExtensionApi);
+  expect(api.on).toHaveBeenCalledTimes(1);
+  expect(api.registerTool).toHaveBeenCalledTimes(4);
+  expect(spawned).not.toHaveBeenCalled();
+});
+
+function fakeCodemode(crashOnCall = false) {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const events = new EventEmitter();
+  const proc = Object.assign(events, {
+    stdout,
+    stderr,
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    killed: false,
+    kill() {
+      this.killed = true;
+      this.emit('exit', null, 'SIGTERM');
+      return true;
+    },
+    stdin: new Writable({
+      write(chunk, _encoding, callback) {
+        const message = JSON.parse(chunk.toString()) as {
+          id?: number;
+          method: string;
+          params?: { name?: string };
+        };
+        if (message.id !== undefined) {
+          if (crashOnCall && message.method === 'tools/call') {
+            queueMicrotask(() => events.emit('exit', 1, null));
+            callback();
+            return;
+          }
+          const result = message.method === 'initialize'
+            ? {}
+            : { content: [{ text: message.params?.name === 'codemode_execute'
+              ? JSON.stringify({ result: 'trimmed' })
+              : 'recovered' }] };
+          queueMicrotask(() => stdout.write(`${JSON.stringify({ id: message.id, result })}\n`));
+        }
+        callback();
+      },
+    }),
+  });
+  return proc;
+}
+
+test('reuses verified running process, then verifies again before restart', async () => {
+  mkdirSync(cache(), { recursive: true });
+  writeFileSync(cacheFile(), trusted);
+  const processes: ReturnType<typeof fakeCodemode>[] = [];
+  spawned.mockImplementation(() => {
+    const proc = fakeCodemode();
+    processes.push(proc);
+    return proc as unknown as ReturnType<Spawn>;
+  });
+  const { trimToolOutput, retrieveTrimmed } = await sidecar();
+  const [trimmed, recovered] = await Promise.all([
+    trimToolOutput('large original', 'query'),
+    retrieveTrimmed('handle'),
+  ]);
+  expect(trimmed?.text).toBe('trimmed');
+  expect(recovered).toBe('recovered');
+  expect(spawned).toHaveBeenCalledTimes(1);
+  expect(fixture.hashes).toBe(1);
+
+  writeFileSync(cacheFile(), Buffer.concat([trusted, Buffer.from('tampered')]));
+  expect(await retrieveTrimmed('handle')).toBe('recovered');
+  expect(fixture.hashes).toBe(1);
+
+  processes[0].exitCode = 1;
+  expect(await retrieveTrimmed('handle')).toBeNull();
+  expect(spawned).toHaveBeenCalledTimes(1);
+  expect(fixture.hashes).toBe(2);
+
+  writeFileSync(cacheFile(), trusted);
+  expect(await retrieveTrimmed('handle')).toBe('recovered');
+  expect(spawned).toHaveBeenCalledTimes(2);
+  expect(fixture.hashes).toBe(3);
+  processes[0].emit('exit', 1, null);
+  expect(await retrieveTrimmed('handle')).toBe('recovered');
+  expect(fixture.hashes).toBe(3);
+  processes[1].kill();
+});
+
+test('a process crash rejects the call and the next start verifies again', async () => {
+  mkdirSync(cache(), { recursive: true });
+  writeFileSync(cacheFile(), trusted);
+  const processes: ReturnType<typeof fakeCodemode>[] = [];
+  spawned.mockImplementation(() => {
+    const proc = fakeCodemode(processes.length === 0);
+    processes.push(proc);
+    return proc as unknown as ReturnType<Spawn>;
+  });
+  const { retrieveTrimmed } = await sidecar();
+  expect(await retrieveTrimmed('handle')).toBeNull();
+  expect(await retrieveTrimmed('handle')).toBe('recovered');
+  expect(spawned).toHaveBeenCalledTimes(2);
+  expect(fixture.hashes).toBe(2);
+  processes[1].kill();
+});
+
+test('explicit binary override is used on startup and restart without hashing', async () => {
+  const override = path.join(tempHome, 'explicit-override');
+  writeFileSync(override, 'unmanaged executable');
+  process.env.TERSIO_CAVEMAN_MCP = override;
+  const processes: ReturnType<typeof fakeCodemode>[] = [];
+  spawned.mockImplementation(() => {
+    const proc = fakeCodemode();
+    processes.push(proc);
+    return proc as unknown as ReturnType<Spawn>;
+  });
+  const { retrieveTrimmed } = await sidecar();
+  expect(await retrieveTrimmed('handle')).toBe('recovered');
+  processes[0].emit('exit', 1, null);
+  expect(await retrieveTrimmed('handle')).toBe('recovered');
+  expect(spawned).toHaveBeenCalledTimes(2);
+  expect(spawned.mock.calls[0][0]).toBe(override);
+  expect(spawned.mock.calls[1][0]).toBe(override);
+  expect(fixture.hashes).toBe(0);
+  processes[1].kill();
 });
 
 test('pins the digest set to the upstream binary release version', async () => {

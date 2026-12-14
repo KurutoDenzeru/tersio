@@ -1,5 +1,5 @@
 // Usage and report surface: the ledger, store, hosts, tokens, backups, currency, and agent stats.
-import {afterEach, beforeEach, describe, expect, test} from 'vitest';
+import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
 import {type ChildProcess, spawn, spawnSync} from 'node:child_process';
 import fs, {
     appendFileSync,
@@ -82,9 +82,11 @@ const SOURCE_ENV: ReadonlyArray<[string, string]> = [
 
 function sandbox(): { dir: string; cleanup: () => void } {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-backups-'));
-  const keys = ['TERSIO_USAGE_DB', 'TERSIO_HOME', 'TERSIO_SESSIONS_DIR', ...SOURCE_ENV.map(([key]) => key)] as const;
+  const keys = ['TERSIO_USAGE_DB', 'TERSIO_USAGE_FILE', 'TERSIO_RESET_FILE', 'TERSIO_HOME', 'TERSIO_SESSIONS_DIR', ...SOURCE_ENV.map(([key]) => key)] as const;
   const prev = new Map<string, string | undefined>(keys.map((key) => [key, process.env[key]]));
   process.env.TERSIO_USAGE_DB = path.join(dir, 'usage.db');
+  process.env.TERSIO_USAGE_FILE = path.join(dir, 'usage.jsonl');
+  process.env.TERSIO_RESET_FILE = path.join(dir, 'reset.json');
   process.env.TERSIO_SESSIONS_DIR = path.join(dir, 'sessions');
   // Without this the schedule tests read the real ~/.tersio/settings.json.
   process.env.TERSIO_HOME = dir;
@@ -876,6 +878,7 @@ function withEnv(dir: string, fn: () => void): void {
   const env: Record<string, string> = {
     TERSIO_HOME: dir,
     TERSIO_USAGE_DB: path.join(dir, 'usage.db'),
+    TERSIO_USAGE_FILE: path.join(dir, 'usage.jsonl'),
     TERSIO_SESSIONS_DIR: path.join(dir, 'sessions'),
     TERSIO_RESET_FILE: path.join(dir, 'reset.json'),
   };
@@ -941,7 +944,7 @@ test.skipIf(!hasSqlite())('usage-store fixtures isolate retention and snapshot s
           .map((source) => source.source)
           .toSorted(),
       ).toEqual(
-        ['usage.db', 'settings.json', 'stats.db', 'agent.db', 'rtk.db']
+        ['usage.db', 'usage.jsonl.trim2', 'settings.json', 'stats.db', 'agent.db', 'rtk.db']
           .map((name) => path.join(fixture, name))
           .toSorted(),
       );
@@ -2037,6 +2040,8 @@ let previous: Record<string, string | undefined> = {};
 /** Every source env var and the file it points at inside the sandbox. */
 const SOURCE_FILES: ReadonlyArray<[string, string]> = [
   ['TERSIO_USAGE_DB', 'usage.db'],
+  ['TERSIO_USAGE_FILE', 'usage.jsonl'],
+  ['TERSIO_RESET_FILE', 'reset.json'],
   ['TERSIO_AGENT_STATS_DB', 'stats.db'],
   ['TERSIO_AGENT_SESSIONS_DB', 'agent.db'],
   ['TERSIO_RTK_DB', 'rtk.db'],
@@ -2203,6 +2208,52 @@ describe('data backups', () => {
     } finally {
       live.close();
     }
+  });
+
+  test('backup, reset and restore preserve Trim2 statistics even with the same inode and size', () => {
+    const file = `${process.env.TERSIO_USAGE_FILE!}.trim2`;
+    writeFileSync(file, 'pi 17\n');
+    const made = createDataBackup();
+    expect(made.members.find((entry) => entry.source === file)).toMatchObject({
+      name: path.basename(file),
+      target: file,
+    });
+    expect(readTrim2Stats()?.pi).toEqual({ bytesSaved: 17, calls: 1, retrievals: 0 });
+
+    resetStatistics();
+    expect(existsSync(file)).toBe(false);
+    expect(readTrim2Stats()?.pi).toEqual({ bytesSaved: 0, calls: 0, retrievals: 0 });
+    appendTrim2Stat('pi', 23);
+    expect(readTrim2Stats()?.pi).toEqual({ bytesSaved: 23, calls: 1, retrievals: 0 });
+
+    const inode = fs.statSync(file).ino;
+    const rename = fs.renameSync;
+    const replace = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === file) {
+        fs.writeFileSync(file, fs.readFileSync(from));
+        fs.unlinkSync(from);
+      } else {
+        rename(from, to);
+      }
+    });
+    try {
+      expect(restoreDataBackup(made.name)).toBe(true);
+    } finally {
+      replace.mockRestore();
+    }
+    expect(fs.statSync(file).ino).toBe(inode);
+    expect(readTrim2Stats()?.pi).toEqual({ bytesSaved: 17, calls: 1, retrievals: 0 });
+    const safety = listDataBackups().find((backup) => backup.name !== made.name)!;
+    expect(readSnapshotMember(safety, path.basename(file))?.toString()).toBe('pi 23\n');
+  });
+
+  test('restoring an older snapshot without Trim2 leaves current statistics intact', () => {
+    const file = `${process.env.TERSIO_USAGE_FILE!}.trim2`;
+    rmSync(file);
+    const made = createDataBackup();
+    appendTrim2Stat('omp', 42);
+    expect(restoreDataBackup(made.name)).toBe(true);
+    expect(readTrim2Stats()?.omp).toEqual({ bytesSaved: 42, calls: 1, retrievals: 0 });
   });
 
   test("a restore puts the snapshot's files back and leaves the rest alone", () => {

@@ -156,6 +156,7 @@ class CodemodeClient {
     this.proc = proc;
     proc.stdout?.setEncoding('utf8');
     proc.stdout?.on('data', (chunk: string) => {
+      if (this.proc !== proc) return;
       this.buffer += chunk;
       let nl = this.buffer.indexOf('\n');
       while (nl >= 0) {
@@ -166,14 +167,17 @@ class CodemodeClient {
       }
     });
     proc.stderr?.on('data', () => {});
-    const fail = (error: Error): void => {
-      if (this.proc === proc) this.proc = null;
-      this.readyPromise = null;
-      for (const pending of this.pending.values()) pending.reject(error);
-      this.pending.clear();
-    };
-    proc.on('error', fail);
-    proc.on('exit', () => fail(new Error('caveman-mcp codemode exited')));
+    proc.on('error', (error) => this.fail(proc, error));
+    proc.on('exit', () => this.fail(proc, new Error('caveman-mcp codemode exited')));
+  }
+
+  private fail(proc: ChildProcess, error: Error): void {
+    if (this.proc !== proc) return;
+    this.proc = null;
+    this.readyPromise = null;
+    this.buffer = '';
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
   }
 
   private dispatch(line: string): void {
@@ -219,10 +223,15 @@ class CodemodeClient {
     this.proc?.stdin?.write(JSON.stringify({ jsonrpc: '2.0', method }) + '\n');
   }
 
-  async ready(binary: string): Promise<void> {
-    if (this.proc) return;
+  async ready(): Promise<void> {
+    const proc = this.proc;
+    if (proc && (proc.exitCode !== null || proc.signalCode !== null || proc.killed || !proc.stdin?.writable)) {
+      this.fail(proc, new Error('caveman-mcp codemode exited'));
+    }
     if (!this.readyPromise) {
-      this.readyPromise = (async () => {
+      const ready = (async () => {
+        const binary = await ensureTrim2Binary();
+        if (!binary) throw new Error('caveman-mcp binary unavailable');
         this.start(binary);
         await this.send('initialize', {
           protocolVersion: '2024-11-05',
@@ -231,12 +240,23 @@ class CodemodeClient {
         });
         this.notify('notifications/initialized');
       })();
+      this.readyPromise = ready;
+      void ready.catch(() => {
+        if (this.readyPromise !== ready) return;
+        const running = this.proc;
+        if (running) {
+          this.fail(running, new Error('caveman-mcp initialization failed'));
+          running.kill();
+        } else {
+          this.readyPromise = null;
+        }
+      });
     }
     await this.readyPromise;
   }
 
-  async callTool(binary: string, name: string, args: Record<string, unknown>): Promise<unknown> {
-    await this.ready(binary);
+  async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    await this.ready();
     return this.send('tools/call', { name, arguments: args });
   }
 }
@@ -260,10 +280,8 @@ export interface TrimResult {
 /** Trim one tool result with upstream trim-2; null on any failure. */
 export async function trimToolOutput(text: string, query: string): Promise<TrimResult | null> {
   try {
-    const binary = await ensureTrim2Binary();
-    if (!binary) return null;
     const code = `return caveman.trim(${JSON.stringify(text)}, ${JSON.stringify(query)}, "smart_max")`;
-    const result = await client.callTool(binary, 'codemode_execute', {
+    const result = await client.callTool('codemode_execute', {
       code,
       max_output_chars: text.length + 65536,
       timeout_ms: 30_000,
@@ -289,9 +307,7 @@ export async function trimToolOutput(text: string, query: string): Promise<TrimR
 /** Recover an original archived by the upstream CCR store. */
 export async function retrieveTrimmed(handle: string): Promise<string | null> {
   try {
-    const binary = await ensureTrim2Binary();
-    if (!binary) return null;
-    const result = await client.callTool(binary, 'caveman_retrieve', { recovery_handle: handle });
+    const result = await client.callTool('caveman_retrieve', { recovery_handle: handle });
     if ((result as { isError?: unknown }).isError === true) return null;
     return toolText(result);
   } catch {

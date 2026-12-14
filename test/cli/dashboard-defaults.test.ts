@@ -202,7 +202,7 @@ test('dashboard saves OMP Headroom as a session-only default without changing sh
   const before = JSON.stringify({ headroomDefault: 'off', hosts: { pi: { headroomDefault: 'on' } } });
   writeFileSync(file, before);
   try {
-    const { child, url } = await startDashboard(home, repairFixture(home).env, true);
+    const { child, url } = await startDashboard(home, repairFixture(home).env, Boolean(bunRuntime()));
     try {
       const save = (body: Record<string, unknown>) =>
         fetch(`${url}/settings`, {
