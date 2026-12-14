@@ -83,6 +83,7 @@ async function isVerifiedBinary(file: string, digest: string): Promise<boolean> 
 }
 
 let downloadPromise: Promise<string | null> | null = null;
+let pendingCleanup: string | null = null;
 
 /** The caveman-mcp binary path: env override, cache, or a fresh download. */
 export async function ensureTrim2Binary(): Promise<string | null> {
@@ -105,6 +106,10 @@ export async function ensureTrim2Binary(): Promise<string | null> {
   downloadPromise = (async (): Promise<string | null> => {
     let tmpDir: string | undefined;
     try {
+      if (pendingCleanup) {
+        rmSync(pendingCleanup, { recursive: true, force: true });
+        pendingCleanup = null;
+      }
       mkdirSync(cacheDir(), { recursive: true });
       const asset = `caveman-mcp_${key}`;
       const url = `${RELEASE_BASE}/bin-${TRIM2_PIN}/${asset}`;
@@ -122,7 +127,7 @@ export async function ensureTrim2Binary(): Promise<string | null> {
         try {
           rmSync(tmpDir, { recursive: true, force: true });
         } catch {
-          // A failed cleanup must not prevent callers from retrying.
+          pendingCleanup = tmpDir;
         }
       }
     }

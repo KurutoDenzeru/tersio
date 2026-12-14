@@ -18,6 +18,7 @@ const fixture = vi.hoisted(() => ({
   hashes: 0,
   failMkdirPath: '',
   failCleanupParent: '',
+  cleanupBlocked: false,
 }));
 const spawned = vi.hoisted(() => vi.fn<typeof Spawn>());
 
@@ -46,7 +47,7 @@ vi.mock('node:fs', async (importOriginal) => {
           path.dirname(args[0]) === fixture.failCleanupParent &&
           path.basename(args[0]).startsWith('.download-')
         ) {
-          fixture.failCleanupParent = '';
+          if (!fixture.cleanupBlocked) fixture.failCleanupParent = '';
           throw new Error('injected cleanup failure');
         }
         return Reflect.apply(target, thisArg, args);
@@ -98,10 +99,24 @@ const fixtureDigests: Record<string, string> = {
   win32_amd64: '539b5e42bfd2468ba743f37b8e97007147a3c2146c9e73897690b4a9f33d5d70',
   win32_arm64: '3619fe54f129b57813434b7c8587f3d04958396867be2cf5dc914a409ef6b258',
 };
+// Mirror platformKey() in trim2-sidecar.ts: no pinned binary exists outside darwin/linux/win32 on x64/arm64.
+const fixturePlatformKey = ((): string | null => {
+  const os =
+    process.platform === 'darwin'
+      ? 'darwin'
+      : process.platform === 'linux'
+        ? 'linux'
+        : process.platform === 'win32'
+          ? 'win32'
+          : null;
+  const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'amd64' : null;
+  return os && arch ? `${os}_${arch}` : null;
+})();
+const binarySupported = fixturePlatformKey !== null && fixturePlatformKey in fixtureDigests;
 const cacheFile = () =>
   path.join(
     cache(),
-    `caveman-mcp-v5.1.0-${process.platform}_${process.arch === 'arm64' ? 'arm64' : 'amd64'}${process.platform === 'win32' ? '.exe' : ''}`,
+    `caveman-mcp-v5.1.0-${fixturePlatformKey ?? 'unknown'}${process.platform === 'win32' ? '.exe' : ''}`,
   );
 const fixtureBytes = (): Buffer =>
   process.platform === 'win32'
@@ -119,11 +134,12 @@ beforeEach(() => {
   delete process.env.TERSIO_CAVEMAN_MCP;
   delete process.env.TERSIO_TRIM2;
   fixture.trustedBytes = trusted = fixtureBytes();
-  fixture.digest = fixtureDigests[`${process.platform}_${process.arch === 'arm64' ? 'arm64' : 'amd64'}`] ?? '';
+  fixture.digest = fixturePlatformKey ? fixtureDigests[fixturePlatformKey] : '';
   fixture.downloadBytes = null;
   fixture.hashes = 0;
   fixture.failMkdirPath = '';
   fixture.failCleanupParent = '';
+  fixture.cleanupBlocked = false;
   spawned.mockReset();
   vi.resetModules();
 });
@@ -238,7 +254,7 @@ function fakeCodemode(crashOnCall = false) {
   return proc;
 }
 
-test('reuses verified running process, then verifies again before restart', async () => {
+test.skipIf(!binarySupported)('reuses verified running process, then verifies again before restart', async () => {
   mkdirSync(cache(), { recursive: true });
   writeFileSync(cacheFile(), trusted);
   const processes: ReturnType<typeof fakeCodemode>[] = [];
@@ -276,7 +292,7 @@ test('reuses verified running process, then verifies again before restart', asyn
   processes[1].kill();
 });
 
-test('a process crash rejects the call and the next start verifies again', async () => {
+test.skipIf(!binarySupported)('a process crash rejects the call and the next start verifies again', async () => {
   mkdirSync(cache(), { recursive: true });
   writeFileSync(cacheFile(), trusted);
   const processes: ReturnType<typeof fakeCodemode>[] = [];
@@ -318,7 +334,7 @@ test('pins the digest set to the upstream binary release version', async () => {
   expect((await sidecar()).TRIM2_PIN).toBe('v5.1.0');
 });
 
-test('accepts a verified cached binary offline', async () => {
+test.skipIf(!binarySupported)('accepts a verified cached binary offline', async () => {
   mkdirSync(cache(), { recursive: true });
   writeFileSync(cacheFile(), trusted);
   const { ensureTrim2Binary } = await sidecar();
@@ -326,7 +342,7 @@ test('accepts a verified cached binary offline', async () => {
   expect(vi.mocked((await import('../../extensions/shared/utils.ts')).httpsDownload)).not.toHaveBeenCalled();
 });
 
-test('rejects a tampered cached binary without execution or collateral deletion', async () => {
+test.skipIf(!binarySupported)('rejects a tampered cached binary without execution or collateral deletion', async () => {
   mkdirSync(cache(), { recursive: true });
   const binary = cacheFile();
   const tampered = Buffer.from(trusted);
@@ -342,7 +358,7 @@ test('rejects a tampered cached binary without execution or collateral deletion'
   expect(readFileSync(sentinel, 'utf8')).toBe('keep');
 });
 
-test('verifies downloaded bytes before installing them', async () => {
+test.skipIf(!binarySupported)('verifies downloaded bytes before installing them', async () => {
   fixture.downloadBytes = trusted;
   const { ensureTrim2Binary } = await sidecar();
   expect(await ensureTrim2Binary()).toBe(cacheFile());
@@ -350,7 +366,7 @@ test('verifies downloaded bytes before installing them', async () => {
   expect(readdirSync(cache()).some((name) => name.startsWith('.download-'))).toBe(false);
 });
 
-test('retries concurrent requests after a synchronous setup failure', async () => {
+test.skipIf(!binarySupported)('retries concurrent requests after a synchronous setup failure', async () => {
   fixture.downloadBytes = trusted;
   fixture.failMkdirPath = cache();
   const download = vi.mocked((await import('../../extensions/shared/utils.ts')).httpsDownload);
@@ -364,7 +380,7 @@ test('retries concurrent requests after a synchronous setup failure', async () =
   expect(readFileSync(cacheFile())).toEqual(trusted);
 });
 
-test('retries after cleanup fails without deleting unrelated cache files', async () => {
+test.skipIf(!binarySupported)('retries after cleanup fails without deleting unrelated cache files', async () => {
   mkdirSync(cache(), { recursive: true });
   const sentinel = path.join(cache(), 'keep-me');
   writeFileSync(sentinel, 'keep');
@@ -386,7 +402,37 @@ test('retries after cleanup fails without deleting unrelated cache files', async
   expect(readFileSync(sentinel, 'utf8')).toBe('keep');
 });
 
-test('rejects a tampered download and preserves unrelated cache files', async () => {
+test.skipIf(!binarySupported)('bounds failed cleanup retries and recovers after access returns', async () => {
+  mkdirSync(cache(), { recursive: true });
+  const sentinel = path.join(cache(), 'keep-me');
+  writeFileSync(sentinel, 'keep');
+  fixture.downloadBytes = Buffer.from('tampered');
+  fixture.failCleanupParent = cache();
+  fixture.cleanupBlocked = true;
+  const download = vi.mocked((await import('../../extensions/shared/utils.ts')).httpsDownload);
+  download.mockClear();
+  const { ensureTrim2Binary } = await sidecar();
+
+  expect(await ensureTrim2Binary()).toBeNull();
+  const leftovers = readdirSync(cache()).filter((name) => name.startsWith('.download-'));
+  expect(leftovers).toHaveLength(1);
+  for (let i = 0; i < 3; i++) expect(await ensureTrim2Binary()).toBeNull();
+  expect(download).toHaveBeenCalledTimes(1);
+  expect(readdirSync(cache()).filter((name) => name.startsWith('.download-'))).toEqual(leftovers);
+
+  writeFileSync(cacheFile(), trusted);
+  expect(await ensureTrim2Binary()).toBe(cacheFile());
+  rmSync(cacheFile());
+  fixture.cleanupBlocked = false;
+  fixture.failCleanupParent = '';
+  fixture.downloadBytes = trusted;
+  expect(await ensureTrim2Binary()).toBe(cacheFile());
+  expect(download).toHaveBeenCalledTimes(2);
+  expect(readdirSync(cache()).filter((name) => name.startsWith('.download-'))).toEqual([]);
+  expect(readFileSync(sentinel, 'utf8')).toBe('keep');
+});
+
+test.skipIf(!binarySupported)('rejects a tampered download and preserves unrelated cache files', async () => {
   const tampered = Buffer.from(trusted);
   tampered[tampered.length - 1] ^= 1;
   fixture.downloadBytes = tampered;
