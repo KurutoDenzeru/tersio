@@ -235,6 +235,35 @@ test('compression cancellation closes the socket before ownership can forward th
   }
 });
 
+test.skipIf(process.platform === 'win32')('cancelling macOS ownership stops its subprocess without forwarding', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-mac-abort-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const pidFile = path.join(dir, 'lsof-pid');
+  const script = path.join(dir, 'fake-lsof.mjs');
+  const lsof = path.join(dir, 'lsof');
+  writeFileSync(script, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);\n`);
+  writeFileSync(lsof, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+  chmodSync(lsof, 0o755);
+
+  let probing = true;
+  const gate = await gateway(fakeHeadroom(dir), {
+    ownershipCheck: (info, signal) =>
+      probing ? Promise.resolve('owned') : macOwnershipCheck(info, gate.childPid, undefined, undefined, signal),
+  });
+  probing = false;
+  vi.stubEnv('PATH', `${dir}${path.delimiter}${process.env.PATH ?? ''}`);
+
+  const controller = new AbortController();
+  const reason = new Error('cancel macOS ownership');
+  const pending = gate.compress({ messages: ['secret'] }, 'model', controller.signal);
+  await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 3_000, interval: 10 });
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  controller.abort(reason);
+  await expect(pending).rejects.toBe(reason);
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/), { timeout: 3_000, interval: 10 });
+  expect(existsSync(path.join(dir, 'compress-request.json'))).toBe(false);
+});
+
 test('Windows ownership cancellation propagates to the PowerShell runner', async () => {
   const controller = new AbortController();
   const entered = withResolvers<void>();

@@ -2,7 +2,7 @@
 import type {ChildProcess} from 'node:child_process';
 // owns it, and a host's provider-payload hook calls it without replacing providers. No route edits,
 // no backups, and no knowledge of which host is asking.
-import {execFile, execFileSync, spawn} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
 import {readdirSync, readFileSync, readlinkSync} from 'node:fs';
 import type {IncomingMessage} from 'node:http';
 import http from 'node:http';
@@ -254,12 +254,23 @@ export async function linuxOwnershipCheck(
   }
 }
 
+function runMacCommand(command: string, args: string[], signal?: AbortSignal): Promise<string> {
+  const {promise, resolve, reject} = withResolvers<string>();
+  execFile(command, args, { encoding: 'utf8', timeout: 8_000, signal }, (error, stdout) => {
+    if (error) reject(error);
+    else resolve(stdout);
+  });
+  return promise;
+}
+
 export async function macOwnershipCheck(
   info: PortTuple,
   childPid: number,
-  runLsof: (argv: string[]) => string = (argv) => execFileSync('lsof', argv, { encoding: 'utf8', timeout: 8_000 }),
-  runPs: (pid: number) => string = (pid) =>
-    execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8', timeout: 8_000 }),
+  runLsof: (argv: string[], signal?: AbortSignal) => string | Promise<string> = (argv, signal) =>
+    runMacCommand('lsof', argv, signal),
+  runPs: (pid: number, signal?: AbortSignal) => string | Promise<string> = (pid, signal) =>
+    runMacCommand('ps', ['-o', 'ppid=', '-p', String(pid)], signal),
+  signal?: AbortSignal,
 ): Promise<ConnectionOwnership> {
   if (
     !IP_LITERAL.test(info.localAddress) ||
@@ -275,7 +286,12 @@ export async function macOwnershipCheck(
   )
     return 'unverifiable';
   try {
-    const output = runLsof(['-nP', `-iTCP@${info.localAddress}:${info.localPort}`, '-sTCP:ESTABLISHED', '-F', 'pn']);
+    signal?.throwIfAborted();
+    const output = await runLsof(
+      ['-nP', `-iTCP@${info.localAddress}:${info.localPort}`, '-sTCP:ESTABLISHED', '-F', 'pn'],
+      signal,
+    );
+    signal?.throwIfAborted();
     const endpoint = `${info.localAddress}:${info.localPort}->${info.remoteAddress}:${info.remotePort}`;
     const owners: number[] = [];
     let pid = 0;
@@ -287,12 +303,14 @@ export async function macOwnershipCheck(
     pid = owners[0];
     for (let depth = 0; depth < 32 && pid > 0; depth++) {
       if (pid === childPid) return 'owned';
-      const parent = runPs(pid).trim();
+      const parent = (await runPs(pid, signal)).trim();
+      signal?.throwIfAborted();
       if (!/^\d+$/.test(parent)) return 'unverifiable';
       pid = Number(parent);
     }
     return 'unowned';
   } catch {
+    signal?.throwIfAborted();
     return 'unverifiable';
   }
 }
@@ -309,7 +327,7 @@ async function defaultOwnershipCheck(info: PortTuple, childPid: number, signal?:
     }
     return 'unverifiable';
   }
-  if (process.platform === 'darwin') return macOwnershipCheck(info, childPid);
+  if (process.platform === 'darwin') return macOwnershipCheck(info, childPid, undefined, undefined, signal);
   if (process.platform === 'win32') return windowsOwnershipCheck(info, childPid, undefined, undefined, signal);
   return 'unverifiable';
 }
