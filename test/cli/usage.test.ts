@@ -142,6 +142,42 @@ test('a reset clears the ledger and writes the watermark the views read', () => 
   }
 });
 
+test.each(['EPERM', 'EACCES'])('reset reports %s deleting Trim-2 without deleting usage or resetting', (code) => {
+  const box = sandbox();
+  const ledger = process.env.TERSIO_USAGE_FILE!;
+  const trim2 = `${ledger}.trim2`;
+  const error = Object.assign(new Error(`${code}: unlink ${trim2}`), { code });
+  writeFileSync(ledger, '{"ts":1,"kind":"command","detail":"x"}\n');
+  writeFileSync(trim2, 'pi 17\n');
+  const unlink = fs.unlinkSync;
+  const spy = vi.spyOn(fs, 'unlinkSync').mockImplementation((file) => {
+    if (file === trim2) throw error;
+    return unlink(file);
+  });
+  try {
+    expect(() => resetStatistics()).toThrow(error);
+    expect(readFileSync(ledger, 'utf8')).toContain('"detail":"x"');
+    expect(readFileSync(trim2, 'utf8')).toBe('pi 17\n');
+    expect(readFileSync(process.env.TERSIO_USAGE_DB!, 'utf8')).toBe('current');
+    expect(existsSync(process.env.TERSIO_RESET_FILE!)).toBe(false);
+  } finally {
+    spy.mockRestore();
+    box.cleanup();
+  }
+});
+
+test('reset succeeds when the Trim-2 ledger is absent', () => {
+  const box = sandbox();
+  try {
+    expect(existsSync(`${process.env.TERSIO_USAGE_FILE!}.trim2`)).toBe(false);
+    const done = resetStatistics();
+    expect(done.rows).toBe(0);
+    expect(readResetWatermark()).toBe(done.ts);
+  } finally {
+    box.cleanup();
+  }
+});
+
 function seedSnapshot(name: string, body: string): string {
   mkdirSync(backupDir(), { recursive: true });
   const full = path.join(backupDir(), name);

@@ -1723,12 +1723,12 @@ export function readUsage(): UsageRow[] {
 export function clearUsageLedger(): number {
   const rows = readUsage().length;
   try {
-    fs.unlinkSync(ledgerPath());
-  } catch {
-    /* already absent */
+    fs.unlinkSync(`${ledgerPath()}.trim2`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   try {
-    fs.unlinkSync(`${ledgerPath()}.trim2`);
+    fs.unlinkSync(ledgerPath());
   } catch {
     /* already absent */
   }
