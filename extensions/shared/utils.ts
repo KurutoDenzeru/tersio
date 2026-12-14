@@ -594,12 +594,22 @@ export function httpsDownload(url: string, dest: string, opts: HttpOptions = {})
       return;
     }
     const file = createWriteStream(dest);
-    res.pipe(file);
-    file.on('finish', () => file.close(() => resolve()));
-    file.on('error', (err) => {
+    let settled = false;
+    const fail = (err: Error): void => {
+      if (settled) return;
+      settled = true;
       req.destroy();
-      res.resume();
+      file.destroy();
       reject(err);
+    };
+    res.on('error', fail);
+    res.on('aborted', () => fail(new Error(`Aborted downloading ${url}`)));
+    file.on('error', fail);
+    res.pipe(file);
+    file.on('finish', () => {
+      if (settled) return;
+      settled = true;
+      file.close(() => resolve());
     });
   });
   req.on('error', reject);
