@@ -137,7 +137,8 @@ export async function windowsOwnershipCheck(
       execFile(
         'powershell',
         ['-NoProfile', '-NonInteractive', '-Command', script],
-        { timeout: 8_000, windowsHide: true },
+        // PowerShell can start slowly on Windows runners.
+        { timeout: 20_000, windowsHide: true },
         (error, stdout) => {
           if (error) reject(error);
           else resolve(stdout);
