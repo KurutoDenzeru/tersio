@@ -12,6 +12,7 @@ import {
     windowsOwnershipCheck,
 } from '../../extensions/shared/headroom-session-gateway.ts';
 import {ompDashboardPort} from '../../extensions/shared/headroom-proxy.ts';
+import {withResolvers} from '../../extensions/shared/utils.ts';
 
 const cleanup: Array<() => Promise<void> | void> = [];
 const startSessionGateway: typeof startGateway = (options) =>
@@ -166,6 +167,94 @@ test('compression fails closed on unusable results and cancellation', async () =
     timeout.mockRestore();
   }
 }, 40_000);
+
+test('compression cancellation closes the socket before ownership can forward the payload', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-abort-owner-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  let entered = withResolvers<void>();
+  let ownership = withResolvers<'owned'>();
+  let probing = true;
+  let receivedSignal: AbortSignal | undefined;
+  const gate = await gateway(fakeHeadroom(dir), {
+    ownershipCheck: async (_info, signal) => {
+      if (probing) return 'owned';
+      receivedSignal = signal;
+      entered.resolve();
+      return ownership.promise;
+    },
+  });
+  probing = false;
+  const connect = vi.spyOn(net, 'connect');
+  try {
+    const preaborted = new AbortController();
+    const reason = new Error('cancelled by caller');
+    preaborted.abort(reason);
+    await expect(gate.compress({ messages: ['secret'] }, 'model', preaborted.signal)).rejects.toBe(reason);
+    expect(connect).not.toHaveBeenCalled();
+
+    const connecting = new AbortController();
+    const duringConnect = gate.compress({ messages: ['secret'] }, 'model', connecting.signal);
+    const connectingSocket = connect.mock.results.at(-1)?.value as net.Socket;
+    connecting.abort(reason);
+    await expect(duringConnect).rejects.toBe(reason);
+    expect(connectingSocket.destroyed).toBe(true);
+
+    const controller = new AbortController();
+    const waiting = gate.compress({ messages: ['secret'] }, 'model', controller.signal);
+    await entered.promise;
+    const socket = connect.mock.results.at(-1)?.value as net.Socket;
+    const closed = withResolvers<void>();
+    socket.once('close', () => closed.resolve());
+    controller.abort(reason);
+    await expect(waiting).rejects.toBe(reason);
+    await closed.promise;
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(socket.destroyed).toBe(true);
+    ownership.resolve('owned');
+    await Promise.resolve();
+
+    entered = withResolvers<void>();
+    ownership = withResolvers<'owned'>();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    try {
+      const timed = gate.compress({ messages: ['secret'] }, 'model');
+      await entered.promise;
+      const timedSocket = connect.mock.results.at(-1)?.value as net.Socket;
+      deadline.abort(reason);
+      await expect(timed).rejects.toBe(reason);
+      expect(timedSocket.destroyed).toBe(true);
+      ownership.resolve('owned');
+      await Promise.resolve();
+    } finally {
+      timeout.mockRestore();
+    }
+    expect(existsSync(path.join(dir, 'compress-request.json'))).toBe(false);
+  } finally {
+    connect.mockRestore();
+  }
+});
+
+test('Windows ownership cancellation propagates to the PowerShell runner', async () => {
+  const controller = new AbortController();
+  const entered = withResolvers<void>();
+  const reason = new Error('cancelled ownership');
+  const pending = windowsOwnershipCheck(
+    { localAddress: '127.0.0.1', localPort: 8787, remoteAddress: '127.0.0.1', remotePort: 12345 },
+    42,
+    async (_script, signal) => {
+      entered.resolve();
+      const result = withResolvers<string>();
+      signal?.addEventListener('abort', () => result.reject(signal.reason), { once: true });
+      return result.promise;
+    },
+    'win32',
+    controller.signal,
+  );
+  await entered.promise;
+  controller.abort(reason);
+  await expect(pending).rejects.toBe(reason);
+});
 
 test('a TCP gate refuses to forward until the connection is proven owned by the child', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-tcp-'));

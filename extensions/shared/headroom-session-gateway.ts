@@ -64,7 +64,7 @@ export interface SessionGatewayOptions {
   argsPrefix?: string[];
   readyTimeoutMs?: number;
   /** Test seam for the TCP four-tuple check. */
-  ownershipCheck?: (info: PortTuple) => Promise<ConnectionOwnership>;
+  ownershipCheck?: (info: PortTuple, signal?: AbortSignal) => Promise<ConnectionOwnership>;
 }
 
 function childArgv(port: number): string[] {
@@ -132,13 +132,13 @@ function powershellQuote(value: string): string {
 export async function windowsOwnershipCheck(
   info: PortTuple,
   childPid: number,
-  run: (script: string) => Promise<string> = (script) =>
+  run: (script: string, signal?: AbortSignal) => Promise<string> = (script, signal) =>
     new Promise((resolve, reject) => {
       execFile(
         'powershell',
         ['-NoProfile', '-NonInteractive', '-Command', script],
         // PowerShell can start slowly on Windows runners.
-        { timeout: 20_000, windowsHide: true },
+        { timeout: 20_000, windowsHide: true, signal },
         (error, stdout) => {
           if (error) reject(error);
           else resolve(stdout);
@@ -146,7 +146,9 @@ export async function windowsOwnershipCheck(
       );
     }),
   platform: NodeJS.Platform = process.platform,
+  signal?: AbortSignal,
 ): Promise<ConnectionOwnership> {
+  signal?.throwIfAborted();
   if (platform !== 'win32') return 'unverifiable';
   if (!Number.isSafeInteger(childPid) || childPid <= 0) return 'unverifiable';
   if (!IP_LITERAL.test(info.localAddress) || !IP_LITERAL.test(info.remoteAddress)) return 'unverifiable';
@@ -165,11 +167,13 @@ export async function windowsOwnershipCheck(
     "'UNOWNED'",
   ].join(';');
   try {
-    const output = (await run(script)).trim();
+    const output = (await run(script, signal)).trim();
+    signal?.throwIfAborted();
     if (output === 'OWNED') return 'owned';
     if (output === 'UNOWNED') return 'unowned';
     return 'unverifiable';
   } catch {
+    signal?.throwIfAborted();
     return 'unverifiable';
   }
 }
@@ -293,10 +297,12 @@ export async function macOwnershipCheck(
   }
 }
 
-async function defaultOwnershipCheck(info: PortTuple, childPid: number): Promise<ConnectionOwnership> {
+async function defaultOwnershipCheck(info: PortTuple, childPid: number, signal?: AbortSignal): Promise<ConnectionOwnership> {
+  signal?.throwIfAborted();
   if (process.platform === 'linux') {
     // The TCP handshake can finish before the server accepts the socket into its fd table.
     for (let attempt = 0; attempt < 20; attempt++) {
+      signal?.throwIfAborted();
       const result = await linuxOwnershipCheck(info, childPid);
       if (result !== 'unverifiable') return result;
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -304,7 +310,7 @@ async function defaultOwnershipCheck(info: PortTuple, childPid: number): Promise
     return 'unverifiable';
   }
   if (process.platform === 'darwin') return macOwnershipCheck(info, childPid);
-  if (process.platform === 'win32') return windowsOwnershipCheck(info, childPid);
+  if (process.platform === 'win32') return windowsOwnershipCheck(info, childPid, undefined, undefined, signal);
   return 'unverifiable';
 }
 
@@ -442,45 +448,74 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
     agent: false,
   });
 
-  const verify: (info: PortTuple) => Promise<ConnectionOwnership> =
-    options.ownershipCheck ?? ((info: PortTuple) => defaultOwnershipCheck(info, child.pid ?? 0));
+  const verify = options.ownershipCheck ?? ((info: PortTuple, signal?: AbortSignal) =>
+    defaultOwnershipCheck(info, child.pid ?? 0, signal));
 
-  const connectChild = async (): Promise<{ socket: Socket } | { error: string }> => {
+  const connectChild = async (signal?: AbortSignal): Promise<{ socket: Socket } | { error: string }> => {
+    signal?.throwIfAborted();
     if (child.exitCode !== null || child.signalCode !== null) return { error: 'the Headroom child has exited' };
     const socket = net.connect(port, '127.0.0.1');
     socket.pause();
-    const connected = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
+    try {
+      const connectedResult = withResolvers<boolean>();
+      const finishConnect = (result: boolean): void => {
+        clearTimeout(timer);
+        socket.removeListener('connect', onConnect);
+        socket.removeListener('error', onConnectError);
+        signal?.removeEventListener('abort', onConnectAbort);
+        connectedResult.resolve(result);
+      };
+      const onConnect = (): void => finishConnect(true);
+      const onConnectError = (): void => finishConnect(false);
+      const onConnectAbort = (): void => finishConnect(false);
+      const timer = setTimeout(() => finishConnect(false), 5_000);
+      socket.once('connect', onConnect);
+      socket.once('error', onConnectError);
+      signal?.addEventListener('abort', onConnectAbort, { once: true });
+      if (signal?.aborted) onConnectAbort();
+      const connected = await connectedResult.promise;
+      signal?.throwIfAborted();
+      if (!connected) {
         socket.destroy();
-        resolve(false);
-      }, 5_000);
-      socket.once('connect', () => {
-        clearTimeout(timer);
-        resolve(true);
-      });
-      socket.once('error', () => {
-        clearTimeout(timer);
-        resolve(false);
-      });
-    });
-    if (!connected) {
+        return { error: 'the Headroom child is not accepting connections' };
+      }
+      const ownershipResult = withResolvers<ConnectionOwnership>();
+      const onAbort = (): void => ownershipResult.reject(signal?.reason);
+      const onSocketError = (error: Error): void => ownershipResult.reject(error);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      socket.once('error', onSocketError);
+      if (signal?.aborted) onAbort();
+      else {
+        void Promise.resolve().then(() => {
+          signal?.throwIfAborted();
+          return verify({
+            localAddress: socket.remoteAddress ?? '127.0.0.1',
+            localPort: socket.remotePort ?? 0,
+            remoteAddress: socket.localAddress ?? '127.0.0.1',
+            remotePort: socket.localPort ?? 0,
+          }, signal);
+        }).then(ownershipResult.resolve, ownershipResult.reject);
+      }
+      let ownership: ConnectionOwnership;
+      try {
+        ownership = await ownershipResult.promise;
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+        socket.removeListener('error', onSocketError);
+      }
+      signal?.throwIfAborted();
+      if (ownership === 'owned') return { socket };
       socket.destroy();
-      return { error: 'the Headroom child is not accepting connections' };
+      return {
+        error:
+          ownership === 'unowned'
+            ? 'the listener on the child port is not the Headroom child; refusing to send credentials'
+            : `child listener ownership could not be verified; refusing to send credentials${process.platform === 'darwin' ? '; verify that lsof is installed and available' : ''}`,
+      };
+    } catch (error) {
+      socket.destroy();
+      throw error;
     }
-    const ownership = await verify({
-      localAddress: socket.remoteAddress ?? '127.0.0.1',
-      localPort: socket.remotePort ?? 0,
-      remoteAddress: socket.localAddress ?? '127.0.0.1',
-      remotePort: socket.localPort ?? 0,
-    });
-    if (ownership === 'owned') return { socket };
-    socket.destroy();
-    return {
-      error:
-        ownership === 'unowned'
-          ? 'the listener on the child port is not the Headroom child; refusing to send credentials'
-          : `child listener ownership could not be verified; refusing to send credentials${process.platform === 'darwin' ? '; verify that lsof is installed and available' : ''}`,
-    };
   };
 
   const compress: SessionGateway['compress'] = async (payload, model, signal, sessionId) => {
@@ -498,7 +533,7 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
       config: sessionId ? { session_id: sessionId } : {},
       gateway: { can_redrive: false, can_relay_response: false },
     });
-    const connected = await connectChild();
+    const connected = await connectChild(requestSignal);
     if ('error' in connected) throw new Error(`Headroom: ${connected.error}`);
     if (requestSignal.aborted) {
       connected.socket.destroy();
