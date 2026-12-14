@@ -1,6 +1,7 @@
 import type * as ChildProcessModule from 'node:child_process';
 import type {spawn as Spawn} from 'node:child_process';
 import {EventEmitter} from 'node:events';
+import type * as FsModule from 'node:fs';
 import {PassThrough, Writable} from 'node:stream';
 import type * as UtilsModule from '../../extensions/shared/utils.ts';
 import type {httpsDownload as HttpsDownload} from '../../extensions/shared/utils.ts';
@@ -15,6 +16,8 @@ const fixture = vi.hoisted(() => ({
   trustedBytes: null as Buffer | null,
   digest: '',
   hashes: 0,
+  failMkdirPath: '',
+  failCleanupParent: '',
 }));
 const spawned = vi.hoisted(() => vi.fn<typeof Spawn>());
 
@@ -23,9 +26,39 @@ vi.mock('node:child_process', async (importOriginal) => ({
   spawn: spawned,
 }));
 
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof FsModule>();
+  return {
+    ...fs,
+    mkdirSync: new Proxy(fs.mkdirSync, {
+      apply(target, thisArg, args) {
+        if (args[0] === fixture.failMkdirPath) {
+          fixture.failMkdirPath = '';
+          throw new Error('injected mkdir failure');
+        }
+        return Reflect.apply(target, thisArg, args);
+      },
+    }),
+    rmSync: new Proxy(fs.rmSync, {
+      apply(target, thisArg, args) {
+        if (
+          typeof args[0] === 'string' &&
+          path.dirname(args[0]) === fixture.failCleanupParent &&
+          path.basename(args[0]).startsWith('.download-')
+        ) {
+          fixture.failCleanupParent = '';
+          throw new Error('injected cleanup failure');
+        }
+        return Reflect.apply(target, thisArg, args);
+      },
+    }),
+  };
+});
+
 // Model the pinned GitHub digest for one known fixture; all other bytes mismatch.
 vi.mock('node:crypto', () => ({
-  createHash: () => {
+  createHash: (algorithm: string) => {
+    if (algorithm !== 'sha256') throw new Error(`unexpected hash algorithm: ${algorithm}`);
     const chunks: Buffer[] = [];
     return {
       update(chunk: Buffer) {
@@ -89,6 +122,8 @@ beforeEach(() => {
   fixture.digest = fixtureDigests[`${process.platform}_${process.arch === 'arm64' ? 'arm64' : 'amd64'}`] ?? '';
   fixture.downloadBytes = null;
   fixture.hashes = 0;
+  fixture.failMkdirPath = '';
+  fixture.failCleanupParent = '';
   spawned.mockReset();
   vi.resetModules();
 });
@@ -313,6 +348,42 @@ test('verifies downloaded bytes before installing them', async () => {
   expect(await ensureTrim2Binary()).toBe(cacheFile());
   expect(readFileSync(cacheFile())).toEqual(trusted);
   expect(readdirSync(cache()).some((name) => name.startsWith('.download-'))).toBe(false);
+});
+
+test('retries concurrent requests after a synchronous setup failure', async () => {
+  fixture.downloadBytes = trusted;
+  fixture.failMkdirPath = cache();
+  const download = vi.mocked((await import('../../extensions/shared/utils.ts')).httpsDownload);
+  download.mockClear();
+  const { ensureTrim2Binary } = await sidecar();
+
+  expect(await Promise.all([ensureTrim2Binary(), ensureTrim2Binary()])).toEqual([null, null]);
+  expect(download).not.toHaveBeenCalled();
+  expect(await Promise.all([ensureTrim2Binary(), ensureTrim2Binary()])).toEqual([cacheFile(), cacheFile()]);
+  expect(download).toHaveBeenCalledTimes(1);
+  expect(readFileSync(cacheFile())).toEqual(trusted);
+});
+
+test('retries after cleanup fails without deleting unrelated cache files', async () => {
+  mkdirSync(cache(), { recursive: true });
+  const sentinel = path.join(cache(), 'keep-me');
+  writeFileSync(sentinel, 'keep');
+  fixture.downloadBytes = Buffer.from('tampered');
+  fixture.failCleanupParent = cache();
+  const download = vi.mocked((await import('../../extensions/shared/utils.ts')).httpsDownload);
+  download.mockClear();
+  const { ensureTrim2Binary } = await sidecar();
+
+  expect(await Promise.all([ensureTrim2Binary(), ensureTrim2Binary()])).toEqual([null, null]);
+  expect(download).toHaveBeenCalledTimes(1);
+  expect(readFileSync(sentinel, 'utf8')).toBe('keep');
+  expect(readdirSync(cache()).some((name) => name.startsWith('.download-'))).toBe(true);
+
+  fixture.downloadBytes = trusted;
+  expect(await Promise.all([ensureTrim2Binary(), ensureTrim2Binary()])).toEqual([cacheFile(), cacheFile()]);
+  expect(download).toHaveBeenCalledTimes(2);
+  expect(readFileSync(cacheFile())).toEqual(trusted);
+  expect(readFileSync(sentinel, 'utf8')).toBe('keep');
 });
 
 test('rejects a tampered download and preserves unrelated cache files', async () => {

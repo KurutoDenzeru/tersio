@@ -118,10 +118,17 @@ export async function ensureTrim2Binary(): Promise<string | null> {
     } catch {
       return null;
     } finally {
-      if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
-      downloadPromise = null;
+      if (tmpDir) {
+        try {
+          rmSync(tmpDir, { recursive: true, force: true });
+        } catch {
+          // A failed cleanup must not prevent callers from retrying.
+        }
+      }
     }
-  })();
+  })().finally(() => {
+    downloadPromise = null;
+  });
   return downloadPromise;
 }
 
