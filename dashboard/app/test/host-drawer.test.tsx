@@ -172,14 +172,15 @@ test("Trim-2 controls and metrics stay absent for unsupported hosts", async () =
 })
 
 test("failed Trim-2 stats fetch shows unavailable, not zero", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string) => {
-      if (url === "/api/trim2") throw new Error("offline")
-      return { ok: true, json: async () => ({ hosts: { omp: { trim2Default: false } } }) }
-    }),
-  )
+  const trim2Fetch = Promise.withResolvers()
+  const fetchMock = vi.fn((url: string) => {
+    if (url === "/api/trim2") return trim2Fetch.promise
+    return Promise.resolve({ ok: true, json: async () => ({ hosts: { omp: { trim2Default: false } } }) })
+  })
+  vi.stubGlobal("fetch", fetchMock)
   renderHostDrawer()
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/trim2"))
+  await act(async () => trim2Fetch.reject(new Error("offline")))
   expect(await screen.findByText(/Statistics unavailable/)).toBeTruthy()
 })
 
