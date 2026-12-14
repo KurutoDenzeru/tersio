@@ -93,8 +93,7 @@ export async function ensureTrim2Binary(): Promise<string | null> {
   const digest = key && TRIM2_DIGESTS[TRIM2_PIN]?.[key];
   if (!key || !digest) return null;
   const cached = cachedBinary();
-  if (existsSync(cached)) {
-    if (!(await isVerifiedBinary(cached, digest))) return null;
+  if (existsSync(cached) && (await isVerifiedBinary(cached, digest))) {
     try {
       chmodSync(cached, 0o755);
     } catch {
@@ -117,6 +116,8 @@ export async function ensureTrim2Binary(): Promise<string | null> {
       const tmp = path.join(tmpDir, asset);
       await httpsDownload(url, tmp);
       if (!(await isVerifiedBinary(tmp, digest))) return null;
+      // POSIX rename replaces atomically; Windows cannot rename onto an existing file.
+      if (process.platform === 'win32') rmSync(cached, { force: true });
       renameSync(tmp, cached);
       chmodSync(cached, 0o755);
       return cached;

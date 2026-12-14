@@ -342,7 +342,7 @@ test.skipIf(!binarySupported)('accepts a verified cached binary offline', async 
   expect(vi.mocked((await import('../../extensions/shared/utils.ts')).httpsDownload)).not.toHaveBeenCalled();
 });
 
-test.skipIf(!binarySupported)('rejects a tampered cached binary without execution or collateral deletion', async () => {
+test.skipIf(!binarySupported)('preserves a tampered cached binary when replacement download fails verification', async () => {
   mkdirSync(cache(), { recursive: true });
   const binary = cacheFile();
   const tampered = Buffer.from(trusted);
@@ -350,11 +350,28 @@ test.skipIf(!binarySupported)('rejects a tampered cached binary without executio
   writeFileSync(binary, tampered);
   const sentinel = path.join(cache(), 'keep-me');
   writeFileSync(sentinel, 'keep');
-  const { ensureTrim2Binary, trimToolOutput } = await sidecar();
+  fixture.downloadBytes = Buffer.from('not the pinned binary');
+  const { ensureTrim2Binary } = await sidecar();
+
   expect(await ensureTrim2Binary()).toBeNull();
-  expect(await trimToolOutput('text', 'query')).toBeNull();
-  expect(spawned).not.toHaveBeenCalled();
   expect(readFileSync(binary)).toEqual(tampered);
+  expect(readFileSync(sentinel, 'utf8')).toBe('keep');
+  expect(spawned).not.toHaveBeenCalled();
+});
+
+test.skipIf(!binarySupported)('replaces a tampered cached binary after verifying its replacement', async () => {
+  mkdirSync(cache(), { recursive: true });
+  const binary = cacheFile();
+  const tampered = Buffer.from(trusted);
+  tampered[tampered.length - 1] ^= 1;
+  writeFileSync(binary, tampered);
+  const sentinel = path.join(cache(), 'keep-me');
+  writeFileSync(sentinel, 'keep');
+  fixture.downloadBytes = trusted;
+  const { ensureTrim2Binary } = await sidecar();
+
+  expect(await ensureTrim2Binary()).toBe(binary);
+  expect(readFileSync(binary)).toEqual(trusted);
   expect(readFileSync(sentinel, 'utf8')).toBe('keep');
 });
 
