@@ -3,6 +3,7 @@ import type {spawn as Spawn} from 'node:child_process';
 import {EventEmitter} from 'node:events';
 import type * as FsModule from 'node:fs';
 import {PassThrough, Writable} from 'node:stream';
+import {withResolvers} from '../../extensions/shared/utils.ts';
 import type * as UtilsModule from '../../extensions/shared/utils.ts';
 import type {httpsDownload as HttpsDownload} from '../../extensions/shared/utils.ts';
 import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -145,6 +146,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   if (previous.TERSIO_HOME === undefined) delete process.env.TERSIO_HOME;
   else process.env.TERSIO_HOME = previous.TERSIO_HOME;
   if (previous.TERSIO_CAVEMAN_MCP === undefined) delete process.env.TERSIO_CAVEMAN_MCP;
@@ -212,13 +214,15 @@ test('host settings and environment override only enable the selected hooks', as
   expect(spawned).not.toHaveBeenCalled();
 });
 
-function fakeCodemode(crashOnCall = false) {
+function fakeCodemode(crashOnCall = false, muteCalls = false) {
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   const events = new EventEmitter();
+  const writes: string[] = [];
   const proc = Object.assign(events, {
     stdout,
     stderr,
+    writes,
     exitCode: null as number | null,
     signalCode: null as NodeJS.Signals | null,
     killed: false,
@@ -229,7 +233,9 @@ function fakeCodemode(crashOnCall = false) {
     },
     stdin: new Writable({
       write(chunk, _encoding, callback) {
-        const message = JSON.parse(chunk.toString()) as {
+        const raw = chunk.toString();
+        writes.push(raw);
+        const message = JSON.parse(raw) as {
           id?: number;
           method: string;
           params?: { name?: string };
@@ -237,6 +243,10 @@ function fakeCodemode(crashOnCall = false) {
         if (message.id !== undefined) {
           if (crashOnCall && message.method === 'tools/call') {
             queueMicrotask(() => events.emit('exit', 1, null));
+            callback();
+            return;
+          }
+          if (muteCalls && message.method === 'tools/call') {
             callback();
             return;
           }
@@ -252,6 +262,24 @@ function fakeCodemode(crashOnCall = false) {
     }),
   });
   return proc;
+}
+
+async function yieldEventLoop(): Promise<void> {
+  const {promise, resolve} = withResolvers<void>();
+  setImmediate(resolve);
+  await promise;
+}
+
+async function waitForWrite(
+  processes: Array<{writes: string[]}>,
+  index: number,
+  fragment: string,
+): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (processes[index]?.writes.some((line) => line.includes(fragment))) return;
+    await yieldEventLoop();
+  }
+  throw new Error(`sidecar process ${index} did not receive ${fragment}`);
 }
 
 test.skipIf(!binarySupported)('reuses verified running process, then verifies again before restart', async () => {
@@ -307,6 +335,62 @@ test.skipIf(!binarySupported)('a process crash rejects the call and the next sta
   expect(spawned).toHaveBeenCalledTimes(2);
   expect(fixture.hashes).toBe(2);
   processes[1].kill();
+});
+
+test.skipIf(!binarySupported)('times out a silent call, terminates the process, and respawns next time', async () => {
+  mkdirSync(cache(), { recursive: true });
+  writeFileSync(cacheFile(), trusted);
+  const processes: ReturnType<typeof fakeCodemode>[] = [];
+  spawned.mockImplementation(() => {
+    const proc = fakeCodemode(false, processes.length === 0);
+    processes.push(proc);
+    return proc as unknown as ReturnType<Spawn>;
+  });
+  const { retrieveTrimmed } = await sidecar();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const first = retrieveTrimmed('handle');
+    await waitForWrite(processes, 0, '"method":"tools/call"');
+    await vi.advanceTimersByTimeAsync(35_000);
+    await expect(first).resolves.toBeNull();
+    expect(processes[0].killed).toBe(true);
+    expect(await retrieveTrimmed('handle')).toBe('recovered');
+    expect(spawned).toHaveBeenCalledTimes(2);
+    processes[1].kill();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.skipIf(!binarySupported)('rejects a pending call on stdin error without an uncaught exception and respawns', async () => {
+  mkdirSync(cache(), { recursive: true });
+  writeFileSync(cacheFile(), trusted);
+  const processes: ReturnType<typeof fakeCodemode>[] = [];
+  spawned.mockImplementation(() => {
+    const proc = fakeCodemode(false, processes.length === 0);
+    processes.push(proc);
+    return proc as unknown as ReturnType<Spawn>;
+  });
+  const { retrieveTrimmed } = await sidecar();
+  const uncaught: unknown[] = [];
+  const onUncaught = (error: unknown): void => {
+    uncaught.push(error);
+  };
+  process.on('uncaughtException', onUncaught);
+  try {
+    const pending = retrieveTrimmed('handle');
+    await waitForWrite(processes, 0, '"method":"tools/call"');
+    processes[0].stdin.emit('error', new Error('EPIPE'));
+    await expect(pending).resolves.toBeNull();
+    await yieldEventLoop();
+    expect(uncaught).toEqual([]);
+    expect(processes[0].killed).toBe(true);
+    expect(await retrieveTrimmed('handle')).toBe('recovered');
+    expect(spawned).toHaveBeenCalledTimes(2);
+    processes[1].kill();
+  } finally {
+    process.off('uncaughtException', onUncaught);
+  }
 });
 
 test('explicit binary override is used on startup and restart without hashing', async () => {

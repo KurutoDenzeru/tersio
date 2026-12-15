@@ -116,8 +116,6 @@ export async function ensureTrim2Binary(): Promise<string | null> {
       const tmp = path.join(tmpDir, asset);
       await httpsDownload(url, tmp);
       if (!(await isVerifiedBinary(tmp, digest))) return null;
-      // POSIX rename replaces atomically; Windows cannot rename onto an existing file.
-      if (process.platform === 'win32') rmSync(cached, { force: true });
       renameSync(tmp, cached);
       chmodSync(cached, 0o755);
       return cached;
@@ -180,6 +178,10 @@ class CodemodeClient {
       }
     });
     proc.stderr?.on('data', () => {});
+    proc.stdin?.on('error', (error) => {
+      this.fail(proc, error);
+      if (proc.exitCode === null && proc.signalCode === null && !proc.killed) proc.kill();
+    });
     proc.on('error', (error) => this.fail(proc, error));
     proc.on('exit', () => this.fail(proc, new Error('caveman-mcp codemode exited')));
   }
@@ -215,8 +217,14 @@ class CodemodeClient {
     const line = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const timer = setTimeout(() => {
-      this.pending.delete(id);
-      reject(new Error('codemode call timed out'));
+      const error = new Error('codemode call timed out');
+      if (this.proc === proc) {
+        this.fail(proc, error);
+        if (proc.exitCode === null && proc.signalCode === null && !proc.killed) proc.kill();
+      } else {
+        this.pending.delete(id);
+        reject(error);
+      }
     }, CALL_TIMEOUT_MS);
     this.pending.set(id, {
       resolve: (value) => {
