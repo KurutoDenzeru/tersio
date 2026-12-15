@@ -86,3 +86,30 @@ test('Pi guidance uses fresh defaults, appends safely, deduplicates, and tolerat
     expect(optedOut.systemPrompt).toBe('User prompt');
   });
 });
+
+test('Pi removes a stale CodeGraph prompt section when switched off', async () => {
+  await withHome(async (home) => {
+    const settings = path.join(home, '.tersio', 'settings.json');
+    mkdirSync(path.dirname(settings), { recursive: true });
+    const handlers = createHarness('pi', home);
+    const beforeStart = handlers.get('before_agent_start');
+    if (!beforeStart) throw new Error('before_agent_start was not registered');
+
+    const event: SystemPromptEvent = {
+      systemPrompt: 'User prompt',
+      systemPromptOptions: { appendSystemPrompt: 'Other append', sections: { 'other-section': 'Other section' } },
+    };
+    await beforeStart(event);
+    expect(event.systemPrompt).toBe('User prompt');
+    expect(event.systemPromptOptions?.sections?.['codegraph-search']).toContain('exact symbols or paths');
+    expect(event.systemPromptOptions?.sections?.['other-section']).toBe('Other section');
+    expect(event.systemPromptOptions?.appendSystemPrompt).toBe('Other append');
+
+    writeFileSync(settings, JSON.stringify({ codegraphDefault: 'off' }));
+    expect(await beforeStart(event)).toBeUndefined();
+    expect(event.systemPromptOptions?.sections).not.toHaveProperty('codegraph-search');
+    expect(event.systemPromptOptions?.sections?.['other-section']).toBe('Other section');
+    expect(event.systemPromptOptions?.appendSystemPrompt).toBe('Other append');
+    expect(event.systemPrompt).toBe('User prompt');
+  });
+});

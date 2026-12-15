@@ -106,9 +106,13 @@ export default function codegraphExtension(pi: ExtensionApi): void {
   pi.on?.<SystemPromptEvent | undefined>('before_agent_start', async (event, ctx) => {
     const enabled = readCodegraphDefault(host) === 'on';
     await startSession(ctx, true, enabled);
+    if (!event) return;
+    if (!enabled) {
+      const sections = event.systemPromptOptions?.sections;
+      if (sections && Object.hasOwn(sections, 'codegraph-search')) delete sections['codegraph-search'];
+      return;
+    }
     if (
-      !event ||
-      !enabled ||
       systemPromptIncludes(event.systemPrompt, CODEGRAPH_SEARCH_GUIDANCE) ||
       event.systemPromptOptions?.appendSystemPrompt?.includes(CODEGRAPH_SEARCH_GUIDANCE)
     )
