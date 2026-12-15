@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, WriteStream } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { expect, test, vi } from 'vitest';
@@ -60,7 +60,7 @@ test('rejects with the response error after 200 and leaves no unhandled error', 
     try {
       const boom = new Error('socket reset');
       res.write('part');
-      await tick();
+      await vi.waitFor(() => expect(existsSync(dest)).toBe(true));
       res.emit('error', boom);
       await expect(promise).rejects.toBe(boom);
       await tick();
@@ -80,7 +80,7 @@ test('rejects when the response aborts after 200, without unhandled errors', asy
     const watched = watchUnhandled();
     try {
       res.write('part');
-      await tick();
+      await vi.waitFor(() => expect(existsSync(dest)).toBe(true));
       res.emit('aborted');
       await expect(promise).rejects.toThrow('Aborted downloading https://example.test/blob');
       await tick();
@@ -104,6 +104,30 @@ test('rejects on destination stream error after 200, without unhandled errors', 
       expect(watched.seen).toEqual([]);
       expect(req.destroy).toHaveBeenCalled();
     } finally {
+      watched.stop();
+    }
+  });
+});
+
+test('rejects when closing the destination fails, without unhandled errors', async () => {
+  await withHome(async (home) => {
+    const dest = path.join(home, 'out.bin');
+    const watched = watchUnhandled();
+    const closeError = new Error('close failed');
+    const closeSpy = vi
+      .spyOn(WriteStream.prototype, 'close')
+      .mockImplementation((cb?: (err?: NodeJS.ErrnoException | null) => void) => {
+        cb?.(closeError);
+      });
+    try {
+      const { promise, res } = startDownload(dest);
+      const rejection = expect(promise).rejects.toThrow('close failed');
+      res.end('data');
+      await rejection;
+      await tick();
+      expect(watched.seen).toEqual([]);
+    } finally {
+      closeSpy.mockRestore();
       watched.stop();
     }
   });

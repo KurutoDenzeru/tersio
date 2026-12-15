@@ -608,8 +608,17 @@ export function httpsDownload(url: string, dest: string, opts: HttpOptions = {})
     res.pipe(file);
     file.on('finish', () => {
       if (settled) return;
-      settled = true;
-      file.close(() => resolve());
+      file.close((err) => {
+        if (settled) return;
+        settled = true;
+        if (err) {
+          req.destroy();
+          file.destroy();
+          reject(err);
+        } else {
+          resolve();
+        }
+      });
     });
   });
   req.on('error', reject);
