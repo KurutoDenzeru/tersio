@@ -1,33 +1,44 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { expect, test, vi } from 'vitest';
+import {expect, test, vi} from 'vitest';
 
 // The mock must carry the real signature, so a changed gateway shape fails here.
-import type { SessionGateway, startSessionGateway } from '../../extensions/shared/headroom-session-gateway.ts';
+import type {SessionGateway, startSessionGateway} from '../../extensions/shared/headroom-session-gateway.ts';
+import headroomExtension, {headroomInstruction} from '../../extensions/headroom/index.ts';
+import comboExtension from '../../extensions/combo/index.ts';
+import * as headroomRuntime from '../../extensions/shared/headroom-runtime.ts';
+import {isHeadroomCompatibleApi} from '../../extensions/shared/headroom-proxy.ts';
+import {
+    getSharedComboState,
+    resetSharedComboState,
+    setSharedComboMode,
+} from '../../extensions/shared/session-state.ts';
+import type {AgentModel, ExtensionApi, ExtensionCtx} from '../../extensions/shared/types.ts';
+import {setOmpHostPaths} from '../../extensions/shared/utils.ts';
+import {fakeExecutable, withHome} from '../helpers/env.ts';
 
 const gateway = vi.hoisted(() => ({ startSessionGateway: vi.fn<typeof startSessionGateway>() }));
 vi.mock('../../extensions/shared/headroom-session-gateway.ts', () => gateway);
-import headroomExtension, { headroomInstruction } from '../../extensions/headroom/index.ts';
-import comboExtension from '../../extensions/combo/index.ts';
-import * as headroomRuntime from '../../extensions/shared/headroom-runtime.ts';
-import { isHeadroomCompatibleApi } from '../../extensions/shared/headroom-proxy.ts';
-import { getSharedComboState, resetSharedComboState, setSharedComboMode } from '../../extensions/shared/session-state.ts';
-import type { AgentModel, ExtensionApi, ExtensionCtx } from '../../extensions/shared/types.ts';
-import { setOmpHostPaths } from '../../extensions/shared/utils.ts';
-import { fakeExecutable, withHome } from '../helpers/env.ts';
 
 const direct: AgentModel = {
-  id: 'demo', provider: 'commandcode', api: 'openai-completions', baseUrl: 'https://provider.example/v1',
+  id: 'demo',
+  provider: 'commandcode',
+  api: 'openai-completions',
+  baseUrl: 'https://provider.example/v1',
 };
 const proxied: AgentModel = { ...direct, baseUrl: 'http://127.0.0.1:8787/v1' };
-const warning = 'Headroom: an existing OMP proxy route may send prompts and credentials to the wrong upstream. Restore the original endpoint manually before continuing; requests are not blocked. Fallbacks such as commandcode may bypass Headroom.';
+const warning =
+  'Headroom: an existing OMP proxy route may send prompts and credentials to the wrong upstream. Restore the original endpoint manually before continuing; requests are not blocked. Fallbacks such as commandcode may bypass Headroom.';
 
 async function fixture(run: (dir: string) => Promise<void>): Promise<void> {
   await withHome(async (home) => {
     const dir = path.join(home, '.omp', 'agent');
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'config.yml'), 'modelRoles:\n  default: commandcode/demo\n');
-    writeFileSync(path.join(dir, 'models.yml'), 'providers:\n  commandcode:\n    api: openai-completions\n    baseUrl: https://provider.example/v1\n');
+    writeFileSync(
+      path.join(dir, 'models.yml'),
+      'providers:\n  commandcode:\n    api: openai-completions\n    baseUrl: https://provider.example/v1\n',
+    );
     vi.stubEnv('PI_CODING_AGENT_DIR', dir);
     vi.stubEnv('PI_CODING_AGENT', undefined);
     vi.stubEnv('PIG_CODING_AGENT', undefined);
@@ -62,24 +73,49 @@ async function harness(model: AgentModel = direct, mode: 'on' | 'off' = 'off') {
   const abort = vi.fn<() => void>();
   type StreamConfig = { stream: (model: AgentModel, context: unknown, options: unknown) => Promise<string> };
   const providers = new Map<string, StreamConfig>();
-  const registerProvider = vi.fn<(id: string, config: StreamConfig) => void>((id, config) => { providers.set(id, config); });
-  const unregisterProvider = vi.fn<(id: string) => void>((id) => { providers.delete(id); });
+  const registerProvider = vi.fn<(id: string, config: StreamConfig) => void>((id, config) => {
+    providers.set(id, config);
+  });
+  const unregisterProvider = vi.fn<(id: string) => void>((id) => {
+    providers.delete(id);
+  });
   const ctx: ExtensionCtx & { abort: () => void } = {
-    model, models: { current: () => model, list: () => [model] } as ExtensionCtx['models'], ui: { notify }, abort,
+    model,
+    models: { current: () => model, list: () => [model] } as ExtensionCtx['models'],
+    ui: { notify },
+    abort,
     sessionManager: { getBranch: () => [{ type: 'custom', customType: 'headroom-mode', data: { mode } }] },
   };
   // The native OpenRouter adapter retains its own transport and generation lookup.
-  await headroomExtension(
-    { hostId: 'omp', on, setModel, appendEntry, registerCommand, registerProvider, unregisterProvider } as ExtensionApi,
-  );
+  await headroomExtension({
+    hostId: 'omp',
+    on,
+    setModel,
+    appendEntry,
+    registerCommand,
+    registerProvider,
+    unregisterProvider,
+  } as ExtensionApi);
   return {
-    setModel, appendEntry, notify, abort, ctx, providers, registerProvider, unregisterProvider,
+    setModel,
+    appendEntry,
+    notify,
+    abort,
+    ctx,
+    providers,
+    registerProvider,
+    unregisterProvider,
     command: (arg: string) => registerCommand.mock.calls.find(([name]) => name === 'headroom')![1].handler(arg, ctx),
-    emit: (event: string, requestModel?: AgentModel) => on.mock.calls.find(([name]) => name === event)![1](
-      { systemPrompt: ['base'] }, requestModel ? { ...ctx, model: requestModel, models: { current: () => requestModel } } : ctx,
-    ),
+    emit: (event: string, requestModel?: AgentModel) =>
+      on.mock.calls.find(([name]) => name === event)![1](
+        { systemPrompt: ['base'] },
+        requestModel ? { ...ctx, model: requestModel, models: { current: () => requestModel } } : ctx,
+      ),
     emitPayload: (payload: unknown, requestModel: AgentModel = model) =>
-      on.mock.calls.find(([name]) => name === 'before_provider_request')![1]({ payload }, { ...ctx, model: requestModel }),
+      on.mock.calls.find(([name]) => name === 'before_provider_request')![1](
+        { payload },
+        { ...ctx, model: requestModel },
+      ),
   };
 }
 
@@ -103,7 +139,9 @@ test('a persisted OMP on mode starts compression without replacing providers or 
   await fixture(async (dir) => {
     const compress = vi.fn<SessionGateway['compress']>(async (payload) => ({ ...payload, compressed: true }));
     gateway.startSessionGateway.mockResolvedValue({
-      ok: true, detail: 'gateway started', gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress },
+      ok: true,
+      detail: 'gateway started',
+      gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress },
     });
     const before = readFileSync(path.join(dir, 'models.yml'), 'utf8');
     const h = await harness(direct, 'on');
@@ -132,7 +170,9 @@ test('repeated session starts reuse one session gateway and close it once', asyn
   await fixture(async () => {
     const close = vi.fn<SessionGateway['close']>();
     gateway.startSessionGateway.mockResolvedValue({
-      ok: true, detail: 'gateway started', gateway: { childPid: 42, close, compress: vi.fn<SessionGateway['compress']>() },
+      ok: true,
+      detail: 'gateway started',
+      gateway: { childPid: 42, close, compress: vi.fn<SessionGateway['compress']>() },
     });
     const h = await harness(direct, 'on');
     await h.emit('session_start');
@@ -156,7 +196,11 @@ test.each([
   await fixture(async () => {
     const compressed = { ...payload, compressed: true };
     const compress = vi.fn<SessionGateway['compress']>().mockResolvedValue(compressed);
-    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress } });
+    gateway.startSessionGateway.mockResolvedValue({
+      ok: true,
+      detail: 'started',
+      gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress },
+    });
     const model = { ...direct, api };
     const h = await harness(model, 'on');
     await h.emit('session_start');
@@ -169,7 +213,11 @@ test.each([
 test('compression keeps a stable cache key per session and provider', async () => {
   await fixture(async () => {
     const compress = vi.fn<SessionGateway['compress']>(async (payload) => payload);
-    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress } });
+    gateway.startSessionGateway.mockResolvedValue({
+      ok: true,
+      detail: 'started',
+      gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress },
+    });
     const h = await harness(direct, 'on');
     h.ctx.sessionManager!.getSessionId = () => 'session-a';
     await h.emit('session_start');
@@ -187,7 +235,11 @@ test('compression keeps a stable cache key per session and provider', async () =
 test('unsupported and native judgment payloads bypass compression', async () => {
   await fixture(async () => {
     const compress = vi.fn<SessionGateway['compress']>();
-    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress } });
+    gateway.startSessionGateway.mockResolvedValue({
+      ok: true,
+      detail: 'started',
+      gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress },
+    });
     const h = await harness(direct, 'on');
     await h.emit('session_start');
     expect(await h.emitPayload({ messages: [] }, { ...direct, api: 'openai-images' })).toBeUndefined();
@@ -200,7 +252,11 @@ test('unsupported and native judgment payloads bypass compression', async () => 
 test('compression errors leave the original provider request untouched and warn', async () => {
   await fixture(async () => {
     const compress = vi.fn<SessionGateway['compress']>().mockRejectedValue(new Error('unavailable'));
-    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress } });
+    gateway.startSessionGateway.mockResolvedValue({
+      ok: true,
+      detail: 'started',
+      gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress },
+    });
     const h = await harness(direct, 'on');
     await h.emit('session_start');
     const payload = { messages: [{ role: 'user', content: 'hello' }] };
@@ -215,7 +271,11 @@ test('the configured OMP default starts the gateway only when the session starts
     const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
-    gateway.startSessionGateway.mockResolvedValue({ ok: true, detail: 'started', gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress: vi.fn<SessionGateway['compress']>() } });
+    gateway.startSessionGateway.mockResolvedValue({
+      ok: true,
+      detail: 'started',
+      gateway: { childPid: 42, close: vi.fn<SessionGateway['close']>(), compress: vi.fn<SessionGateway['compress']>() },
+    });
     const h = await harness(direct, 'on');
     expect(gateway.startSessionGateway).not.toHaveBeenCalled();
     await h.emit('session_start');
@@ -245,7 +305,7 @@ test('the OMP gateway disables Codex websocket prewarm before session creation a
 test('turning OMP off closes the dashboard but leaves the child for in-flight requests', async () => {
   await fixture(async () => {
     const close = vi.fn<SessionGateway['close']>();
-    const closeDashboard = vi.fn<() => Promise<void>>(async () => { });
+    const closeDashboard = vi.fn<() => Promise<void>>(async () => {});
     const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
@@ -276,7 +336,9 @@ test('session shutdown closes the gateway child once', async () => {
   await fixture(async () => {
     const close = vi.fn<SessionGateway['close']>();
     gateway.startSessionGateway.mockResolvedValue({
-      ok: true, detail: 'started', gateway: { childPid: 46, close, compress: vi.fn<SessionGateway['compress']>() },
+      ok: true,
+      detail: 'started',
+      gateway: { childPid: 46, close, compress: vi.fn<SessionGateway['compress']>() },
     });
     const h = await harness(direct, 'on');
     await h.emit('session_start');
@@ -285,19 +347,23 @@ test('session shutdown closes the gateway child once', async () => {
   });
 });
 
-test.each(['on', 'off'] as const)('warns about an existing fallback route without claiming it was blocked, mode %s', async (mode) => {
-  await fixture(async (dir) => {
-    const models = 'providers:\n  commandcode:\n    # tersio-headroom-upstream: https://provider.example/v1\n    baseUrl: http://127.0.0.1:8787/v1\n';
-    writeFileSync(path.join(dir, 'models.yml'), models);
-    const h = await harness(direct, mode);
-    await h.emit('session_start');
-    await h.emit('before_provider_request', proxied);
-    expect(h.notify).toHaveBeenCalledWith(warning, 'warning');
-    expect(h.abort).not.toHaveBeenCalled();
-    expect(h.setModel).not.toHaveBeenCalled();
-    expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(models);
-  });
-});
+test.each(['on', 'off'] as const)(
+  'warns about an existing fallback route without claiming it was blocked, mode %s',
+  async (mode) => {
+    await fixture(async (dir) => {
+      const models =
+        'providers:\n  commandcode:\n    # tersio-headroom-upstream: https://provider.example/v1\n    baseUrl: http://127.0.0.1:8787/v1\n';
+      writeFileSync(path.join(dir, 'models.yml'), models);
+      const h = await harness(direct, mode);
+      await h.emit('session_start');
+      await h.emit('before_provider_request', proxied);
+      expect(h.notify).toHaveBeenCalledWith(warning, 'warning');
+      expect(h.abort).not.toHaveBeenCalled();
+      expect(h.setModel).not.toHaveBeenCalled();
+      expect(readFileSync(path.join(dir, 'models.yml'), 'utf8')).toBe(models);
+    });
+  },
+);
 
 test('an existing OMP route prevents the session gateway from binding its port', async () => {
   await fixture(async (dir) => {
@@ -315,10 +381,11 @@ test.each(['session_start', 'before_provider_request'])(
     await fixture(async (dir) => {
       vi.stubEnv('TERSIO_HEADROOM_BIN', fakeExecutable(path.join(dir, 'bin'), 'headroom', 'exit 0', 'exit /b 0'));
       writeFileSync(path.join(dir, 'models.yml'), 'providers:\n  fallback:\n    baseUrl: http://127.0.0.1:8787/v1\n');
-      const ensure = vi.spyOn(headroomRuntime, 'ensureHeadroomRuntime')
+      const ensure = vi
+        .spyOn(headroomRuntime, 'ensureHeadroomRuntime')
         .mockResolvedValue({ ok: true, detail: 'started' });
       const live = vi.spyOn(headroomRuntime, 'liveHeadroomUpstreams').mockReturnValue(null);
-      const stderr = vi.spyOn(console, 'error').mockImplementation(() => { });
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
       try {
         const on = vi.fn<ExtensionApi['on']>();
         await headroomExtension({ hostId: 'pi', on });
@@ -337,7 +404,7 @@ test.each(['session_start', 'before_provider_request'])(
 
 test('headless OMP sessions receive the existing-route warning on stderr', async () => {
   await fixture(async () => {
-    const stderr = vi.spyOn(console, 'error').mockImplementation(() => { });
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const on = vi.fn<ExtensionApi['on']>();
       await headroomExtension({ hostId: 'omp', on });
@@ -359,44 +426,61 @@ test('only known chat dialects are compatible with Headroom', () => {
 });
 
 test('retrieval instructions retain a fallback when MCP is unavailable', () => {
-  expect(headroomInstruction()).toContain('If that tool is not available, re-run the source command or re-read the file.');
+  expect(headroomInstruction()).toContain(
+    'If that tool is not available, re-run the source command or re-read the file.',
+  );
 });
 
 test.each([
   ['absent', undefined],
   ['on', 'on'],
   ['inherit', 'inherit'],
-] as const)('unrelated OMP modes preserve the %s Headroom override; explicit off remains scoped', async (_name, value) => {
-  await fixture(async () => {
-    const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
-    mkdirSync(path.dirname(file), { recursive: true });
-    const omp = value === undefined ? {} : { headroomDefault: value };
-    writeFileSync(file, JSON.stringify({ headroomDefault: 'on', hosts: { omp, pi: { headroomDefault: 'on' } } }));
-    gateway.startSessionGateway.mockResolvedValue({
-      ok: true,
-      detail: 'gateway started',
-      gateway: { childPid: 44, compress: vi.fn<SessionGateway['compress']>(), close: vi.fn<SessionGateway['close']>() },
-    });
-    const h = await harness();
-    const on = vi.fn<ExtensionApi['on']>();
-    const registerCommand = vi.fn<NonNullable<ExtensionApi['registerCommand']>>();
-    comboExtension({ hostId: 'omp', on, registerCommand, appendEntry: vi.fn<NonNullable<ExtensionApi['appendEntry']>>() });
-    for (const [name, arg] of [['combo', 'lite'], ['ponytail', 'full']] as const) {
-      await registerCommand.mock.calls.find(([key]) => key === name)![1].handler(arg, h.ctx);
-    }
-    const unchanged = JSON.parse(readFileSync(file, 'utf8')) as {
-      headroomDefault: string;
-      hosts: { omp: Record<string, unknown>; pi: { headroomDefault: string } };
-    };
-    expect(unchanged.headroomDefault).toBe('on');
-    expect(unchanged.hosts.pi.headroomDefault).toBe('on');
-    expect(Object.hasOwn(unchanged.hosts.omp, 'headroomDefault')).toBe(value !== undefined);
-    if (value !== undefined) expect(unchanged.hosts.omp.headroomDefault).toBe(value);
+] as const)(
+  'unrelated OMP modes preserve the %s Headroom override; explicit off remains scoped',
+  async (_name, value) => {
+    await fixture(async () => {
+      const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
+      mkdirSync(path.dirname(file), { recursive: true });
+      const omp = value === undefined ? {} : { headroomDefault: value };
+      writeFileSync(file, JSON.stringify({ headroomDefault: 'on', hosts: { omp, pi: { headroomDefault: 'on' } } }));
+      gateway.startSessionGateway.mockResolvedValue({
+        ok: true,
+        detail: 'gateway started',
+        gateway: {
+          childPid: 44,
+          compress: vi.fn<SessionGateway['compress']>(),
+          close: vi.fn<SessionGateway['close']>(),
+        },
+      });
+      const h = await harness();
+      const on = vi.fn<ExtensionApi['on']>();
+      const registerCommand = vi.fn<NonNullable<ExtensionApi['registerCommand']>>();
+      comboExtension({
+        hostId: 'omp',
+        on,
+        registerCommand,
+        appendEntry: vi.fn<NonNullable<ExtensionApi['appendEntry']>>(),
+      });
+      for (const [name, arg] of [
+        ['combo', 'lite'],
+        ['ponytail', 'full'],
+      ] as const) {
+        await registerCommand.mock.calls.find(([key]) => key === name)![1].handler(arg, h.ctx);
+      }
+      const unchanged = JSON.parse(readFileSync(file, 'utf8')) as {
+        headroomDefault: string;
+        hosts: { omp: Record<string, unknown>; pi: { headroomDefault: string } };
+      };
+      expect(unchanged.headroomDefault).toBe('on');
+      expect(unchanged.hosts.pi.headroomDefault).toBe('on');
+      expect(Object.hasOwn(unchanged.hosts.omp, 'headroomDefault')).toBe(value !== undefined);
+      if (value !== undefined) expect(unchanged.hosts.omp.headroomDefault).toBe(value);
 
-    await h.command('off');
-    const disabled = JSON.parse(readFileSync(file, 'utf8')) as typeof unchanged;
-    expect(disabled.headroomDefault).toBe('on');
-    expect(disabled.hosts.pi.headroomDefault).toBe('on');
-    expect(disabled.hosts.omp.headroomDefault).toBe('off');
-  });
-});
+      await h.command('off');
+      const disabled = JSON.parse(readFileSync(file, 'utf8')) as typeof unchanged;
+      expect(disabled.headroomDefault).toBe('on');
+      expect(disabled.hosts.pi.headroomDefault).toBe('on');
+      expect(disabled.hosts.omp.headroomDefault).toBe('off');
+    });
+  },
+);

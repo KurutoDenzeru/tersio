@@ -1,47 +1,47 @@
-import { existsSync, promises as fs } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import {existsSync, promises as fs} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  dryRun,
-  getOmpAgentDir,
-  getOmpPluginsDir,
-  HOME,
-  NPM_BIN,
-  PACKAGE_NAME,
-  PACKAGE_VERSION,
-  readPluginsPackage,
-  removeExtensionFromConfig,
-  shimCommand,
-  verbose,
+    dryRun,
+    getOmpAgentDir,
+    getOmpPluginsDir,
+    HOME,
+    NPM_BIN,
+    PACKAGE_NAME,
+    PACKAGE_VERSION,
+    readPluginsPackage,
+    removeExtensionFromConfig,
+    shimCommand,
+    verbose,
 } from './common.ts';
-import { execNetwork, sayTagged } from './interactive.ts';
-import { wireRtk } from './rtk-wiring.ts';
-import { ensureHeadroomRuntime } from '../extensions/shared/headroom-runtime.ts';
-import { HEADROOM_INSTALL_HINT } from '../extensions/headroom/index.ts';
+import {execNetwork, sayTagged} from './interactive.ts';
+import {wireRtk} from './rtk-wiring.ts';
+import {ensureHeadroomRuntime} from '../extensions/shared/headroom-runtime.ts';
+import {HEADROOM_INSTALL_HINT} from '../extensions/headroom/index.ts';
 import {
-  readTextIfExists,
-  ompAgentDir,
-  resolveHeadroomBinary,
-  resolveHostBinary,
-  resolveRtkBinary,
-  RTK_INSTALL_DOCS,
+    ompAgentDir,
+    readTextIfExists,
+    resolveHeadroomBinary,
+    resolveHostBinary,
+    resolveRtkBinary,
+    RTK_INSTALL_DOCS,
 } from '../extensions/shared/utils.ts';
-import { headroomProxyUrl } from '../extensions/shared/headroom-proxy.ts';
-import { runLatestUpdate } from './update.ts';
+import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
+import {runLatestUpdate} from './update.ts';
 import {
-  isObsoleteTreeFile,
-  OPENCODE_ENTRY,
-  PONYTAIL_PKG,
-  syncPluginManifest,
-  syncTreeFiles,
-  TREE_FILES,
-  treeFilesFor,
+    isObsoleteTreeFile,
+    OPENCODE_ENTRY,
+    PONYTAIL_PKG,
+    syncPluginManifest,
+    syncTreeFiles,
+    TREE_FILES,
+    treeFilesFor,
 } from './manifest.ts';
-import { detectHosts, hostExtensionsDir } from './hosts.ts';
-import { opencodeConfigDir } from '../extensions/shared/host-caps.ts';
-import { editOpencodePlugins } from './opencode-config.ts';
-import { repointTersioMcp, tersioMcpHosts, tersioMcpStale } from '../extensions/shared/mcp-config.ts';
+import {detectHosts, hostExtensionsDir} from './hosts.ts';
+import {opencodeConfigDir} from '../extensions/shared/host-caps.ts';
+import {editOpencodePlugins} from './opencode-config.ts';
+import {repointTersioMcp, tersioMcpHosts, tersioMcpStale} from '../extensions/shared/mcp-config.ts';
 
 type FixTarget = 'extensions' | 'registrations' | 'rtk' | 'ponytail' | 'cli' | 'service' | 'headroom' | 'mcp';
 type FixRequest = FixTarget | 'all';
@@ -214,15 +214,24 @@ async function fixOpencodeEntry(): Promise<void> {
   });
   let next: string;
   try {
-    next = editOpencodePlugins(raw, (entry) =>
-      typeof entry === 'string' && /[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(entry), dir);
+    next = editOpencodePlugins(
+      raw,
+      (entry) => typeof entry === 'string' && /[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(entry),
+      dir,
+    );
   } catch (error) {
-    throw new Error(`Invalid or uneditable OpenCode config: ${configPath}: ${(error as Error).message}`, { cause: error });
+    throw new Error(`Invalid or uneditable OpenCode config: ${configPath}: ${(error as Error).message}`, {
+      cause: error,
+    });
   }
   // The loader resolves <pluginDir>/server.ts: an entry at the extensions root leaves a shim to a nested copy.
   const nested = path.join(dir, 'opencode');
   const staleNested = (await readTextIfExists(path.join(nested, 'server.ts'))) !== null;
-  const missing = await syncTreeFiles(dir, TREE_FILES.filter((file) => !file.includes('/')), { dryRun, verbose });
+  const missing = await syncTreeFiles(
+    dir,
+    TREE_FILES.filter((file) => !file.includes('/')),
+    { dryRun, verbose },
+  );
   if (missing.length) throw new Error(`OpenCode plugin source missing: ${missing.join(', ')}`);
   if (dryRun) {
     sayTagged(`  [dry-run] would register tersio in ${configPath} and remove the redundant rtk plugin entry`);
@@ -435,7 +444,9 @@ async function fixHeadroomProxies(): Promise<void> {
   const bin = resolveHeadroomBinary();
   if (!bin) throw new Error(`headroom is not installed — get it from ${HEADROOM_INSTALL_HINT}`);
   if (dryRun) {
-    sayTagged(`  [dry-run] would reuse a healthy proxy or start one on ${headroomProxyUrl()} without stopping existing proxies`);
+    sayTagged(
+      `  [dry-run] would reuse a healthy proxy or start one on ${headroomProxyUrl()} without stopping existing proxies`,
+    );
     return;
   }
   const result = await ensureHeadroomRuntime(bin);
@@ -477,7 +488,8 @@ async function runDoctorRepairs(targets: FixRequest[]): Promise<string[]> {
     }
   };
   if (want('extensions')) await attempt('extensions', fixExtensions);
-  if (want('registrations')) await attempt('registrations', () => fixRegistrations(getOmpAgentDir(), getOmpPluginsDir()));
+  if (want('registrations'))
+    await attempt('registrations', () => fixRegistrations(getOmpAgentDir(), getOmpPluginsDir()));
   if (want('rtk')) await attempt('rtk', () => fixRtk());
   if (want('ponytail')) await attempt('ponytail', () => fixPonytail(getOmpPluginsDir()));
   if (want('cli')) await attempt('cli', fixCli);

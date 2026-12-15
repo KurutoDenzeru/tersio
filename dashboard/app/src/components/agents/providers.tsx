@@ -683,7 +683,8 @@ const INSIGHT_COLUMNS: Array<Column<AgentWindowInsight>> = [
   {
     key: "capacity",
     header: "Tokens / window",
-    title: "OMP-host provider tokens burned ÷ summed snapshot fractions. May include accounts without snapshots; not attributable per account.",
+    title:
+      "OMP-host provider tokens burned ÷ summed snapshot fractions. May include accounts without snapshots; not attributable per account.",
     align: "right",
     sort: (i) => i.estTokensPerWindow ?? -1,
     render: (i) =>
@@ -1100,13 +1101,13 @@ const ACCOUNT_COLUMNS: Array<Column<AccountRow>> = [
     render: (r) => {
       const badge =
         BADGE_BY_STATUS[
-        !r.latest
-          ? "none"
-          : r.latest.exhausted
-            ? "exhausted"
-            : r.latest.fraction >= 0.8
-              ? "high"
-              : "ok"
+          !r.latest
+            ? "none"
+            : r.latest.exhausted
+              ? "exhausted"
+              : r.latest.fraction >= 0.8
+                ? "high"
+                : "ok"
         ]
       return (
         <Badge variant={badge.variant} className={badge.className}>

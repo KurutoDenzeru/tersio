@@ -1,25 +1,25 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
 import type http from 'node:http';
-import { handleHeadroomRoutes, type HeadroomRouteCtx } from '../../cli/dashboard-headroom.ts';
-import { fakeExecutable, withHome } from '../helpers/env.ts';
-import { liveHeadroomUpstreams } from '../../extensions/shared/headroom-runtime.ts';
-import { readHeadroomRoute } from '../../extensions/shared/headroom-routing.ts';
+import {handleHeadroomRoutes, type HeadroomRouteCtx} from '../../cli/dashboard-headroom.ts';
+import {fakeExecutable, withHome} from '../helpers/env.ts';
+import {liveHeadroomUpstreams} from '../../extensions/shared/headroom-runtime.ts';
+import {readHeadroomRoute} from '../../extensions/shared/headroom-routing.ts';
 import {
-  hasNativeRoute,
-  headroomRestartConflict,
-  headroomRoutedHosts,
-  inferCodexRootBackup,
-  installNativeRoute,
-  nativeProxyUrl,
-  removeNativeRoute,
-  removeTomlSection,
-  repairHeadroomRoute,
-  restoreCodexRoot,
-  routeHostOff,
-  routeHostOn,
-  setTomlSectionValue,
+    hasNativeRoute,
+    headroomRestartConflict,
+    headroomRoutedHosts,
+    inferCodexRootBackup,
+    installNativeRoute,
+    nativeProxyUrl,
+    removeNativeRoute,
+    removeTomlSection,
+    repairHeadroomRoute,
+    restoreCodexRoot,
+    routeHostOff,
+    routeHostOn,
+    setTomlSectionValue,
 } from '../../extensions/shared/headroom-routes.ts';
 
 vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) => ({
@@ -263,12 +263,20 @@ hooks = true
         const old = path.join(home, '.config', 'opencode', 'opencode.json');
         mkdirSync(path.dirname(file), { recursive: true });
         mkdirSync(path.dirname(old), { recursive: true });
-        const legacy = JSON.stringify({ model: 'legacy/model', provider: { legacy: { api: 'https://legacy.example' } } });
+        const legacy = JSON.stringify({
+          model: 'legacy/model',
+          provider: { legacy: { api: 'https://legacy.example' } },
+        });
         writeFileSync(old, legacy);
-        writeFileSync(file, JSON.stringify({
-          model: 'anthropic/claude',
-          providers: { anthropic: { package: '@ai-sdk/anthropic', settings: { baseURL: 'https://api.anthropic.com' } } },
-        }));
+        writeFileSync(
+          file,
+          JSON.stringify({
+            model: 'anthropic/claude',
+            providers: {
+              anthropic: { package: '@ai-sdk/anthropic', settings: { baseURL: 'https://api.anthropic.com' } },
+            },
+          }),
+        );
         vi.mocked(liveHeadroomUpstreams).mockReturnValue({});
         expect(installNativeRoute('opencode', PROXY).ok).toBe(true);
         expect(readHeadroomRoute('opencode', PROXY).routed).toBe(true);
@@ -287,7 +295,9 @@ hooks = true
     withHome((home) => {
       const file = path.join(home, '.config', 'opencode', 'opencode.jsonc');
       mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, `{
+      writeFileSync(
+        file,
+        `{
         "model": "magpie/demo",
         "provider": {
           "magpie": { "options": { "baseURL": "https://ignored.example/v1" } },
@@ -296,7 +306,9 @@ hooks = true
             "baseURL": "http://127.0.0.1:3425/v1"
           } }
         }
-      }`, 'utf8');
+      }`,
+        'utf8',
+      );
       headroomManifest(home, { OPENAI_TARGET_API_URL: 'http://127.0.0.1:3425/v1' });
       expect(installNativeRoute('opencode', PROXY).ok).toBe(true);
       const routed = JSON.parse(readFileSync(file, 'utf8'));
@@ -503,22 +515,22 @@ test('a durable host with no headroom block is never invented by the repair', as
 
 test.each(['', '    # tersio-headroom-upstream: https://api.commandcode.ai/provider\n'])(
   'an existing OMP route stays unchanged (marker: %s)',
-  async (marker) => withHome(async (home) => {
-    // The running proxy may serve another provider; OMP selects this provider through request headers.
-    const omp = path.join(home, '.omp', 'agent');
-    mkdirSync(omp, { recursive: true });
-    const models =
-      `providers:\n  commandcode:\n    api: anthropic-messages\n${marker}    baseUrl: http://127.0.0.1:8787\n    models:\n    - id: claude-demo\n`;
-    writeFileSync(path.join(omp, 'models.yml'), models, 'utf8');
-    writeFileSync(path.join(omp, 'config.yml'), 'modelRoles:\n  default: commandcode/claude-demo\n', 'utf8');
-    const result = await routeHostOn('omp', PROXY);
-    expect(result.ok, result.detail).toBe(false);
-    expect(result.detail).toContain('Headroom is disabled for OMP');
-    const repaired = await repairHeadroomRoute('omp', PROXY);
-    expect(repaired.ok, repaired.detail).toBe(false);
-    expect(repaired.detail).toContain('Headroom is disabled for OMP');
-    expect(readFileSync(path.join(omp, 'models.yml'), 'utf8')).toBe(models);
-  }),
+  async (marker) =>
+    withHome(async (home) => {
+      // The running proxy may serve another provider; OMP selects this provider through request headers.
+      const omp = path.join(home, '.omp', 'agent');
+      mkdirSync(omp, { recursive: true });
+      const models = `providers:\n  commandcode:\n    api: anthropic-messages\n${marker}    baseUrl: http://127.0.0.1:8787\n    models:\n    - id: claude-demo\n`;
+      writeFileSync(path.join(omp, 'models.yml'), models, 'utf8');
+      writeFileSync(path.join(omp, 'config.yml'), 'modelRoles:\n  default: commandcode/claude-demo\n', 'utf8');
+      const result = await routeHostOn('omp', PROXY);
+      expect(result.ok, result.detail).toBe(false);
+      expect(result.detail).toContain('Headroom is disabled for OMP');
+      const repaired = await repairHeadroomRoute('omp', PROXY);
+      expect(repaired.ok, repaired.detail).toBe(false);
+      expect(repaired.detail).toContain('Headroom is disabled for OMP');
+      expect(readFileSync(path.join(omp, 'models.yml'), 'utf8')).toBe(models);
+    }),
 );
 
 test('the machine knows which agents a shared proxy is already serving', () =>
@@ -583,8 +595,14 @@ test('dashboard starts runtime and route beside static OMP routes but still rest
     const dir = path.join(home, '.omp', 'agent');
     mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'models.yml');
-    writeFileSync(file, 'providers:\n  commandcode:\n    # tersio-headroom-upstream: https://provider.example/v1\n    baseUrl: http://127.0.0.1:8787/v1\n');
-    const ensureRuntime = vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'started' }));
+    writeFileSync(
+      file,
+      'providers:\n  commandcode:\n    # tersio-headroom-upstream: https://provider.example/v1\n    baseUrl: http://127.0.0.1:8787/v1\n',
+    );
+    const ensureRuntime = vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({
+      ok: true,
+      detail: 'started',
+    }));
     const responses: Array<{ code: number; body: Record<string, unknown> }> = [];
     let body: Record<string, unknown> = {};
     const ctx: HeadroomRouteCtx = {
@@ -594,9 +612,8 @@ test('dashboard starts runtime and route beside static OMP routes but still rest
       headroomInstallState: () => ({ startedAt: 0, code: null, error: null }),
       ensureRuntime,
     };
-    const request = async (url: string) => handleHeadroomRoutes(
-      { url, method: 'POST' } as http.IncomingMessage, {} as http.ServerResponse, ctx,
-    );
+    const request = async (url: string) =>
+      handleHeadroomRoutes({ url, method: 'POST' } as http.IncomingMessage, {} as http.ServerResponse, ctx);
     await request('/api/headroom/runtime');
     body = { name: 'pi', on: true };
     await request('/api/headroom/route');

@@ -1,36 +1,36 @@
-import { expect, test } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import {expect, test} from 'vitest';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {fileURLToPath} from 'node:url';
 
-import { ensureExtensionInConfig, normalizeExtensionsKey, removeExtensionFromConfig } from '../../cli/common.ts';
-import { GENERATED_TREE_FILES, sourcePath, TREE_FILES, treeFilesFor } from '../../cli/manifest.ts';
+import {ensureExtensionInConfig, normalizeExtensionsKey, removeExtensionFromConfig} from '../../cli/common.ts';
+import {GENERATED_TREE_FILES, sourcePath, TREE_FILES, treeFilesFor} from '../../cli/manifest.ts';
 import {
-  readCavemanDefault,
-  readComboDefault,
-  readPluginSettings,
-  readRtkDefault,
-  saveComboSetup,
-  saveModeState,
+    readCavemanDefault,
+    readComboDefault,
+    readPluginSettings,
+    readRtkDefault,
+    saveComboSetup,
+    saveModeState,
 } from '../../extensions/shared/plugin-settings.ts';
-import type { HostDefaultField } from '../../cli/profile.ts';
-import { saveHostDefaults, storedProfileSync } from '../../cli/profile.ts';
-import { readUsageDb, syncUsageDb } from '../../extensions/shared/usage-store.ts';
-import { ruleBodyProblem } from '../../extensions/shared/utils.ts';
-import { sqliteExec } from '../../extensions/shared/sqlite.ts';
-import { cliEnv, fakeExecutable, fakeRtkBin, hasBun, hasSqlite, isWindows, withHome } from '../helpers/env.ts';
+import type {HostDefaultField} from '../../cli/profile.ts';
+import {saveHostDefaults, storedProfileSync} from '../../cli/profile.ts';
+import {readUsageDb, syncUsageDb} from '../../extensions/shared/usage-store.ts';
+import {ruleBodyProblem} from '../../extensions/shared/utils.ts';
+import {sqliteExec} from '../../extensions/shared/sqlite.ts';
+import {cliEnv, fakeExecutable, fakeRtkBin, hasBun, hasSqlite, isWindows, withHome} from '../helpers/env.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const installer = path.join(root, 'dist', 'tersio.js');
@@ -326,7 +326,6 @@ test('other hosts can still select Headroom by flag', () => {
   expect(result.stdout).toMatch(/Defaults for pi:.*headroom=on/);
 });
 
-
 test('a pinned host scopes the printed defaults and the per-host write to that agent', () => {
   const result = run('install', '--dry-run', '--yes', '--verbose', '--host', 'pi', '--combo-default', 'balanced');
   expect(result.status, result.stderr).toBe(0);
@@ -569,7 +568,12 @@ test('OMP saves a session-only Headroom default without a durable route or proxy
     });
     const settingsFile = path.join(home, '.tersio', 'settings.json');
     const bin = path.join(home, 'bin');
-    const headroom = fakeExecutable(bin, 'headroom', 'printf "%s\\n" "$@" >> headroom-started', 'echo %*>>headroom-started');
+    const headroom = fakeExecutable(
+      bin,
+      'headroom',
+      'printf "%s\\n" "$@" >> headroom-started',
+      'echo %*>>headroom-started',
+    );
     fakeExecutable(bin, 'pgrep', 'exit 1', 'exit /b 1');
     const env = {
       PATH: bin,
@@ -2056,119 +2060,145 @@ test.skipIf(!hasBun())(
   240_000,
 );
 
-test.skipIf(!hasBun() || (process.platform !== 'linux' && process.platform !== 'darwin'))('OMP install and uninstall keep plugin and MCP in the selected XDG profile', () => {
-  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-profile-'));
-  try {
-    const bin = path.join(home, 'bin');
-    fakeExecutable(bin, 'omp', 'echo fake-omp', 'echo fake-omp');
-    const data = path.join(home, 'data');
-    const plugins = path.join(data, 'omp', 'profiles', 'work', 'plugins');
-    const selected = path.join(home, '.custom-omp', 'profiles', 'work', 'agent');
-    const defaultAgent = path.join(home, '.custom-omp', 'agent');
-    const defaultPlugin = path.join(home, '.custom-omp', 'plugins', 'node_modules', SELF);
-    mkdirSync(plugins, { recursive: true });
-    const env = cliEnv(home, {
-      PI_OFFLINE: '1',
-      OMP_PROFILE: 'work',
-      PI_CONFIG_DIR: '.custom-omp',
-      XDG_DATA_HOME: data,
-      PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
-    });
-    const runSource = (...args: string[]) =>
-      spawnSync('bun', [path.join(root, 'tersio.ts'), ...args], {
-        cwd: root,
-        encoding: 'utf8',
-        timeout: 30000,
-        env,
+test.skipIf(!hasBun() || (process.platform !== 'linux' && process.platform !== 'darwin'))(
+  'OMP install and uninstall keep plugin and MCP in the selected XDG profile',
+  () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-profile-'));
+    try {
+      const bin = path.join(home, 'bin');
+      fakeExecutable(bin, 'omp', 'echo fake-omp', 'echo fake-omp');
+      const data = path.join(home, 'data');
+      const plugins = path.join(data, 'omp', 'profiles', 'work', 'plugins');
+      const selected = path.join(home, '.custom-omp', 'profiles', 'work', 'agent');
+      const defaultAgent = path.join(home, '.custom-omp', 'agent');
+      const defaultPlugin = path.join(home, '.custom-omp', 'plugins', 'node_modules', SELF);
+      mkdirSync(plugins, { recursive: true });
+      const env = cliEnv(home, {
+        PI_OFFLINE: '1',
+        OMP_PROFILE: 'work',
+        PI_CONFIG_DIR: '.custom-omp',
+        XDG_DATA_HOME: data,
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
       });
+      const runSource = (...args: string[]) =>
+        spawnSync('bun', [path.join(root, 'tersio.ts'), ...args], {
+          cwd: root,
+          encoding: 'utf8',
+          timeout: 30000,
+          env,
+        });
 
-    const preview = runSource('install', '--host', 'omp', '--dry-run', '--yes', '--verbose');
-    expect(preview.status, preview.stderr).toBe(0);
-    expect(preview.stdout).toContain(path.join(plugins, 'package.json'));
+      const preview = runSource('install', '--host', 'omp', '--dry-run', '--yes', '--verbose');
+      expect(preview.status, preview.stderr).toBe(0);
+      expect(preview.stdout).toContain(path.join(plugins, 'package.json'));
 
-    for (const dir of [selected, defaultAgent, path.join(plugins, 'node_modules', SELF), defaultPlugin]) {
-      mkdirSync(dir, { recursive: true });
+      for (const dir of [selected, defaultAgent, path.join(plugins, 'node_modules', SELF), defaultPlugin]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      const mcp = JSON.stringify({ mcpServers: { tersio: { command: 'tersio', args: ['mcp'] } } });
+      writeFileSync(path.join(selected, 'mcp.json'), mcp);
+      writeFileSync(path.join(defaultAgent, 'mcp.json'), mcp);
+      const version = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+      writeFileSync(path.join(plugins, 'package.json'), JSON.stringify({ dependencies: { [SELF]: version } }));
+      writeFileSync(path.join(plugins, 'node_modules', SELF, 'package.json'), JSON.stringify({ version }));
+      const oldScript = path.join(home, 'node_modules', '@krtclcdy', 'tersio', 'dist', 'tersio.js');
+      writeFileSync(
+        path.join(selected, 'mcp.json'),
+        JSON.stringify({
+          mcpServers: { tersio: { command: 'bun', args: [oldScript, 'mcp', '--dashboard'], enabled: true } },
+        }),
+      );
+      const installed = runSource('install', '--host', 'omp', '--yes');
+      expect(installed.status, installed.stderr).toBe(0);
+      const installedEntry = JSON.parse(readFileSync(path.join(selected, 'mcp.json'), 'utf8')).mcpServers.tersio;
+      expect(installedEntry.args).toContain(path.join(root, 'tersio.ts'));
+      expect(installedEntry.args).toContain('--dashboard');
+      expect(installedEntry.args).not.toContain(oldScript);
+      writeFileSync(path.join(defaultPlugin, 'package.json'), '{}');
+      const removed = runSource('uninstall', '--host', 'omp', '--yes');
+      expect(removed.status, removed.stderr).toBe(0);
+      expect(existsSync(path.join(plugins, 'node_modules', SELF))).toBe(false);
+      expect(JSON.parse(readFileSync(path.join(selected, 'mcp.json'), 'utf8')).mcpServers.tersio).toBeUndefined();
+      expect(readFileSync(path.join(defaultAgent, 'mcp.json'), 'utf8')).toBe(mcp);
+      expect(existsSync(path.join(defaultPlugin, 'package.json'))).toBe(true);
+
+      const tree = path.join(selected, 'extensions');
+      for (const file of treeFilesFor('omp')) {
+        const target = path.join(tree, file);
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, '');
+      }
+      const detection = spawnSync(
+        'bun',
+        [
+          '-e',
+          "import { detectHosts } from './cli/hosts.ts'; console.log(JSON.stringify(detectHosts().find(h => h.id === 'omp')));",
+        ],
+        { cwd: root, encoding: 'utf8', timeout: 30000, env },
+      );
+      expect(detection.status, detection.stderr).toBe(0);
+      expect(JSON.parse(detection.stdout)).toMatchObject({ installed: true, via: 'tree', dir: tree });
+    } finally {
+      rmTree(home);
     }
-    const mcp = JSON.stringify({ mcpServers: { tersio: { command: 'tersio', args: ['mcp'] } } });
-    writeFileSync(path.join(selected, 'mcp.json'), mcp);
-    writeFileSync(path.join(defaultAgent, 'mcp.json'), mcp);
-    const version = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version;
-    writeFileSync(path.join(plugins, 'package.json'), JSON.stringify({ dependencies: { [SELF]: version } }));
-    writeFileSync(path.join(plugins, 'node_modules', SELF, 'package.json'), JSON.stringify({ version }));
-    const oldScript = path.join(home, 'node_modules', '@krtclcdy', 'tersio', 'dist', 'tersio.js');
-    writeFileSync(path.join(selected, 'mcp.json'), JSON.stringify({
-      mcpServers: { tersio: { command: 'bun', args: [oldScript, 'mcp', '--dashboard'], enabled: true } },
-    }));
-    const installed = runSource('install', '--host', 'omp', '--yes');
-    expect(installed.status, installed.stderr).toBe(0);
-    const installedEntry = JSON.parse(readFileSync(path.join(selected, 'mcp.json'), 'utf8')).mcpServers.tersio;
-    expect(installedEntry.args).toContain(path.join(root, 'tersio.ts'));
-    expect(installedEntry.args).toContain('--dashboard');
-    expect(installedEntry.args).not.toContain(oldScript);
-    writeFileSync(path.join(defaultPlugin, 'package.json'), '{}');
-    const removed = runSource('uninstall', '--host', 'omp', '--yes');
-    expect(removed.status, removed.stderr).toBe(0);
-    expect(existsSync(path.join(plugins, 'node_modules', SELF))).toBe(false);
-    expect(JSON.parse(readFileSync(path.join(selected, 'mcp.json'), 'utf8')).mcpServers.tersio).toBeUndefined();
-    expect(readFileSync(path.join(defaultAgent, 'mcp.json'), 'utf8')).toBe(mcp);
-    expect(existsSync(path.join(defaultPlugin, 'package.json'))).toBe(true);
+  },
+);
 
-    const tree = path.join(selected, 'extensions');
-    for (const file of treeFilesFor('omp')) {
-      const target = path.join(tree, file);
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, '');
+test.skipIf(!hasBun() || isWindows())(
+  'global install repoints a checkout only after plugin registration succeeds',
+  () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-global-install-'));
+    try {
+      const bin = path.join(home, 'bin');
+      const bun = execFileSync('which', ['bun'], { encoding: 'utf8' }).trim();
+      const config = path.join(home, '.omp', 'agent', 'mcp.json');
+      const plugins = path.join(home, '.omp', 'plugins');
+      const pluginPackage = path.join(plugins, 'node_modules', SELF, 'package.json');
+      const checkout = path.join(home, 'checkout');
+      const script = path.join(checkout, 'tersio.ts');
+      fakeExecutable(bin, 'omp', 'echo fake-omp', 'echo fake-omp');
+      mkdirSync(path.dirname(config), { recursive: true });
+      mkdirSync(path.join(plugins, 'node_modules', SELF), { recursive: true });
+      mkdirSync(checkout, { recursive: true });
+      writeFileSync(script, '');
+      writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: SELF }));
+      const entry = {
+        mcpServers: {
+          tersio: {
+            command: bun,
+            args: [script, 'mcp', '--dashboard', '--tersio-omp-profile=default'],
+            enabled: false,
+          },
+        },
+      };
+      writeFileSync(config, JSON.stringify(entry));
+      writeFileSync(path.join(plugins, 'package.json'), JSON.stringify({ dependencies: { [SELF]: PACKAGE_VERSION } }));
+      writeFileSync(pluginPackage, JSON.stringify({ version: PACKAGE_VERSION }));
+      const env = cliEnv(home, { PI_OFFLINE: '1', PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}` });
+      const install = () =>
+        spawnSync(bun, [path.join(root, 'tersio.ts'), 'install', '--host', 'omp', '--yes'], {
+          cwd: root,
+          encoding: 'utf8',
+          timeout: 30000,
+          env,
+        });
+      const success = install();
+      expect(success.status, success.stderr).toBe(0);
+      const updated = JSON.parse(readFileSync(config, 'utf8')).mcpServers.tersio;
+      expect(updated.command).toBe(bun);
+      expect(updated.enabled).toBe(false);
+      expect(updated.args).toContain(path.join(root, 'tersio.ts'));
+      expect(updated.args).toContain('--dashboard');
+      expect(updated.args).not.toContain(script);
+
+      writeFileSync(config, JSON.stringify(entry));
+      writeFileSync(pluginPackage, JSON.stringify({ version: '0.0.0' }));
+      fakeExecutable(bin, 'npm', 'exit 1', 'exit /b 1');
+      fakeExecutable(bin, 'bun', 'exit 1', 'exit /b 1');
+      install();
+      expect(JSON.parse(readFileSync(config, 'utf8')).mcpServers.tersio).toEqual(entry.mcpServers.tersio);
+    } finally {
+      rmTree(home);
     }
-    const detection = spawnSync('bun', ['-e',
-      "import { detectHosts } from './cli/hosts.ts'; console.log(JSON.stringify(detectHosts().find(h => h.id === 'omp')));",
-    ], { cwd: root, encoding: 'utf8', timeout: 30000, env });
-    expect(detection.status, detection.stderr).toBe(0);
-    expect(JSON.parse(detection.stdout)).toMatchObject({ installed: true, via: 'tree', dir: tree });
-  } finally {
-    rmTree(home);
-  }
-});
-
-test.skipIf(!hasBun() || isWindows())('global install repoints a checkout only after plugin registration succeeds', () => {
-  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-global-install-'));
-  try {
-    const bin = path.join(home, 'bin');
-    const bun = execFileSync('which', ['bun'], { encoding: 'utf8' }).trim();
-    const config = path.join(home, '.omp', 'agent', 'mcp.json');
-    const plugins = path.join(home, '.omp', 'plugins');
-    const pluginPackage = path.join(plugins, 'node_modules', SELF, 'package.json');
-    const checkout = path.join(home, 'checkout');
-    const script = path.join(checkout, 'tersio.ts');
-    fakeExecutable(bin, 'omp', 'echo fake-omp', 'echo fake-omp');
-    mkdirSync(path.dirname(config), { recursive: true });
-    mkdirSync(path.join(plugins, 'node_modules', SELF), { recursive: true });
-    mkdirSync(checkout, { recursive: true });
-    writeFileSync(script, '');
-    writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: SELF }));
-    const entry = { mcpServers: { tersio: { command: bun, args: [script, 'mcp', '--dashboard', '--tersio-omp-profile=default'], enabled: false } } };
-    writeFileSync(config, JSON.stringify(entry));
-    writeFileSync(path.join(plugins, 'package.json'), JSON.stringify({ dependencies: { [SELF]: PACKAGE_VERSION } }));
-    writeFileSync(pluginPackage, JSON.stringify({ version: PACKAGE_VERSION }));
-    const env = cliEnv(home, { PI_OFFLINE: '1', PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}` });
-    const install = () => spawnSync(bun, [path.join(root, 'tersio.ts'), 'install', '--host', 'omp', '--yes'], {
-      cwd: root, encoding: 'utf8', timeout: 30000, env,
-    });
-    const success = install();
-    expect(success.status, success.stderr).toBe(0);
-    const updated = JSON.parse(readFileSync(config, 'utf8')).mcpServers.tersio;
-    expect(updated.command).toBe(bun);
-    expect(updated.enabled).toBe(false);
-    expect(updated.args).toContain(path.join(root, 'tersio.ts'));
-    expect(updated.args).toContain('--dashboard');
-    expect(updated.args).not.toContain(script);
-
-    writeFileSync(config, JSON.stringify(entry));
-    writeFileSync(pluginPackage, JSON.stringify({ version: '0.0.0' }));
-    fakeExecutable(bin, 'npm', 'exit 1', 'exit /b 1');
-    fakeExecutable(bin, 'bun', 'exit 1', 'exit /b 1');
-    install();
-    expect(JSON.parse(readFileSync(config, 'utf8')).mcpServers.tersio).toEqual(entry.mcpServers.tersio);
-  } finally {
-    rmTree(home);
-  }
-});
+  },
+);

@@ -1,72 +1,42 @@
 // Settings dialog: theme, accent, currency, doctor.
-import { useCallback, useEffect, useState, type ReactNode } from "react"
+import {type ReactNode, useCallback, useEffect, useState} from "react"
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Spinner } from "@/components/ui/spinner"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Switch } from "@/components/ui/switch"
-import { setDevMode, useDevMode } from "@/lib/dev-mode"
-import {
-  Table,
-  TableBody,
-  TableCaption,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
-import { Input } from "@/components/ui/input"
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion"
-import { ScrollArea } from "@/components/ui/scroll-area"
-import {
-  Pagination,
-  PaginationContent,
-  PaginationItem,
-} from "@/components/ui/pagination"
-import { useTheme, useResolvedTheme } from "@/components/theme-provider"
-import { AgentLogo } from "@/components/agent-logos"
-import { ACCENTS, ACCENT_IDS, accentSwatch, type AccentId } from "@/lib/accent"
-import { FLAGS, FX_SNAPSHOT, relAge, relDay, snapshotGroup } from "@/lib/format"
-import {
-  fetchDoctor,
-  isFileExport,
-  postDoctorFix,
-  requestReload,
-  snapshotVersion,
-} from "@/lib/data"
-import type { DoctorReport, UpdateSchedule } from "@/lib/data"
-import type { UpdateFeed } from "@/lib/update-watch"
-import { useToast } from "./toaster"
-import { cn } from "cn"
-import { HoverTip, usePager } from "./common"
-import { SocialLinks } from "./brand"
-import { Icon } from "./icon"
-import { Card } from "./charts/stats"
+import {Button} from "@/components/ui/button"
+import {Badge} from "@/components/ui/badge"
+import {Skeleton} from "@/components/ui/skeleton"
+import {Spinner} from "@/components/ui/spinner"
+import {Dialog, DialogContent, DialogTitle} from "@/components/ui/dialog"
+import {Tabs, TabsList, TabsTrigger} from "@/components/ui/tabs"
+import {Switch} from "@/components/ui/switch"
+import {setDevMode, useDevMode} from "@/lib/dev-mode"
+import {Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow,} from "@/components/ui/table"
+import {Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue,} from "@/components/ui/select"
+import {Input} from "@/components/ui/input"
+import {Accordion, AccordionContent, AccordionItem, AccordionTrigger,} from "@/components/ui/accordion"
+import {ScrollArea} from "@/components/ui/scroll-area"
+import {Pagination, PaginationContent, PaginationItem} from "@/components/ui/pagination"
+import {useResolvedTheme, useTheme} from "@/components/theme-provider"
+import {AgentLogo} from "@/components/agent-logos"
+import {ACCENT_IDS, type AccentId, ACCENTS, accentSwatch} from "@/lib/accent"
+import {FLAGS, FX_SNAPSHOT, relAge, relDay, snapshotGroup} from "@/lib/format"
+import type {DoctorReport, UpdateSchedule} from "@/lib/data"
+import {fetchDoctor, isFileExport, postDoctorFix, requestReload, snapshotVersion,} from "@/lib/data"
+import type {UpdateFeed} from "@/lib/update-watch"
+import {useToast} from "./toaster"
+import {cn} from "cn"
+import {HoverTip, usePager} from "./common"
+import {SocialLinks} from "./brand"
+import {Icon} from "./icon"
+import {Card} from "./charts/stats"
 
 type Pane = "general" | "data" | "diagnosis" | "about"
 
@@ -847,7 +817,10 @@ function DataPane() {
   // One page of snapshots, so a long history pages instead of scrolling inside the card.
   const total = backups?.length ?? 0
   const { pages, page: current, range } = usePager(total, SNAPSHOTS_PER_PAGE, page)
-  const pageRows = (backups ?? []).slice((current - 1) * SNAPSHOTS_PER_PAGE, current * SNAPSHOTS_PER_PAGE)
+  const pageRows = (backups ?? []).slice(
+    (current - 1) * SNAPSHOTS_PER_PAGE,
+    current * SNAPSHOTS_PER_PAGE,
+  )
   const pageNums: Array<number | "…"> = []
   for (let p = 1; p <= pages; p += 1) {
     if (p === 1 || p === pages || Math.abs(p - current) <= 1) pageNums.push(p)

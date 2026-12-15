@@ -7,9 +7,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { hostCap, OMP_HEADROOM_DISABLED, type HostId } from './host-caps.ts';
-import { isHeadroomCompatibleApi } from './headroom-proxy.ts';
-import { piAgentDir, pigAgentDir } from './utils.ts';
+import {hostCap, type HostId, OMP_HEADROOM_DISABLED} from './host-caps.ts';
+import {isHeadroomCompatibleApi} from './headroom-proxy.ts';
+import {piAgentDir, pigAgentDir} from './utils.ts';
 
 /** The endpoint an agent's own catalog records for a provider the agent keeps built in. */
 export interface AgentEndpoint {
@@ -131,7 +131,6 @@ function piAgentProviderRoute(host: 'pi' | 'pig'): AgentProviderRoute | null {
     add: (endpoint) => writePiProvider(dir, provider, endpoint),
   };
 }
-
 
 /** The active provider's route for one host, or null when the host names no model to route. */
 export function agentProviderRoute(host: string): AgentProviderRoute | null {

@@ -1,29 +1,30 @@
 import http from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, test, vi } from 'vitest';
-import { headroomHostDurable, headroomHostSupported } from '../../extensions/shared/headroom-proxy.ts';
-import { cacheGet } from '../../extensions/shared/cache-store.ts';
-import { withResolvers } from '../../extensions/shared/utils.ts';
-import { withHome } from '../helpers/env.ts';
+import {afterEach, describe, expect, test, vi} from 'vitest';
+import {headroomHostDurable, headroomHostSupported} from '../../extensions/shared/headroom-proxy.ts';
+import {cacheGet} from '../../extensions/shared/cache-store.ts';
+import {withResolvers} from '../../extensions/shared/utils.ts';
+import {withHome} from '../helpers/env.ts';
 import {
-  ensureHeadroomRuntime,
-  headroomFitsMachine,
-  headroomProxyPids,
-  inspectHeadroomProxyPids,
-  headroomProxyPort,
-  headroomProxyUrl,
-  headroomRuntimeUp,
-  liveHeadroomUpstreams,
-  proxyArgsForDeployment,
-  releaseHeadroomLease,
-  touchHeadroomLease,
-  withHeadroomRuntimeLock,
-  withoutTelemetry,
+    ensureHeadroomRuntime,
+    headroomFitsMachine,
+    headroomProxyPids,
+    headroomProxyPort,
+    headroomProxyUrl,
+    headroomRuntimeUp,
+    inspectHeadroomProxyPids,
+    liveHeadroomUpstreams,
+    proxyArgsForDeployment,
+    releaseHeadroomLease,
+    touchHeadroomLease,
+    withHeadroomRuntimeLock,
+    withoutTelemetry,
 } from '../../extensions/shared/headroom-runtime.ts';
+
 function isolatedEnv(home: string, executablePath: string): NodeJS.ProcessEnv {
   return { HOME: home, USERPROFILE: home, TERSIO_HOME: path.join(home, '.tersio'), PATH: executablePath };
 }
@@ -119,13 +120,7 @@ describe('headroom runtime', () => {
     const out = withoutTelemetry(saved);
     expect(out).not.toContain('--telemetry');
     expect(out).toContain('--no-telemetry');
-    expect(out).toEqual([
-      '--mode',
-      'token',
-      '--backend',
-      'anthropic',
-      '--no-telemetry',
-    ]);
+    expect(out).toEqual(['--mode', 'token', '--backend', 'anthropic', '--no-telemetry']);
     // A deployment that already opted out keeps exactly one switch.
     expect(withoutTelemetry(['--no-telemetry'])).toEqual(['--no-telemetry']);
   });
@@ -137,26 +132,29 @@ describe('headroom runtime', () => {
     expect(args).not.toContain('--disable-kompress');
   });
 
-  test.skipIf(process.platform === 'win32')('a shell that only mentions the pattern is not counted as a proxy', async () => {
-    await withHome(async (home) => {
-      const previousEnv = snapshotEnv();
-      const shell = spawn('/bin/sh', ['-c', 'read line', 'headroom proxy'], {
-        stdio: ['pipe', 'ignore', 'ignore'],
-        env: {},
+  test.skipIf(process.platform === 'win32')(
+    'a shell that only mentions the pattern is not counted as a proxy',
+    async () => {
+      await withHome(async (home) => {
+        const previousEnv = snapshotEnv();
+        const shell = spawn('/bin/sh', ['-c', 'read line', 'headroom proxy'], {
+          stdio: ['pipe', 'ignore', 'ignore'],
+          env: {},
+        });
+        try {
+          await once(shell, 'spawn');
+          const dir = path.join(home, 'bin');
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${shell.pid}\n`, { mode: 0o700 });
+          useEnv(isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`));
+          expect(headroomProxyPids()).toEqual([]);
+        } finally {
+          shell.kill('SIGKILL');
+          useEnv(previousEnv);
+        }
       });
-      try {
-        await once(shell, 'spawn');
-        const dir = path.join(home, 'bin');
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${shell.pid}\n`, { mode: 0o700 });
-        useEnv(isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`));
-        expect(headroomProxyPids()).toEqual([]);
-      } finally {
-        shell.kill('SIGKILL');
-        useEnv(previousEnv);
-      }
-    });
-  });
+    },
+  );
 
   test('releasing either session preserves the proxy for persistent model routes', async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-lease-'));
@@ -251,23 +249,39 @@ describe('headroom runtime', () => {
   });
 });
 
-
 test.skipIf(process.platform === 'win32')('finds module and console-script proxy launchers', async () => {
   await withHome(async (home) => {
     const previousEnv = snapshotEnv();
     const env = { PATH: previousEnv.PATH };
-    const moduleProxy = spawn('python3', [
-      '-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', '65000',
-      '--openai-api-url', 'https://old.example/v1', '--openai-api-url', 'https://actual.example/v1',
-    ], { stdio: 'ignore', env });
-    const scriptProxy = spawn('python3', [
-      '-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom proxy', '--port=65002', '--port=65001',
-    ], { stdio: 'ignore', env });
+    const moduleProxy = spawn(
+      'python3',
+      [
+        '-I',
+        '-S',
+        '-c',
+        'import time; time.sleep(30)',
+        'headroom.cli proxy',
+        '--port',
+        '65000',
+        '--openai-api-url',
+        'https://old.example/v1',
+        '--openai-api-url',
+        'https://actual.example/v1',
+      ],
+      { stdio: 'ignore', env },
+    );
+    const scriptProxy = spawn(
+      'python3',
+      ['-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom proxy', '--port=65002', '--port=65001'],
+      { stdio: 'ignore', env },
+    );
     try {
       await Promise.all([once(moduleProxy, 'spawn'), once(scriptProxy, 'spawn')]);
       const dir = path.join(home, 'bin');
       mkdirSync(dir, { recursive: true });
-      writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${moduleProxy.pid} ${scriptProxy.pid}\n`, { mode: 0o700 });
+      writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${moduleProxy.pid} ${scriptProxy.pid}\n`, {
+        mode: 0o700,
+      });
       useEnv(isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`));
       expect(headroomProxyPids()).toEqual([moduleProxy.pid, scriptProxy.pid]);
       expect(headroomProxyPids(65000)).toEqual([moduleProxy.pid]);
@@ -286,10 +300,21 @@ test.skipIf(process.platform !== 'linux')('live Foundry target overrides the pub
   await withHome(async (home) => {
     const previousEnv = snapshotEnv();
     const foundry = 'https://resource.services.ai.azure.com/anthropic';
-    const proxy = spawn('python3', [
-      '-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', '65000',
-      '--openai-api-url', 'https://api.openai.com',
-    ], { stdio: 'ignore', env: { PATH: previousEnv.PATH, ANTHROPIC_FOUNDRY_BASE_URL: foundry } });
+    const proxy = spawn(
+      'python3',
+      [
+        '-I',
+        '-S',
+        '-c',
+        'import time; time.sleep(30)',
+        'headroom.cli proxy',
+        '--port',
+        '65000',
+        '--openai-api-url',
+        'https://api.openai.com',
+      ],
+      { stdio: 'ignore', env: { PATH: previousEnv.PATH, ANTHROPIC_FOUNDRY_BASE_URL: foundry } },
+    );
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true } as Response);
     try {
       await once(proxy, 'spawn');
@@ -311,27 +336,41 @@ test.skipIf(process.platform !== 'linux')('live Foundry target overrides the pub
   });
 });
 
-test.skipIf(process.platform !== 'linux')('an implicit Anthropic target is not assumed public for Copilot', async () => {
-  await withHome(async (home) => {
-    const previousEnv = snapshotEnv();
-    const proxy = spawn('python3', [
-      '-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', '65000',
-      '--openai-api-url', 'https://api.githubcopilot.com',
-    ], { stdio: 'ignore', env: { PATH: previousEnv.PATH } });
-    try {
-      await once(proxy, 'spawn');
-      const dir = path.join(home, 'bin');
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${proxy.pid}\n`, { mode: 0o700 });
-      useEnv(isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`));
-      expect(liveHeadroomUpstreams(65000, ['anthropic'])).toBeNull();
-      expect(liveHeadroomUpstreams(65000, ['openai'])).toEqual({ openai: 'https://api.githubcopilot.com' });
-    } finally {
-      proxy.kill('SIGKILL');
-      useEnv(previousEnv);
-    }
-  });
-});
+test.skipIf(process.platform !== 'linux')(
+  'an implicit Anthropic target is not assumed public for Copilot',
+  async () => {
+    await withHome(async (home) => {
+      const previousEnv = snapshotEnv();
+      const proxy = spawn(
+        'python3',
+        [
+          '-I',
+          '-S',
+          '-c',
+          'import time; time.sleep(30)',
+          'headroom.cli proxy',
+          '--port',
+          '65000',
+          '--openai-api-url',
+          'https://api.githubcopilot.com',
+        ],
+        { stdio: 'ignore', env: { PATH: previousEnv.PATH } },
+      );
+      try {
+        await once(proxy, 'spawn');
+        const dir = path.join(home, 'bin');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${proxy.pid}\n`, { mode: 0o700 });
+        useEnv(isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`));
+        expect(liveHeadroomUpstreams(65000, ['anthropic'])).toBeNull();
+        expect(liveHeadroomUpstreams(65000, ['openai'])).toEqual({ openai: 'https://api.githubcopilot.com' });
+      } finally {
+        proxy.kill('SIGKILL');
+        useEnv(previousEnv);
+      }
+    });
+  },
+);
 
 test.skipIf(process.platform === 'win32')('process discovery skips an exited PID', async () => {
   await withHome(async (home) => {
@@ -378,7 +417,10 @@ test('startup checks OMP routes again after acquiring the lock', async () => {
 test('removal lock excludes concurrent runtime operations and releases afterward', async () => {
   await withHome(async () => {
     const gate = withResolvers<void>();
-    const first = withHeadroomRuntimeLock(async () => { await gate.promise; return true; });
+    const first = withHeadroomRuntimeLock(async () => {
+      await gate.promise;
+      return true;
+    });
     expect(await withHeadroomRuntimeLock(async () => true)).toBeUndefined();
     gate.resolve();
     expect(await first).toBe(true);
@@ -391,53 +433,68 @@ test.skipIf(process.platform === 'win32').each([
   { kind: 'locked recheck', readyAfter: 3 },
   { kind: 'starting process', readyAfter: 5 },
   { kind: 'new start', readyAfter: 5 },
-])('readiness race verifies live upstream after $kind', async ({ kind, readyAfter }) => {
-  await withHome(async (home) => {
-    const previousEnv = snapshotEnv();
-    const port = 49139;
-    const actual = 'https://actual.example/v1';
-    const proxy = spawn('python3', [
-      '-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', String(port),
-      '--openai-api-url', actual,
-    ], { stdio: 'ignore', env: { PATH: previousEnv.PATH } });
-    let restoreFetch = (): void => { };
-    try {
-      await once(proxy, 'spawn');
-      const dir = path.join(home, 'bin');
-      const detected = path.join(home, 'detected');
-      mkdirSync(dir, { recursive: true });
-      const condition = kind === 'new start' ? `[ -f "${detected}" ] || exit 1\n` : '';
-      writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\n${condition}echo ${proxy.pid}\n`, { mode: 0o700 });
-      useEnv({
-        ...isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`),
-        TERSIO_HEADROOM_PROXY_URL: `http://127.0.0.1:${port}/`,
-        TERSIO_HEADROOM_WAIT_MS: '1000',
-      });
-      if (kind === 'held lock') {
-        mkdirSync(process.env.TERSIO_HOME!, { recursive: true });
-        writeFileSync(path.join(process.env.TERSIO_HOME!, 'headroom-start.lock'), `${process.pid}:fixture`);
+])(
+  'readiness race verifies live upstream after $kind',
+  async ({ kind, readyAfter }) => {
+    await withHome(async (home) => {
+      const previousEnv = snapshotEnv();
+      const port = 49139;
+      const actual = 'https://actual.example/v1';
+      const proxy = spawn(
+        'python3',
+        [
+          '-I',
+          '-S',
+          '-c',
+          'import time; time.sleep(30)',
+          'headroom.cli proxy',
+          '--port',
+          String(port),
+          '--openai-api-url',
+          actual,
+        ],
+        { stdio: 'ignore', env: { PATH: previousEnv.PATH } },
+      );
+      let restoreFetch = (): void => {};
+      try {
+        await once(proxy, 'spawn');
+        const dir = path.join(home, 'bin');
+        const detected = path.join(home, 'detected');
+        mkdirSync(dir, { recursive: true });
+        const condition = kind === 'new start' ? `[ -f "${detected}" ] || exit 1\n` : '';
+        writeFileSync(path.join(dir, 'pgrep'), `#!/bin/sh\n${condition}echo ${proxy.pid}\n`, { mode: 0o700 });
+        useEnv({
+          ...isolatedEnv(home, `${dir}${path.delimiter}${previousEnv.PATH ?? ''}`),
+          TERSIO_HEADROOM_PROXY_URL: `http://127.0.0.1:${port}/`,
+          TERSIO_HEADROOM_WAIT_MS: '1000',
+        });
+        if (kind === 'held lock') {
+          mkdirSync(process.env.TERSIO_HOME!, { recursive: true });
+          writeFileSync(path.join(process.env.TERSIO_HOME!, 'headroom-start.lock'), `${process.pid}:fixture`);
+        }
+        let calls = 0;
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+          calls += 1;
+          if (kind === 'new start' && calls >= readyAfter) writeFileSync(detected, '');
+          return { ok: calls >= readyAfter } as Response;
+        });
+        restoreFetch = () => fetch.mockRestore();
+        const mismatch = await ensureHeadroomRuntime(path.join(dir, 'missing'), { openai: 'https://other.example/v1' });
+        expect(mismatch.ok).toBe(false);
+        expect(mismatch.detail).toContain('forwards other upstreams');
+        calls = 0;
+        rmSync(detected, { force: true });
+        const matched = await ensureHeadroomRuntime(path.join(dir, 'missing'), { openai: actual });
+        expect(matched.ok, matched.detail).toBe(true);
+      } finally {
+        restoreFetch();
+        proxy.kill('SIGKILL');
+        useEnv(previousEnv);
       }
-      let calls = 0;
-      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-        calls += 1;
-        if (kind === 'new start' && calls >= readyAfter) writeFileSync(detected, '');
-        return { ok: calls >= readyAfter } as Response;
-      });
-      restoreFetch = () => fetch.mockRestore();
-      const mismatch = await ensureHeadroomRuntime(path.join(dir, 'missing'), { openai: 'https://other.example/v1' });
-      expect(mismatch.ok).toBe(false);
-      expect(mismatch.detail).toContain('forwards other upstreams');
-      calls = 0;
-      rmSync(detected, { force: true });
-      const matched = await ensureHeadroomRuntime(path.join(dir, 'missing'), { openai: actual });
-      expect(matched.ok, matched.detail).toBe(true);
-    } finally {
-      restoreFetch();
-      proxy.kill('SIGKILL');
-      useEnv(previousEnv);
-    }
-  });
-}, 10_000);
+    });
+  },
+  10_000,
+);
 
 test.skipIf(process.platform === 'win32')('a failed process scan cannot start a second proxy', async () => {
   await withHome(async (home) => {
@@ -560,9 +617,9 @@ test.skipIf(process.platform === 'win32')(
     const starts = (): Start[] =>
       existsSync(log)
         ? readFileSync(log, 'utf8')
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => JSON.parse(line) as Start)
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => JSON.parse(line) as Start)
         : [];
     let allowReady = true;
     let holding: Promise<unknown[]> | undefined;
@@ -690,7 +747,10 @@ if (args.includes('--hold')) {
       for (const { file, manifest } of profiles) expect(readFileSync(file, 'utf8')).toBe(JSON.stringify(manifest));
 
       const first = profiles[0]!;
-      writeFileSync(first.file, JSON.stringify({ ...first.manifest, proxy_args: [...first.manifest.proxy_args, '--hold'] }));
+      writeFileSync(
+        first.file,
+        JSON.stringify({ ...first.manifest, proxy_args: [...first.manifest.proxy_args, '--hold'] }),
+      );
       writeFileSync(log, '');
       holding = once(server, 'headroomStubHolding', { signal: AbortSignal.timeout(5_000) });
       const waiting = await ensureHeadroomRuntime(binary);
@@ -715,29 +775,35 @@ if (args.includes('--hold')) {
   20_000,
 );
 
-test.skipIf(process.platform === 'win32')('a session child and its bridge do not block the proxy start', async () => {
-  await withHome(async (home) => {
-    const previousEnv = snapshotEnv();
-    const reservation = http.createServer();
-    await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
-    const port = (reservation.address() as { port: number }).port;
-    await new Promise<void>((resolve) => reservation.close(() => resolve()));
-    const binDir = path.join(home, 'bin');
-    mkdirSync(binDir, { recursive: true });
-    // A session child: a real `headroom proxy` on its own port, exactly what an OMP session leaves behind.
-    const child = spawn('python3', [
-      '-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', String(port + 100),
-    ], { stdio: 'ignore', env: { PATH: previousEnv.PATH } });
-    // Its bridge on the shared port: the dashboard marker, and 403 for everything else (so /readyz stays down).
-    const bridge = http.createServer((_req, res) => {
-      res.setHeader('x-tersio-omp-dashboard', '1');
-      res.statusCode = 403;
-      res.end();
-    });
-    const proxyPidFile = path.join(home, 'proxy.pid');
-    const binary = path.join(binDir, 'headroom');
-    // `exec` keeps the shell pid, so the pid file names the proxy that must be killed at the end.
-    writeFileSync(binary, `#!/bin/sh
+test.skipIf(process.platform === 'win32')(
+  'a session child and its bridge do not block the proxy start',
+  async () => {
+    await withHome(async (home) => {
+      const previousEnv = snapshotEnv();
+      const reservation = http.createServer();
+      await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
+      const port = (reservation.address() as { port: number }).port;
+      await new Promise<void>((resolve) => reservation.close(() => resolve()));
+      const binDir = path.join(home, 'bin');
+      mkdirSync(binDir, { recursive: true });
+      // A session child: a real `headroom proxy` on its own port, exactly what an OMP session leaves behind.
+      const child = spawn(
+        'python3',
+        ['-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', String(port + 100)],
+        { stdio: 'ignore', env: { PATH: previousEnv.PATH } },
+      );
+      // Its bridge on the shared port: the dashboard marker, and 403 for everything else (so /readyz stays down).
+      const bridge = http.createServer((_req, res) => {
+        res.setHeader('x-tersio-omp-dashboard', '1');
+        res.statusCode = 403;
+        res.end();
+      });
+      const proxyPidFile = path.join(home, 'proxy.pid');
+      const binary = path.join(binDir, 'headroom');
+      // `exec` keeps the shell pid, so the pid file names the proxy that must be killed at the end.
+      writeFileSync(
+        binary,
+        `#!/bin/sh
 echo $$ > "${proxyPidFile}"
 exec python3 -I -S -c '
 import http.server, sys
@@ -748,38 +814,49 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 ' "$@"
-`, { mode: 0o700 });
-    try {
-      await Promise.all([once(child, 'spawn'), new Promise<void>((resolve) => bridge.listen(port, '127.0.0.1', resolve))]);
-      useEnv({
-        ...isolatedEnv(home, `${binDir}${path.delimiter}${previousEnv.PATH ?? ''}`),
-        TERSIO_HEADROOM_PROXY_URL: `http://127.0.0.1:${port}/`,
-        TERSIO_HEADROOM_WAIT_MS: '6000',
-      });
-      mkdirSync(process.env.TERSIO_HOME!, { recursive: true });
-      mkdirSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children'), { recursive: true });
-      writeFileSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children', String(child.pid)), '');
-      writeFileSync(path.join(binDir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${child.pid}\n`, { mode: 0o700 });
-      // The bridge yields when the claim appears, exactly like the real one.
-      const timer = setInterval(() => {
-        if (existsSync(path.join(process.env.TERSIO_HOME!, 'headroom-proxy-request'))) {
-          clearInterval(timer);
-          bridge.close();
-        }
-      }, 50);
+`,
+        { mode: 0o700 },
+      );
       try {
-        const result = await ensureHeadroomRuntime(binary);
-        expect(result.ok, result.detail).toBe(true);
-      } finally {
-        clearInterval(timer);
-        if (existsSync(proxyPidFile)) {
-          try { process.kill(Number(readFileSync(proxyPidFile, 'utf8').trim()), 'SIGKILL'); } catch { /* already gone */ }
+        await Promise.all([
+          once(child, 'spawn'),
+          new Promise<void>((resolve) => bridge.listen(port, '127.0.0.1', resolve)),
+        ]);
+        useEnv({
+          ...isolatedEnv(home, `${binDir}${path.delimiter}${previousEnv.PATH ?? ''}`),
+          TERSIO_HEADROOM_PROXY_URL: `http://127.0.0.1:${port}/`,
+          TERSIO_HEADROOM_WAIT_MS: '6000',
+        });
+        mkdirSync(process.env.TERSIO_HOME!, { recursive: true });
+        mkdirSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children'), { recursive: true });
+        writeFileSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children', String(child.pid)), '');
+        writeFileSync(path.join(binDir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${child.pid}\n`, { mode: 0o700 });
+        // The bridge yields when the claim appears, exactly like the real one.
+        const timer = setInterval(() => {
+          if (existsSync(path.join(process.env.TERSIO_HOME!, 'headroom-proxy-request'))) {
+            clearInterval(timer);
+            bridge.close();
+          }
+        }, 50);
+        try {
+          const result = await ensureHeadroomRuntime(binary);
+          expect(result.ok, result.detail).toBe(true);
+        } finally {
+          clearInterval(timer);
+          if (existsSync(proxyPidFile)) {
+            try {
+              process.kill(Number(readFileSync(proxyPidFile, 'utf8').trim()), 'SIGKILL');
+            } catch {
+              /* already gone */
+            }
+          }
         }
+      } finally {
+        bridge.close();
+        child.kill('SIGKILL');
+        useEnv(previousEnv);
       }
-    } finally {
-      bridge.close();
-      child.kill('SIGKILL');
-      useEnv(previousEnv);
-    }
-  });
-}, 30_000);
+    });
+  },
+  30_000,
+);

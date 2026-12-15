@@ -1,15 +1,16 @@
 // One table of what each agent host supports. Install, MCP, RTK, and Headroom read this
 // instead of repeating the same host conditionals.
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import path from 'node:path';
-import { homeDir, ompAgentDir, piAgentDir, pigAgentDir } from './utils.ts';
-import { codexPluginInstalled } from './codex-state.ts';
-import { claudeMcpConfigured } from './claude-state.ts';
+import {homeDir, ompAgentDir, piAgentDir, pigAgentDir} from './utils.ts';
+import {codexPluginInstalled} from './codex-state.ts';
+import {claudeMcpConfigured} from './claude-state.ts';
 
 export type HostId = 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh' | 'codex' | 'claude';
 
-export const OMP_HEADROOM_DISABLED = 'Headroom is disabled for OMP models.yml routing because its upstream cannot be verified before sending; use the Headroom session gateway instead';
+export const OMP_HEADROOM_DISABLED =
+  'Headroom is disabled for OMP models.yml routing because its upstream cannot be verified before sending; use the Headroom session gateway instead';
 
 type McpShape = 'mcpServers' | 'mcp' | 'plugin';
 
@@ -47,10 +48,7 @@ export function opencodeConfigDir(): string {
 
 function opencodeConfig(): string {
   const dir = opencodeConfigDir();
-  const candidates = [
-    path.join(dir, 'opencode.json'),
-    path.join(dir, 'opencode.jsonc'),
-  ];
+  const candidates = [path.join(dir, 'opencode.json'), path.join(dir, 'opencode.jsonc')];
   return candidates.find((file) => existsSync(file)) ?? candidates[0]!;
 }
 

@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import {spawn} from 'node:child_process';
+import {copyFileSync, cpSync, existsSync, mkdirSync, symlinkSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe, expect, test } from 'vitest';
-import { cliEnv, hasBun, withHome } from '../helpers/env.ts';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {describe, expect, test} from 'vitest';
+import {cliEnv, hasBun, withHome} from '../helpers/env.ts';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../');
 const clientPath = path.join(projectRoot, 'dist/extensions/codegraph/client.js');
@@ -182,7 +182,10 @@ test.skipIf(!hasBun())('an installed plugin under node_modules runs the TypeScri
     `;
     const result = await runScript(script, project, cliEnv(home, { CODEGRAPH_LIB_PATH: library }), 'bun');
     expect(result.code, result.stderr).toBe(0);
-    const output = JSON.parse(result.stdout) as { started: boolean; status: { initialized: boolean; nodeCount: number } };
+    const output = JSON.parse(result.stdout) as {
+      started: boolean;
+      status: { initialized: boolean; nodeCount: number };
+    };
     expect(output.started).toBe(true);
     expect(output.status).toMatchObject({ initialized: true, nodeCount: 1 });
   });

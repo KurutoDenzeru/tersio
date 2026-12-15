@@ -46,11 +46,18 @@ function findKeyWithin(
     if (char === '"') {
       const end = skipString(text, i);
       if (end < 0) return null;
-      if (level === 1 && (text.slice(i + 1, end - 1) === key || (
-        text.slice(i + 1, end - 1).includes('\\') && (() => {
-          try { return JSON.parse(text.slice(i, end)) === key; } catch { return false; }
-        })()
-      ))) {
+      if (
+        level === 1 &&
+        (text.slice(i + 1, end - 1) === key ||
+          (text.slice(i + 1, end - 1).includes('\\') &&
+            (() => {
+              try {
+                return JSON.parse(text.slice(i, end)) === key;
+              } catch {
+                return false;
+              }
+            })()))
+      ) {
         let at = end;
         const skipTrivia = (): boolean => {
           while (at < to) {

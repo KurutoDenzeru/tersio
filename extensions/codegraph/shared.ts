@@ -3,20 +3,13 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
-import { homeDir, tersioHome } from '../shared/utils.ts';
-import type { CodegraphSyncMode, HostScope } from '../shared/plugin-settings.ts';
-import { readCodegraphDefault, readCodegraphSync } from '../shared/plugin-settings.ts';
-import type {
-  CallerResult,
-  CodeGraphStats,
-  CodeGraphStatus,
-  ExploreResult,
-  ImpactRadiusResult,
-  Node,
-} from './types.ts';
+import {createHash} from 'node:crypto';
+import {createRequire} from 'node:module';
+import {pathToFileURL} from 'node:url';
+import {homeDir, tersioHome} from '../shared/utils.ts';
+import type {CodegraphSyncMode, HostScope} from '../shared/plugin-settings.ts';
+import {readCodegraphDefault, readCodegraphSync} from '../shared/plugin-settings.ts';
+import type {CallerResult, CodeGraphStats, CodeGraphStatus, ExploreResult, ImpactRadiusResult, Node,} from './types.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -145,7 +138,10 @@ async function loadCodeGraphClass(): Promise<UpstreamCodeGraphClass | null> {
   const lib = resolveCodeGraphLibrary();
   if (!lib || !isTrustedLibraryEntry(lib)) return null;
   try {
-    const mod = (await import(pathToFileURL(lib).href)) as { CodeGraph?: UpstreamCodeGraphClass; default?: { CodeGraph?: UpstreamCodeGraphClass } };
+    const mod = (await import(pathToFileURL(lib).href)) as {
+      CodeGraph?: UpstreamCodeGraphClass;
+      default?: { CodeGraph?: UpstreamCodeGraphClass };
+    };
     const Graph = mod.CodeGraph ?? mod.default?.CodeGraph;
     if (!Graph) return null;
     loadedClass = Graph;
@@ -244,9 +240,7 @@ export function formatExplore(result: ExploreResult, callers = 5): string {
   const lines = [`# CodeGraph Explore: "${result.query}"`, `Found ${result.symbols.length} symbol(s):`];
   for (const symbol of result.symbols) {
     const { node, callers: found, blastRadius } = symbol;
-    lines.push(
-      `\n## ${node.kind} ${node.qualifiedName ?? node.name} (${node.filePath}:${node.startLine})`,
-    );
+    lines.push(`\n## ${node.kind} ${node.qualifiedName ?? node.name} (${node.filePath}:${node.startLine})`);
     if (node.signature) lines.push(`Signature: \`${node.signature}\``);
     lines.push(`Blast radius: ${blastRadius.affectedNodes} nodes across ${blastRadius.affectedFiles} file(s)`);
     if (found.length === 0) {
@@ -255,7 +249,9 @@ export function formatExplore(result: ExploreResult, callers = 5): string {
     }
     lines.push(`Callers (${found.length}):`);
     for (const caller of found.slice(0, callers))
-      lines.push(`  - ${caller.node.qualifiedName ?? caller.node.name} in ${caller.node.filePath}:${caller.node.startLine}`);
+      lines.push(
+        `  - ${caller.node.qualifiedName ?? caller.node.name} in ${caller.node.filePath}:${caller.node.startLine}`,
+      );
     if (found.length > callers) lines.push(`  ... and ${found.length - callers} more callers`);
   }
   return lines.join('\n');

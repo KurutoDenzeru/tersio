@@ -349,11 +349,18 @@ export function AgentRequestDrawer({
                 label="Without cache reads"
                 value={row.unoptimizedCost == null ? "n/a" : money(row.unoptimizedCost)}
               />
-              <DrawerStat label="Resulting cost" value={row.unpriced ? "unpriced" : money(row.costUsd)} />
+              <DrawerStat
+                label="Resulting cost"
+                value={row.unpriced ? "unpriced" : money(row.costUsd)}
+              />
               <DrawerStat
                 label="Cache-read savings"
                 value={row.savedCost == null ? "n/a" : money(row.savedCost)}
-                hint={row.savedCost == null || row.unoptimizedCost == null ? "Rate unavailable" : `${row.unoptimizedCost > 0 ? ((row.savedCost / row.unoptimizedCost) * 100).toFixed(1) : "0.0"}% of baseline`}
+                hint={
+                  row.savedCost == null || row.unoptimizedCost == null
+                    ? "Rate unavailable"
+                    : `${row.unoptimizedCost > 0 ? ((row.savedCost / row.unoptimizedCost) * 100).toFixed(1) : "0.0"}% of baseline`
+                }
               />
               <DrawerStat
                 label="Per output token"
@@ -364,7 +371,8 @@ export function AgentRequestDrawer({
             <p className="m-0 text-xs text-dim">
               Public-rate estimates, not your invoice. The baseline bills recorded cache-read tokens
               at the full input rate; output and cache writes stay unchanged. Original tokens before
-              compression are not recorded here, so per-request Headroom and RTK savings are unavailable.
+              compression are not recorded here, so per-request Headroom and RTK savings are
+              unavailable.
             </p>
           </section>
 

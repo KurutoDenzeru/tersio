@@ -55,11 +55,11 @@ const MIX: ReadonlyArray<{
   label: string
   color: string
 }> = [
-    { key: "input", label: "Uncached input", color: PALETTE[1] },
-    { key: "cacheRead", label: "Cache read", color: "var(--accent)" },
-    { key: "cacheWrite", label: "Cache write", color: PALETTE[3] },
-    { key: "output", label: "Output", color: PALETTE[2] },
-  ]
+  { key: "input", label: "Uncached input", color: PALETTE[1] },
+  { key: "cacheRead", label: "Cache read", color: "var(--accent)" },
+  { key: "cacheWrite", label: "Cache write", color: PALETTE[3] },
+  { key: "output", label: "Output", color: PALETTE[2] },
+]
 
 /** A stacked share of one total, the shape the reference draws above its legend. */
 function ShareBar({
@@ -108,9 +108,9 @@ export function OverviewPage({
   const series =
     metric === "requests"
       ? [
-        { key: "ok", label: "Succeeded", color: "var(--accent)" },
-        { key: "err", label: "Failed", color: "var(--danger)" },
-      ]
+          { key: "ok", label: "Succeeded", color: "var(--accent)" },
+          { key: "err", label: "Failed", color: "var(--danger)" },
+        ]
       : metric === "tokens"
         ? [{ key: "tokens", label: "Tokens", color: "var(--accent)" }]
         : [{ key: "cost", label: "API-equivalent", color: PALETTE[1] }]
@@ -131,7 +131,9 @@ export function OverviewPage({
           label="Reported / estimated cost"
           title="Host-reported amount or known-rate estimate after prompt caching; not an invoice"
           value={o.requests > 0 && o.unpricedRequests === o.requests ? "N/A" : money(o.costUsd)}
-          hint={o.unpricedRequests > 0 ? `${fmt(o.unpricedRequests)} unpriced` : "No unpriced requests"}
+          hint={
+            o.unpricedRequests > 0 ? `${fmt(o.unpricedRequests)} unpriced` : "No unpriced requests"
+          }
           spark={points.map((b) => b.costUsd)}
         />
         <Stat

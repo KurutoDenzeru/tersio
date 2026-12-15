@@ -1,27 +1,27 @@
 // cli/profile.ts — session-start defaults and the display-currency default,
-import { existsSync, promises as fs, readFileSync } from 'node:fs';
+import {existsSync, promises as fs, readFileSync} from 'node:fs';
 import path from 'node:path';
-import type { WriteOptions } from './common.ts';
+import type {WriteOptions} from './common.ts';
 import {
-  ACCENT_DEFAULTS,
-  CAVEMAN_DEFAULTS,
-  CODEGRAPH_DEFAULTS,
-  COMBO_PRESET_MODES,
-  HEADROOM_DEFAULTS,
-  PACKAGE_NAME,
-  PONYTAIL_DEFAULTS,
-  PSTACK_DEFAULTS,
-  verbose,
+    ACCENT_DEFAULTS,
+    CAVEMAN_DEFAULTS,
+    CODEGRAPH_DEFAULTS,
+    COMBO_PRESET_MODES,
+    HEADROOM_DEFAULTS,
+    PACKAGE_NAME,
+    PONYTAIL_DEFAULTS,
+    PSTACK_DEFAULTS,
+    verbose,
 } from './common.ts';
 import os from 'node:os';
-import type { CurrencyCode } from './currency.ts';
-import { DEFAULT_CURRENCY, isCurrencyCode } from './currency.ts';
-import { recordActivity } from './activity.ts';
-import type { HostId } from '../extensions/shared/host-caps.ts';
-import { readTextIfExists } from '../extensions/shared/utils.ts';
-import type { CodegraphSyncMode } from '../extensions/shared/plugin-settings.ts';
-import { CODEGRAPH_SYNC_MODES, readPluginSettings, tersioSettingsFile } from '../extensions/shared/plugin-settings.ts';
-import { setClaudeRtkHook } from '../extensions/shared/claude-state.ts';
+import type {CurrencyCode} from './currency.ts';
+import {DEFAULT_CURRENCY, isCurrencyCode} from './currency.ts';
+import {recordActivity} from './activity.ts';
+import type {HostId} from '../extensions/shared/host-caps.ts';
+import {readTextIfExists} from '../extensions/shared/utils.ts';
+import type {CodegraphSyncMode} from '../extensions/shared/plugin-settings.ts';
+import {CODEGRAPH_SYNC_MODES, readPluginSettings, tersioSettingsFile} from '../extensions/shared/plugin-settings.ts';
+import {setClaudeRtkHook} from '../extensions/shared/claude-state.ts';
 
 function readTextIfExistsSync(file: string): string | null {
   try {
@@ -35,6 +35,7 @@ interface Profile {
   comboDefault: string;
   cavemanDefault: string;
   rtkDefault: boolean;
+  trim2Default: boolean;
   ponytailDefault: string;
   pstackDefault: string;
   headroomDefault: string;
@@ -65,6 +66,7 @@ function defaultProfile(): Profile {
     comboDefault: 'off',
     cavemanDefault: 'off',
     rtkDefault: false,
+    trim2Default: false,
     ponytailDefault: 'off',
     pstackDefault: 'off',
     headroomDefault: 'off',
@@ -90,6 +92,7 @@ interface StoredSettings {
   comboDefault?: unknown;
   cavemanDefault?: unknown;
   rtkDefault?: unknown;
+  trim2Default?: unknown;
   ponytailDefault?: unknown;
   pstackDefault?: unknown;
   headroomDefault?: unknown;
@@ -115,6 +118,8 @@ function storedProfileSync(host?: HostId | null): Profile {
   const stored = mergedStored();
   if (!stored) return base;
   applyStored(base, stored);
+  // Trim-2 is host-only, even if an unrelated flat key exists.
+  base.trim2Default = false;
   if (host) {
     const section = (stored.hosts as Record<string, Record<string, unknown>> | undefined)?.[host];
     if (section) applyStored(base, section as StoredSettings);
@@ -139,6 +144,7 @@ function applyStored(base: Profile, stored: StoredSettings): void {
   if (typeof stored.cavemanDefault === 'string' && CAVEMAN_DEFAULTS.has(stored.cavemanDefault))
     base.cavemanDefault = stored.cavemanDefault;
   if (typeof stored.rtkDefault === 'boolean') base.rtkDefault = stored.rtkDefault;
+  if (typeof stored.trim2Default === 'boolean') base.trim2Default = stored.trim2Default;
   if (typeof stored.ponytailDefault === 'string' && PONYTAIL_DEFAULTS.has(stored.ponytailDefault))
     base.ponytailDefault = stored.ponytailDefault;
   if (typeof stored.pstackDefault === 'string' && PSTACK_DEFAULTS.has(stored.pstackDefault))
@@ -238,14 +244,14 @@ async function writePluginSettings(
   const modes: Record<string, unknown> = opts.keepSharedModes
     ? {}
     : {
-      ...modeSection('comboDefault', profile.comboDefault),
-      ...modeSection('cavemanDefault', profile.cavemanDefault),
-      ...modeSection('rtkDefault', profile.rtkDefault),
-      ...modeSection('ponytailDefault', profile.ponytailDefault),
-      ...modeSection('pstackDefault', profile.pstackDefault),
-      ...modeSection('headroomDefault', profile.headroomDefault),
-      ...modeSection('codegraphDefault', profile.codegraphDefault),
-    };
+        ...modeSection('comboDefault', profile.comboDefault),
+        ...modeSection('cavemanDefault', profile.cavemanDefault),
+        ...modeSection('rtkDefault', profile.rtkDefault),
+        ...modeSection('ponytailDefault', profile.ponytailDefault),
+        ...modeSection('pstackDefault', profile.pstackDefault),
+        ...modeSection('headroomDefault', profile.headroomDefault),
+        ...modeSection('codegraphDefault', profile.codegraphDefault),
+      };
   const values = {
     ...stored,
     ...modes,
@@ -287,6 +293,7 @@ async function writePluginSettings(
 
 /** The mode fields a host section can carry. */
 export type HostDefaultField =
+  | 'trim2Default'
   | 'comboDefault'
   | 'cavemanDefault'
   | 'rtkDefault'
@@ -310,7 +317,8 @@ export async function saveHostDefaults(
   for (const field of new Set(fields)) {
     const value = profile[field];
     // Equality with the flat key is inheritance, not an override, so the section never freezes the shared value.
-    if (flat[field] === undefined || flat[field] !== value) section[field] = value as string | boolean;
+    if (field === 'trim2Default' || flat[field] === undefined || flat[field] !== value)
+      section[field] = value as string | boolean;
   }
   const hosts = { ...(before.hosts as Record<string, Record<string, unknown>> | undefined) };
   const merged: Record<string, string | boolean> = {
@@ -319,7 +327,8 @@ export async function saveHostDefaults(
   };
   for (const field of new Set(fields)) {
     // `inherit` is a removal, and so is a value the shared store already holds: neither is an override.
-    if (profile[field] === 'inherit' || flat[field] === profile[field]) delete merged[field];
+    if (profile[field] === 'inherit' || (field !== 'trim2Default' && flat[field] === profile[field]))
+      delete merged[field];
   }
   if (Object.keys(merged).length > 0) hosts[host] = merged;
   else delete hosts[host];

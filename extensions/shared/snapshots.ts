@@ -9,6 +9,7 @@ import zlib from 'node:zlib';
 import { agentDbPath, statsDbPath } from './agent-stats.ts';
 import { rtkDbPath } from './rtk-gain.ts';
 import { sqliteExec } from './sqlite.ts';
+import { clearTrim2StatsCache, ledgerPath } from './usage-ledger.ts';
 import { usageDbPath } from './usage-store.ts';
 import { tersioHome } from './utils.ts';
 
@@ -84,6 +85,7 @@ function sizeOf(file: string): number {
 export function dataSources(): BackupFile[] {
   const declared: Array<[string, string]> = [
     ['Usage ledger', usageDbPath()],
+    ['Trim2 statistics', `${ledgerPath()}.trim2`],
     ['Settings', path.join(tersioHome(), 'settings.json')],
     ['Agent stats', statsDbPath()],
     ['Agent quota windows', agentDbPath()],
@@ -294,6 +296,7 @@ function writeMember(entry: BackupMember, body: Buffer): boolean {
     const tmp = `${entry.target}.tmp`;
     fs.writeFileSync(tmp, body);
     fs.renameSync(tmp, entry.target);
+    clearTrim2StatsCache();
     // VACUUM INTO writes the delete journal; the store wants its own mode back.
     if (entry.name.endsWith('.db')) {
       try {
