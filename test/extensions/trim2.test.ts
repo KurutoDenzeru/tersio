@@ -366,6 +366,32 @@ test('short IDs never fall back to upstream or return corrupted cache data', asy
   expect((await retrieve(id)).isError).toBe(true);
 });
 
+test('full hashes verify cached originals while CCR handles still recover upstream', async () => {
+  stubBinary();
+  const h = harness([userEntry(QUERY)]);
+  const text = `${logContext()}\nfull hash integrity`;
+  const hash = sha256Hex(text);
+  const id = `t2_${hash.slice(0, 8)}`;
+  await h.fire({ toolName: 'bash', content: [{ type: 'text', text }] });
+  const retrieve = async (key: string) =>
+    (await h.tool()!.execute('call' as never, { args: [key] } as never, h.ctx)) as {
+      isError: boolean;
+      content: Array<{ text: string }>;
+    };
+  expect(await retrieve(hash)).toMatchObject({ isError: false, content: [{ text }] });
+  expect(await retrieve(id)).toMatchObject({ isError: false, content: [{ text }] });
+  expect(cachePut(`trim2.${hash}`, 'corrupted')).toBe(true);
+  const corrupted = await retrieve(hash);
+  expect(corrupted.isError).toBe(true);
+  expect(corrupted.content[0].text).not.toContain('corrupted');
+  expect(cachePut(`trim2.${hash}`, '')).toBe(true);
+  expect((await retrieve(hash)).isError).toBe(true);
+  expect(await retrieve('stub-handle')).toMatchObject({
+    isError: false,
+    content: [{ text: 'upstream original text\nlast line' }],
+  });
+});
+
 test('failed short ID reservation keeps the original untrimmed', async () => {
   stubBinary();
   const h = harness([userEntry(QUERY)]);

@@ -87,14 +87,15 @@ export default function trim2Extension(pi: ExtensionApi): void {
           details: { found: false },
         };
       }
+      const hashKey = /^[0-9a-f]{64}$/.test(key);
       const shortId = key.startsWith('t2_');
-      const hash = shortId ? cacheGet(`trim2.id.${key}`) : null;
+      const hash = shortId ? cacheGet(`trim2.id.${key}`) : hashKey ? key : null;
       const original = shortId
         ? /^t2_[0-9a-f]{8,64}$/.test(key) && hash && /^[0-9a-f]{64}$/.test(hash) && hash.startsWith(key.slice(3))
           ? cacheGet(`trim2.${hash}`)
           : null
         : (cacheGet(`trim2.${key}`) ?? (await retrieveTrimmed(key)));
-      if (original !== null && (!shortId || (hash !== null && sha256Hex(original) === hash))) {
+      if (original !== null && (hash === null || sha256Hex(original) === hash)) {
         if (args.length === 3) {
           const lines = original.split('\n');
           if (end > lines.length) {
