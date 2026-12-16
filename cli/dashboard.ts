@@ -1,128 +1,129 @@
 import {
-  CODEGRAPH_SYNC_MODES,
-  codegraphReachable,
-  type CodegraphSyncMode,
-  tersioSettingsFile,
+    CODEGRAPH_SYNC_MODES,
+    codegraphReachable,
+    type CodegraphSyncMode,
+    tersioSettingsFile,
 } from '../extensions/shared/plugin-settings.ts';
 // Dashboard server + usage APIs. Binds 127.0.0.1; --export writes a file. No Promise.withResolvers (Node 20.12).
-import { type ChildProcess, execFileSync, fork, spawn } from 'node:child_process';
-import { readActivity, recordActivity } from './activity.ts';
-import { cacheGet, cachePut } from '../extensions/shared/cache-store.ts';
-import { existsSync, promises as fs, readFileSync, rmSync, statSync, watch } from 'node:fs';
+import {type ChildProcess, execFileSync, fork, spawn} from 'node:child_process';
+import {readActivity, recordActivity} from './activity.ts';
+import {cacheGet, cachePut} from '../extensions/shared/cache-store.ts';
+import {existsSync, promises as fs, readFileSync, rmSync, statSync, watch} from 'node:fs';
 import http from 'node:http';
-import type { Socket } from 'node:net';
+import type {Socket} from 'node:net';
 import net from 'node:net';
 import os from 'node:os';
-import { gzipSync } from 'node:zlib';
-import { readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
-import { opencodeConfigDir } from '../extensions/shared/host-caps.ts';
+import {gzipSync} from 'node:zlib';
+import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
+import {opencodeConfigDir} from '../extensions/shared/host-caps.ts';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import type { CurrencyCode } from './currency.ts';
-import { isCurrencyCode } from './currency.ts';
-import { qrTerminal } from './qr.ts';
-import { ensureHeadroomRuntime } from '../extensions/shared/headroom-runtime.ts';
-import { handleBenchRoutes } from './dashboard-bench.ts';
-import { handleCodeGraphRoutes } from './dashboard-codegraph.ts';
-import { handleHeadroomRoutes } from './dashboard-headroom.ts';
-import { handleVendorRoutes } from './dashboard-vendor.ts';
-import { handleHostRoutes } from './dashboard-hosts.ts';
+import {fileURLToPath} from 'node:url';
+import type {CurrencyCode} from './currency.ts';
+import {isCurrencyCode} from './currency.ts';
+import {qrTerminal} from './qr.ts';
+import {ensureHeadroomRuntime} from '../extensions/shared/headroom-runtime.ts';
+import {handleBenchRoutes} from './dashboard-bench.ts';
+import {handleCodeGraphRoutes} from './dashboard-codegraph.ts';
+import {handleHeadroomRoutes} from './dashboard-headroom.ts';
+import {handleVendorRoutes} from './dashboard-vendor.ts';
+import {handleHostRoutes} from './dashboard-hosts.ts';
 import {
-  ACCENT_DEFAULTS,
-  CAVEMAN_DEFAULTS,
-  CODEGRAPH_DEFAULTS,
-  COMBO_PRESET_MODES,
-  getOmpAgentDir,
-  getOmpPluginsDir,
-  HEADROOM_DEFAULTS,
-  PACKAGE_NAME,
-  PACKAGE_VERSION,
-  PONYTAIL_DEFAULTS,
-  PSTACK_DEFAULTS,
+    ACCENT_DEFAULTS,
+    CAVEMAN_DEFAULTS,
+    CODEGRAPH_DEFAULTS,
+    COMBO_PRESET_MODES,
+    getOmpAgentDir,
+    getOmpPluginsDir,
+    HEADROOM_DEFAULTS,
+    PACKAGE_NAME,
+    PACKAGE_VERSION,
+    PONYTAIL_DEFAULTS,
+    PSTACK_DEFAULTS,
 } from './common.ts';
-import type { BackupSchedule, HostDefaultField } from './profile.ts';
+import type {BackupSchedule, HostDefaultField} from './profile.ts';
 import {
-  applyComboPreset,
-  BACKUP_SCHEDULES,
-  clampSidebarWidth,
-  comboLevelOf,
-  formatCliStatus,
-  RETENTION_DAYS,
-  saveHostDefaults,
-  storedProfile,
-  writePluginSettings,
+    applyComboPreset,
+    BACKUP_SCHEDULES,
+    clampSidebarWidth,
+    comboLevelOf,
+    formatCliStatus,
+    RETENTION_DAYS,
+    saveHostDefaults,
+    storedProfile,
+    writePluginSettings,
 } from './profile.ts';
-import { readState } from '../extensions/shared/state.ts';
-import { REMOTE_MARKS } from '../extensions/shared/brand-marks.ts';
-import type { UpdatePrefs } from './dashboard-update.ts';
-import { setUpdatePrefs, startApply, startCheck, startUpdateWatch, updateView } from './dashboard-update.ts';
-import { normalizeComboLevel } from '../extensions/shared/session-state.ts';
-import { OMP_SESSION_HEADROOM_NOTE } from './modes.ts';
-import { detectHosts, dshHome, dshPresent, dshVersionBinary, hostAgentInfo } from './hosts.ts';
-import { checkHostTrees } from './host-tree.ts';
+import {readTrim2Stats} from '../extensions/shared/usage-ledger.ts';
+import {readState} from '../extensions/shared/state.ts';
+import {REMOTE_MARKS} from '../extensions/shared/brand-marks.ts';
+import type {UpdatePrefs} from './dashboard-update.ts';
+import {setUpdatePrefs, startApply, startCheck, startUpdateWatch, updateView} from './dashboard-update.ts';
+import {normalizeComboLevel} from '../extensions/shared/session-state.ts';
+import {OMP_SESSION_HEADROOM_NOTE} from './modes.ts';
+import {detectHosts, dshHome, dshPresent, dshVersionBinary, hostAgentInfo} from './hosts.ts';
+import {checkHostTrees} from './host-tree.ts';
 import {
-  findPackageRoot,
-  homeDir,
-  ompAgentDir,
-  openCommand,
-  resolveCodexBinary,
-  resolveHeadroomBinary,
-  resolveHostBinary,
-  resolveRtkBinary,
-  ruleBodyProblem,
-  tersioHome,
-  withResolvers,
+    findPackageRoot,
+    homeDir,
+    ompAgentDir,
+    openCommand,
+    resolveCodexBinary,
+    resolveHeadroomBinary,
+    resolveHostBinary,
+    resolveRtkBinary,
+    ruleBodyProblem,
+    tersioHome,
+    withResolvers,
 } from '../extensions/shared/utils.ts';
-import { codexHome } from '../extensions/shared/codex-state.ts';
-import { claudeHome } from '../extensions/shared/claude-state.ts';
-import { tersioMcpConfigured, tersioMcpSupported } from '../extensions/shared/mcp-config.ts';
+import {codexHome} from '../extensions/shared/codex-state.ts';
+import {claudeHome} from '../extensions/shared/claude-state.ts';
+import {tersioMcpConfigured, tersioMcpSupported} from '../extensions/shared/mcp-config.ts';
 import {
-  BACKUP_DAILY_DAYS,
-  BACKUP_KEEP,
-  BACKUP_MONTHLY_MONTHS,
-  BACKUP_YEARLY_YEARS,
-  backupDir,
-  backupDiskBytes,
-  createDataBackup,
-  dataSources,
-  deleteDataBackup,
-  listDataBackups,
-  restoreDataBackup,
+    BACKUP_DAILY_DAYS,
+    BACKUP_KEEP,
+    BACKUP_MONTHLY_MONTHS,
+    BACKUP_YEARLY_YEARS,
+    backupDir,
+    backupDiskBytes,
+    createDataBackup,
+    dataSources,
+    deleteDataBackup,
+    listDataBackups,
+    restoreDataBackup,
 } from '../extensions/shared/snapshots.ts';
 import {
-  applyTarget,
-  emptyConfig,
-  listSyncVersions,
-  publicFields,
-  readSync,
-  restoreSync,
-  runSync,
-  saveSync,
-  syncTarget,
-  testTarget,
+    applyTarget,
+    emptyConfig,
+    listSyncVersions,
+    publicFields,
+    readSync,
+    restoreSync,
+    runSync,
+    saveSync,
+    syncTarget,
+    testTarget,
 } from './dashboard-sync.ts';
-import { remoteFor } from '../extensions/shared/sync-remote.ts';
+import {remoteFor} from '../extensions/shared/sync-remote.ts';
 import {
-  cachedScorecard,
-  cachedScorecardSync,
-  CAVEMAN_PIN,
-  PSTACK_PIN,
-  refreshScorecard,
-  upstreamHistory,
+    cachedScorecard,
+    cachedScorecardSync,
+    CAVEMAN_PIN,
+    PSTACK_PIN,
+    refreshScorecard,
+    upstreamHistory,
 } from './upstream.ts';
-import { resetCounts, resetStatistics } from './reset.ts';
+import {resetCounts, resetStatistics} from './reset.ts';
 
-import { readBackupSchedule } from '../extensions/shared/usage-store.ts';
+import {readBackupSchedule} from '../extensions/shared/usage-store.ts';
 import {
-  emptyRequestEntry,
-  isAgentView,
-  isRangeKey,
-  readAgentRequestEntry,
-  readHeadroomReport,
-  readSessionTrace,
+    emptyRequestEntry,
+    isAgentView,
+    isRangeKey,
+    readAgentRequestEntry,
+    readHeadroomReport,
+    readSessionTrace,
 } from '../extensions/shared/agent-stats.ts';
-import { agentStats, DEFAULT_AGENT_RANGE } from '../extensions/shared/agent-snapshot.ts';
-import type { AgentView, RangeKey } from '../extensions/shared/agent-types.ts';
+import {agentStats, DEFAULT_AGENT_RANGE} from '../extensions/shared/agent-snapshot.ts';
+import type {AgentView, RangeKey} from '../extensions/shared/agent-types.ts';
 
 /** The listen address: loopback by default; LAN access requires an explicit bind. */
 export function resolveBind(bind?: string | null): string {
@@ -818,6 +819,11 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
         ? (body.host as (typeof HOST_SCOPES)[number])
         : null;
     if (body.host !== undefined && hostScope === null) return { ok: false, error: 'unknown host scope' };
+    if (body.trim2Default !== undefined) {
+      if (!hostScope || !['pi', 'pig', 'omp'].includes(hostScope))
+        return { ok: false, error: 'Trim-2 requires a supported host: pi, pig, or omp' };
+      if (typeof body.trim2Default !== 'boolean') return { ok: false, error: 'trim2Default must be true or false' };
+    }
     if (body.codegraphDefault !== undefined && hostScope && !codegraphReachable(hostScope)) {
       return { ok: false, error: `CodeGraph is not supported for ${hostScope}` };
     }
@@ -825,6 +831,11 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
     const events: string[] = [];
     // A host scope carries only the mode fields the request changed; non-mode fields stay global-only.
     const changedFields: HostDefaultField[] = [];
+    if (typeof body.trim2Default === 'boolean') {
+      profile.trim2Default = body.trim2Default;
+      changedFields.push('trim2Default');
+      events.push(`Trim-2 to ${body.trim2Default ? 'on' : 'off'}`);
+    }
     // `inherit` describes one agent's section; a shared write has nothing to hand the value back to.
     const inherited = [
       'comboDefault',
@@ -954,6 +965,7 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
         comboDefault: profile.comboDefault,
         cavemanDefault: profile.cavemanDefault,
         rtkDefault: profile.rtkDefault,
+        trim2Default: profile.trim2Default,
         ponytailDefault: profile.ponytailDefault,
         pstackDefault: profile.pstackDefault,
         headroomDefault: profile.headroomDefault,
@@ -1252,6 +1264,12 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
   const server = http.createServer(async (req, res) => {
     if (!dashboardRequestAllowed(req)) {
       json(res, 403, { ok: false, error: 'Dashboard request is not authorized.' });
+      return;
+    }
+    if (req.url === '/api/trim2' && req.method === 'GET') {
+      const stats = readTrim2Stats();
+      if (!stats) json(res, 503, { ok: false, error: 'Trim-2 metrics unavailable' });
+      else json(res, 200, { hosts: stats });
       return;
     }
     // The bundle's own build id: an open tab reloads itself after vite rewrites dist, with no manual refresh.

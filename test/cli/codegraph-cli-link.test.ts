@@ -1,10 +1,10 @@
-import { chmodSync, existsSync, mkdirSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, readlinkSync, statSync, symlinkSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import {afterEach, beforeEach, describe, expect, test} from 'vitest';
 
-import { linkCodeGraphCli } from '../../cli/codegraph-bundle.ts';
-import { withHome } from '../helpers/env.ts';
+import {linkCodeGraphCli} from '../../cli/codegraph-bundle.ts';
+import {withHome} from '../helpers/env.ts';
 
 const version = '1.2.3';
 const target = `${process.platform}-${process.arch}`;
@@ -18,7 +18,10 @@ function fakeBundle(home: string): string {
     path.join(bundle, 'lib', 'dist', 'index.js'),
     'module.exports = { CodeGraph: class { static async init() {} static async open() {} } };',
   );
-  writeFileSync(path.join(bundle, 'package.json'), JSON.stringify({ name: `@colbymchenry/codegraph-${target}`, version }));
+  writeFileSync(
+    path.join(bundle, 'package.json'),
+    JSON.stringify({ name: `@colbymchenry/codegraph-${target}`, version }),
+  );
   const bin = path.join(bundle, 'bin', process.platform === 'win32' ? 'codegraph.cmd' : 'codegraph');
   writeFileSync(bin, '#!/bin/sh\nexit 0\n');
   if (process.platform !== 'win32') chmodSync(bin, 0o755);

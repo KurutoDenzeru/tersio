@@ -1,27 +1,27 @@
 // `tersio litellm`: who compresses a LiteLLM-provider request, and the opt-in managed Gateway. Native models are never affected.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
+import type {HostScope, LitellmCompression} from '../extensions/shared/plugin-settings.ts';
 import {
-  LITELLM_COMPRESSION_MODES,
-  LITELLM_GATEWAY_SETTING_KEYS,
-  effectiveLitellmCompression,
-  litellmGatewayWanted,
-  readLitellmCompression,
-  saveLitellmCompression,
-  saveLitellmGatewayEnabled,
-  saveLitellmGatewaySetting,
+    effectiveLitellmCompression,
+    LITELLM_COMPRESSION_MODES,
+    LITELLM_GATEWAY_SETTING_KEYS,
+    litellmGatewayWanted,
+    readLitellmCompression,
+    saveLitellmCompression,
+    saveLitellmGatewayEnabled,
+    saveLitellmGatewaySetting,
 } from '../extensions/shared/plugin-settings.ts';
-import type { HostScope, LitellmCompression } from '../extensions/shared/plugin-settings.ts';
 import {
-  LITELLM_PROXY_PIN,
-  gatewayConfigTemplate,
-  gatewayStatus,
-  litellmGatewaySettings,
-  startStack,
-  stopStack,
-  validateGatewayConfig,
+    gatewayConfigTemplate,
+    gatewayStatus,
+    LITELLM_PROXY_PIN,
+    litellmGatewaySettings,
+    startStack,
+    stopStack,
+    validateGatewayConfig,
 } from '../extensions/shared/litellm-runtime.ts';
-import { parseHostArg } from './hosts.ts';
+import {parseHostArg} from './hosts.ts';
 
 function positional(argv: string[]): string[] {
   const out: string[] = [];
@@ -73,7 +73,9 @@ async function printStatus(host: HostScope | undefined): Promise<void> {
     console.log('Next: one half is still running; run: tersio litellm stop && tersio litellm start');
   // A state is not a consequence: with this policy and nothing answering, the models fail.
   else if (policy === 'gateway' && !status.gatewayUp)
-    console.log('Next: litellm models fail closed until a gateway answers; run: tersio litellm enable, or point at an external gateway');
+    console.log(
+      'Next: litellm models fail closed until a gateway answers; run: tersio litellm enable, or point at an external gateway',
+    );
   else if (!up && settings.enabled)
     console.log(
       policy === 'gateway'
@@ -94,8 +96,7 @@ export async function runLitellm(argv: string[]): Promise<void> {
   const verb = (words[0] ?? 'status').toLowerCase();
   const scope = host ? ` for ${host}` : '';
   const hostFlag = host ? ` --host ${host}` : '';
-  const gatewayWanted = () =>
-    host ? readLitellmCompression(host) === 'gateway' : litellmGatewayWanted();
+  const gatewayWanted = () => (host ? readLitellmCompression(host) === 'gateway' : litellmGatewayWanted());
   const startGate = (why: string): boolean => {
     if (gatewayWanted()) return true;
     fail(`set the policy first: tersio litellm policy gateway${hostFlag} (${why})`);
@@ -164,7 +165,10 @@ export async function runLitellm(argv: string[]): Promise<void> {
       }
       const file = path.resolve(raw);
       if (!saveLitellmGatewaySetting(key, file)) fail('could not write the settings file');
-      else console.log(`LiteLLM config path: ${file}. Restart the stack to apply: tersio litellm stop && tersio litellm start`);
+      else
+        console.log(
+          `LiteLLM config path: ${file}. Restart the stack to apply: tersio litellm stop && tersio litellm start`,
+        );
       return;
     }
     const port = Number(raw);

@@ -1,63 +1,62 @@
 // /headroom session mode: tracks the user's Headroom (headroomlabs-ai) install. Opt-in, so no preset turns it on.
-import { createHash } from 'node:crypto';
+import {createHash} from 'node:crypto';
 
 import {
-  getSharedComboState,
-  hasModeState,
-  isOmpSubagentPrompt,
-  lastCustomValue,
-  normalizeInputCommand,
-  normalizeMode,
-  reconcileSharedComboEntries,
-  sessionEntries,
-  setSharedComboListener,
-  setSharedComboMode,
-  systemPromptIncludes,
+    getSharedComboState,
+    hasModeState,
+    isOmpSubagentPrompt,
+    lastCustomValue,
+    normalizeInputCommand,
+    normalizeMode,
+    reconcileSharedComboEntries,
+    sessionEntries,
+    setSharedComboListener,
+    setSharedComboMode,
+    systemPromptIncludes,
 } from '../shared/session-state.ts';
-import { hostIdOf, injectPromptText, onHostEvent, sessionChangeEvents, setExtensionLabel } from '../shared/host.ts';
-import { announceStatus } from '../shared/status.ts';
-import type { HostScope } from '../shared/plugin-settings.ts';
-import { readHeadroomDefault, readLitellmCompression, saveModeState } from '../shared/plugin-settings.ts';
-import { isRecord, resolveHeadroomBinary, setOmpHostPaths } from '../shared/utils.ts';
-import { startSessionGateway } from '../shared/headroom-session-gateway.ts';
-import type { SessionGateway } from '../shared/headroom-session-gateway.ts';
+import {hostIdOf, injectPromptText, onHostEvent, sessionChangeEvents, setExtensionLabel} from '../shared/host.ts';
+import {announceStatus} from '../shared/status.ts';
+import type {HostScope} from '../shared/plugin-settings.ts';
+import {readHeadroomDefault, readLitellmCompression, saveModeState} from '../shared/plugin-settings.ts';
+import {isRecord, resolveHeadroomBinary, setOmpHostPaths} from '../shared/utils.ts';
+import type {SessionGateway} from '../shared/headroom-session-gateway.ts';
+import {startSessionGateway} from '../shared/headroom-session-gateway.ts';
+import type {HeadroomUpstreams} from '../shared/headroom-proxy.ts';
 import {
-  headroomHostGateway,
-  headroomHostSupported,
-  headroomProxyPort,
-  headroomProxyUrl,
-  ompDashboardPort,
-  ompRoutedModelsFiles,
+    headroomHostGateway,
+    headroomHostSupported,
+    headroomProxyPort,
+    headroomProxyUrl,
+    ompDashboardPort,
+    ompRoutedModelsFiles,
 } from '../shared/headroom-proxy.ts';
-import type { HeadroomUpstreams } from '../shared/headroom-proxy.ts';
-import type { HeadroomRoute } from '../shared/headroom-routing.ts';
-import { describeHeadroomRoute, readHeadroomRoute, sameProxyEndpoint } from '../shared/headroom-routing.ts';
+import type {HeadroomRoute} from '../shared/headroom-routing.ts';
+import {describeHeadroomRoute, readHeadroomRoute, sameProxyEndpoint} from '../shared/headroom-routing.ts';
 import {
-  headroomRestartConflict,
-  headroomRoutedHosts,
-  headroomRouteUpstreams,
-  repairHeadroomRoute,
+    headroomRestartConflict,
+    headroomRoutedHosts,
+    headroomRouteUpstreams,
+    repairHeadroomRoute,
 } from '../shared/headroom-routes.ts';
 import {
-  ensureHeadroomRuntime,
-  liveHeadroomUpstreams,
-  releaseHeadroomLease,
-  touchHeadroomLease,
+    ensureHeadroomRuntime,
+    liveHeadroomUpstreams,
+    releaseHeadroomLease,
+    touchHeadroomLease,
 } from '../shared/headroom-runtime.ts';
-import type {
-  ExtensionApi,
-  ExtensionCtx,
-  InputEvent,
-  SessionEntry,
-  SystemPromptEvent,
-} from '../shared/types.ts';
+import type {ExtensionApi, ExtensionCtx, InputEvent, SessionEntry, SystemPromptEvent} from '../shared/types.ts';
 
 const DEFAULT_MODE = 'off';
 const OMP_PAYLOAD_APIS: Record<string, true> = {
-  'openai-completions': true, 'openai-responses': true, 'openai-codex-responses': true,
-  'anthropic-messages': true, 'google-generative-ai': true, openrouter: true,
+  'openai-completions': true,
+  'openai-responses': true,
+  'openai-codex-responses': true,
+  'anthropic-messages': true,
+  'google-generative-ai': true,
+  openrouter: true,
 };
-const OMP_EXISTING_ROUTE = 'Headroom: an existing OMP proxy route may send prompts and credentials to the wrong upstream. Restore the original endpoint manually before continuing; requests are not blocked. Fallbacks such as commandcode may bypass Headroom.';
+const OMP_EXISTING_ROUTE =
+  'Headroom: an existing OMP proxy route may send prompts and credentials to the wrong upstream. Restore the original endpoint manually before continuing; requests are not blocked. Fallbacks such as commandcode may bypass Headroom.';
 
 /** True when this session needs the proxy: the mode compresses traffic, or a route points at it. */
 export function needsHeadroomProxy(mode: string, routed: boolean): boolean {
@@ -114,13 +113,13 @@ function isOffCommand(text: unknown): boolean {
   return normalizeInputCommand(text) === 'normal mode';
 }
 
-
 export default async function headroomSessionExtension(pi: ExtensionApi): Promise<void> {
   const host = hostIdOf(pi);
   // Any host that reaches Headroom through a session gateway, not the literal host name.
   const gatewayHost = headroomHostGateway(host);
-  const agentDir =
-    gatewayHost ? (pi as ExtensionApi & { pi?: { getAgentDir?: () => string } }).pi?.getAgentDir?.() : undefined;
+  const agentDir = gatewayHost
+    ? (pi as ExtensionApi & { pi?: { getAgentDir?: () => string } }).pi?.getAgentDir?.()
+    : undefined;
   if (agentDir) setOmpHostPaths(agentDir);
   // A host without a known model route would get a promise its traffic never fulfils.
   const supported = headroomHostSupported(host);
@@ -135,7 +134,6 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
   let sessionGatewayStarting: Promise<{ ok: boolean; detail: string }> | undefined;
   let previousCodexWebsocket: { at: string | undefined } | null = null;
   let sessionContext: ExtensionCtx | undefined;
-
 
   function restoreCodexWebsocket(): void {
     if (!previousCodexWebsocket) return;
@@ -155,13 +153,17 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
 
   async function ensureSessionGateway(): Promise<{ ok: boolean; detail: string }> {
     if (sessionGateway && sessionGateway.alive?.() === false) {
-      await sessionGateway.close().catch(() => { });
+      await sessionGateway.close().catch(() => {});
       sessionGateway = null;
     }
     if (sessionGatewayStarting) return sessionGatewayStarting;
     try {
       if (existingRouteReachesGateway()) {
-        return { ok: false, detail: 'existing OMP routes point at the Headroom gateway port; restore them before starting the session gateway' };
+        return {
+          ok: false,
+          detail:
+            'existing OMP routes point at the Headroom gateway port; restore them before starting the session gateway',
+        };
       }
     } catch {
       return { ok: false, detail: 'existing OMP routes could not be inspected; refusing to start the session gateway' };
@@ -173,7 +175,10 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     const bin = resolveHeadroomBinary();
     if (!bin) {
       restoreCodexWebsocket();
-      return { ok: false, detail: `Headroom binary not found on PATH. Install it yourself with: ${HEADROOM_INSTALL_HINT}` };
+      return {
+        ok: false,
+        detail: `Headroom binary not found on PATH. Install it yourself with: ${HEADROOM_INSTALL_HINT}`,
+      };
     }
     sessionGatewayStarting = (async () => {
       try {
@@ -183,10 +188,16 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
             dashboardPort: headroomProxyPort(),
             dashboardYieldPort: ompDashboardPort(headroomProxyPort()),
             onDashboardMoved: (url) => {
-              warnRoute(`Headroom dashboard moved to ${url} so the shared proxy on ${headroomProxyUrl()} can start.`, sessionContext);
+              warnRoute(
+                `Headroom dashboard moved to ${url} so the shared proxy on ${headroomProxyUrl()} can start.`,
+                sessionContext,
+              );
             },
             onDashboardWarning: (detail) => {
-              warnRoute(`Headroom: ${detail}. Start from another terminal or set TERSIO_OMP_HEADROOM_DASHBOARD_PORT.`, sessionContext);
+              warnRoute(
+                `Headroom: ${detail}. Start from another terminal or set TERSIO_OMP_HEADROOM_DASHBOARD_PORT.`,
+                sessionContext,
+              );
             },
           });
           if (!started.ok || !started.gateway) {
@@ -204,12 +215,18 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
         const gateway = sessionGateway;
         sessionGateway = null;
         if (gateway) {
-          try { await gateway.close(); } catch { /* preserve the startup error */ }
+          try {
+            await gateway.close();
+          } catch {
+            /* preserve the startup error */
+          }
         }
         restoreCodexWebsocket();
         return { ok: false, detail: `the session gateway could not start: ${(error as Error).message}` };
       }
-    })().finally(() => { sessionGatewayStarting = undefined; });
+    })().finally(() => {
+      sessionGatewayStarting = undefined;
+    });
     return sessionGatewayStarting;
   }
 
@@ -217,9 +234,11 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     if (!supported) return false;
     const normalized = normalizeMode('headroom', mode);
     if (!normalized) return false;
-    if (gatewayHost && normalized === 'on') void ensureSessionGateway().then((ready) => {
-      if (!ready.ok && currentMode === 'on') warnRoute(`Headroom: ${ready.detail}; requests are not compressed.`, ctx);
-    });
+    if (gatewayHost && normalized === 'on')
+      void ensureSessionGateway().then((ready) => {
+        if (!ready.ok && currentMode === 'on')
+          warnRoute(`Headroom: ${ready.detail}; requests are not compressed.`, ctx);
+      });
     if (gatewayHost && normalized === 'off') {
       void sessionGateway?.closeDashboard?.();
       restoreCodexWebsocket();
@@ -258,8 +277,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
         if (ready.ok && getSharedComboState().headroom === 'on') currentMode = 'on';
         else if (ready.ok) {
           void sessionGateway?.closeDashboard?.();
-        }
-        else if (getSharedComboState().headroom === 'on') setSharedComboMode('headroom', DEFAULT_MODE);
+        } else if (getSharedComboState().headroom === 'on') setSharedComboMode('headroom', DEFAULT_MODE);
       });
       return;
     }
@@ -421,9 +439,13 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
         warnRoute('Headroom: existing OMP routes could not be inspected; requests are not blocked.', ctx);
       }
       if (currentMode === 'on') {
-        warnRoute('Headroom: provider discovery and custom transports without payload events may bypass compression.', ctx);
+        warnRoute(
+          'Headroom: provider discovery and custom transports without payload events may bypass compression.',
+          ctx,
+        );
         const ready = await ensureSessionGateway();
-        if (!ready.ok) warnRoute(`Headroom OMP gateway unavailable: ${ready.detail}. Requests may bypass Headroom.`, ctx);
+        if (!ready.ok)
+          warnRoute(`Headroom OMP gateway unavailable: ${ready.detail}. Requests may bypass Headroom.`, ctx);
       }
       return;
     }
@@ -482,7 +504,9 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
       }
       try {
         const id = ctx.sessionManager?.getSessionId?.();
-        const sessionKey = id ? createHash('sha256').update(`${id}\0${model.provider}\0${model.api}\0${model.id}`).digest('hex') : undefined;
+        const sessionKey = id
+          ? createHash('sha256').update(`${id}\0${model.provider}\0${model.api}\0${model.id}`).digest('hex')
+          : undefined;
         const payload = await gateway.compress(event.payload, model.id, ctx.signal, sessionKey);
         return currentMode === 'on' && sessionGateway === gateway ? payload : undefined;
       } catch {
@@ -500,7 +524,9 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
       }
       touchHeadroomLease(sessionId);
       const bin = resolveHeadroomBinary();
-      const ready = bin ? await ensureHeadroomRuntime(bin) : { ok: false, detail: 'Headroom executable is unavailable' };
+      const ready = bin
+        ? await ensureHeadroomRuntime(bin)
+        : { ok: false, detail: 'Headroom executable is unavailable' };
       if (!ready.ok) warnRoute(`Headroom: ${ready.detail}; the request may continue.`, ctx);
     } catch {
       warnRoute('Headroom: proxy readiness could not be verified; the request may continue.', ctx);

@@ -1,26 +1,26 @@
 // Headroom's runtime, not its configuration. A durable switch points an agent at the local proxy,
+import type {ChildProcess} from 'node:child_process';
 // so the proxy has to answer before the switch is written; otherwise the agent talks to a dead port.
-import { execFileSync, spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {execFileSync, spawn} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
+import type {HeadroomUpstreams} from './headroom-proxy.ts';
 import {
-  HEADROOM_UPSTREAM_ENV,
-  HEADROOM_UPSTREAM_FLAG,
-  headroomProxyPort,
-  ompRoutedModelsFiles,
-  headroomProxyUrl,
-  claimHeadroomProxyPort,
-  releaseHeadroomProxyPort,
-  sessionGatewayChildPids,
-  UPSTREAM_DIALECTS,
-  upstreamEntries,
-  upstreamMismatches,
+    claimHeadroomProxyPort,
+    HEADROOM_UPSTREAM_ENV,
+    HEADROOM_UPSTREAM_FLAG,
+    headroomProxyPort,
+    headroomProxyUrl,
+    ompRoutedModelsFiles,
+    releaseHeadroomProxyPort,
+    sessionGatewayChildPids,
+    UPSTREAM_DIALECTS,
+    upstreamEntries,
+    upstreamMismatches,
 } from './headroom-proxy.ts';
-import type { HeadroomUpstreams } from './headroom-proxy.ts';
-import { cacheGet, cachePut } from './cache-store.ts';
-import { homeDir, tersioHome } from './utils.ts';
+import {cacheGet, cachePut} from './cache-store.ts';
+import {homeDir, tersioHome} from './utils.ts';
 
 export { headroomProxyPort, headroomProxyUrl };
 
@@ -105,18 +105,30 @@ export function liveHeadroomUpstreams(
       if (!url) {
         if (process.platform !== 'linux') return null;
         try {
-          env ??= Object.fromEntries(readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').filter(Boolean).map((entry) => {
-            const at = entry.indexOf('=');
-            return [entry.slice(0, at), entry.slice(at + 1)];
-          }));
+          env ??= Object.fromEntries(
+            readFileSync(`/proc/${pid}/environ`, 'utf8')
+              .split('\0')
+              .filter(Boolean)
+              .map((entry) => {
+                const at = entry.indexOf('=');
+                return [entry.slice(0, at), entry.slice(at + 1)];
+              }),
+          );
         } catch {
           return null;
         }
-        url = env[HEADROOM_UPSTREAM_ENV[dialect]] || (dialect === 'anthropic' ? env.ANTHROPIC_FOUNDRY_BASE_URL : undefined);
+        url =
+          env[HEADROOM_UPSTREAM_ENV[dialect]] || (dialect === 'anthropic' ? env.ANTHROPIC_FOUNDRY_BASE_URL : undefined);
         if (!url && dialect === 'anthropic') {
-          const openai = flagValue(args, HEADROOM_UPSTREAM_FLAG.openai) || env.OPENAI_TARGET_API_URL || 'https://api.openai.com';
+          const openai =
+            flagValue(args, HEADROOM_UPSTREAM_FLAG.openai) || env.OPENAI_TARGET_API_URL || 'https://api.openai.com';
           try {
-            if (new URL(openai).origin !== 'https://api.openai.com' || env.GITHUB_COPILOT_API_URL || env.GITHUB_COPILOT_PROXY_URL) return null;
+            if (
+              new URL(openai).origin !== 'https://api.openai.com' ||
+              env.GITHUB_COPILOT_API_URL ||
+              env.GITHUB_COPILOT_PROXY_URL
+            )
+              return null;
           } catch {
             return null;
           }
@@ -141,8 +153,7 @@ const WINDOWS_PROXY_FILTER =
 export function inspectHeadroomProxyPids(): number[] | null {
   try {
     if (process.platform === 'win32') {
-      const script =
-        `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter "Name LIKE 'python%' OR Name = 'headroom.exe'" | Where-Object { ${WINDOWS_PROXY_FILTER} } | ForEach-Object { $_.ProcessId }`;
+      const script = `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter "Name LIKE 'python%' OR Name = 'headroom.exe'" | Where-Object { ${WINDOWS_PROXY_FILTER} } | ForEach-Object { $_.ProcessId }`;
       const candidates = parsePids(
         execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
           encoding: 'utf8',
@@ -183,7 +194,9 @@ export function inspectHeadroomProxyPids(): number[] | null {
     }
     return pids;
   } catch (error) {
-    return process.platform !== 'win32' && error instanceof Error && 'status' in error && error.status === 1 ? [] : null;
+    return process.platform !== 'win32' && error instanceof Error && 'status' in error && error.status === 1
+      ? []
+      : null;
   }
 }
 
@@ -202,8 +215,10 @@ function isWindowsProxyArgv(argv: string[]): boolean {
   const executable = argv[0]?.split(/[\\/]/).at(-1)?.toLowerCase();
   if (executable === 'headroom.exe') return argv[1] === 'proxy';
   if (!/^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(executable ?? '')) return false;
-  return (argv[1] === '-m' && (argv[2] === 'headroom.cli' || argv[2] === 'headroom') && argv[3] === 'proxy') ||
-    (/(?:^|[\\/])headroom(?:\.exe)?$/i.test(argv[1] ?? '') && argv[2] === 'proxy');
+  return (
+    (argv[1] === '-m' && (argv[2] === 'headroom.cli' || argv[2] === 'headroom') && argv[3] === 'proxy') ||
+    (/(?:^|[\\/])headroom(?:\.exe)?$/i.test(argv[1] ?? '') && argv[2] === 'proxy')
+  );
 }
 
 /** Split a Windows process command line using the argument quoting rules of the C runtime. */
@@ -252,8 +267,7 @@ function proxyArgvOf(pid: number): string[] | null {
       return args;
     }
     if (process.platform === 'win32') {
-      const script =
-        `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Where-Object { ${WINDOWS_PROXY_FILTER} } | ForEach-Object { $_.CommandLine }`;
+      const script = `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Where-Object { ${WINDOWS_PROXY_FILTER} } | ForEach-Object { $_.CommandLine }`;
       const command = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
         encoding: 'utf8',
         timeout: 8_000,
@@ -283,8 +297,6 @@ function proxyPortOf(argv: string[] | null): number | null {
   const port = value && /^\d+$/.test(value) ? Number(value) : NaN;
   return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
 }
-
-
 
 interface DeploymentProfile {
   profile: string;
@@ -540,12 +552,21 @@ async function startRuntime(bin: string, upstreams: HeadroomUpstreams = {}): Pro
       }
     }
     args = withoutTelemetry(args);
-    if (args.some((arg, index) => UPSTREAM_DIALECTS.some((dialect) => {
-      const flag = HEADROOM_UPSTREAM_FLAG[dialect];
-      const url = arg === flag ? args[index + 1] : arg.startsWith(`${flag}=`) ? arg.slice(flag.length + 1) : undefined;
-      return url && sensitiveUpstream(url);
-    }))) {
-      return { ok: false, detail: 'a Headroom upstream URL contains credentials or query parameters and cannot be passed in process arguments' };
+    if (
+      args.some((arg, index) =>
+        UPSTREAM_DIALECTS.some((dialect) => {
+          const flag = HEADROOM_UPSTREAM_FLAG[dialect];
+          const url =
+            arg === flag ? args[index + 1] : arg.startsWith(`${flag}=`) ? arg.slice(flag.length + 1) : undefined;
+          return url && sensitiveUpstream(url);
+        }),
+      )
+    ) {
+      return {
+        ok: false,
+        detail:
+          'a Headroom upstream URL contains credentials or query parameters and cannot be passed in process arguments',
+      };
     }
     let spawnFailure = '';
     let child: ChildProcess;
@@ -578,7 +599,9 @@ async function startRuntime(bin: string, upstreams: HeadroomUpstreams = {}): Pro
     }
   }
   // The launcher can override inherited privacy settings via the manifest or a supervisor, and can write the manifest.
-  const reason = profiles.length ? '; supervisor recovery skipped: telemetry and beacon opt-outs cannot be enforced safely' : '';
+  const reason = profiles.length
+    ? '; supervisor recovery skipped: telemetry and beacon opt-outs cannot be enforced safely'
+    : '';
   return { ok: false, detail: `headroom did not answer on ${headroomProxyUrl()}${reason}` };
 }
 
@@ -742,11 +765,13 @@ export async function releaseHeadroomLease(sessionId: string): Promise<HeadroomR
   return { ok: true, detail: 'session released; proxy kept for configured model routes' };
 }
 
-
 function readyRuntime(upstreams: HeadroomUpstreams, detail: string): HeadroomRuntimeResult {
   // The saved deployment says nothing about what the running process forwards, so only its live process information counts.
   if (!upstreams.openai && !upstreams.anthropic) return { ok: true, detail };
-  const live = liveHeadroomUpstreams(headroomProxyPort(), upstreamEntries(upstreams).map(([dialect]) => dialect));
+  const live = liveHeadroomUpstreams(
+    headroomProxyPort(),
+    upstreamEntries(upstreams).map(([dialect]) => dialect),
+  );
   if (live && upstreamMismatches(upstreams, live).length === 0) return { ok: true, detail };
   // The caller names no restart, so the message carries the one action that clears the refusal.
   return {
@@ -785,11 +810,11 @@ export async function tersioBridgeOn(port: number): Promise<boolean> {
  * for that bridge; a foreign listener is left to the existing failure path.
  */
 export async function waitForSharedPortRelease(port: number, budgetMs = 8_000): Promise<boolean> {
-  if (!await tersioBridgeOn(port)) return true;
+  if (!(await tersioBridgeOn(port))) return true;
   const deadline = Date.now() + budgetMs;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 250));
-    if (!await tersioBridgeOn(port)) return true;
+    if (!(await tersioBridgeOn(port))) return true;
   }
   return false;
 }
@@ -822,7 +847,10 @@ export async function ensureHeadroomRuntime(
   upstreams: HeadroomUpstreams = {},
 ): Promise<HeadroomRuntimeResult> {
   if (upstreamEntries(upstreams).some(([, url]) => sensitiveUpstream(url))) {
-    return { ok: false, detail: 'a Headroom upstream URL contains credentials or query parameters and cannot be verified safely' };
+    return {
+      ok: false,
+      detail: 'a Headroom upstream URL contains credentials or query parameters and cannot be verified safely',
+    };
   }
   if (await headroomRuntimeUp()) return readyRuntime(upstreams, 'headroom proxy already running');
   const blocked = startupRouteBlock();
@@ -870,8 +898,11 @@ export async function ensureHeadroomRuntime(
       // A session bridge on the shared port yields it; the claim stays until this start settles.
       claimHeadroomProxyPort(port);
       try {
-        if (!await waitForSharedPortRelease(port)) {
-          return { ok: false, detail: `the shared port ${port} is still held by an OMP dashboard; stop that session or set TERSIO_OMP_HEADROOM_DASHBOARD_PORT` };
+        if (!(await waitForSharedPortRelease(port))) {
+          return {
+            ok: false,
+            detail: `the shared port ${port} is still held by an OMP dashboard; stop that session or set TERSIO_OMP_HEADROOM_DASHBOARD_PORT`,
+          };
         }
         return await startRuntime(bin, upstreams);
       } finally {

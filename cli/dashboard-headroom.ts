@@ -2,30 +2,28 @@
 // action per agent — no per-session wrap, no ledger of which tool was wrapped when.
 
 import type http from 'node:http';
-import { hostCap } from '../extensions/shared/host-caps.ts';
+import {hostCap} from '../extensions/shared/host-caps.ts';
 import {
-  headroomHostDurable,
-  headroomProxyPort,
-  headroomProxyUrl,
-  ompDashboardPort,
-  type HeadroomUpstreams,
+    headroomHostDurable,
+    headroomProxyPort,
+    headroomProxyUrl,
+    type HeadroomUpstreams,
+    ompDashboardPort,
 } from '../extensions/shared/headroom-proxy.ts';
-import { describeHeadroomRoute, readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
+import {describeHeadroomRoute, readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
 import {
-  headroomRestartConflict,
-  headroomRoutePreflight,
-  headroomRouteUpstreams,
-  routeHostOff,
-  routeHostOn,
+    headroomRestartConflict,
+    headroomRoutePreflight,
+    headroomRouteUpstreams,
+    routeHostOff,
+    routeHostOn,
 } from '../extensions/shared/headroom-routes.ts';
-import { liveHeadroomUpstreams, tersioBridgeOn } from '../extensions/shared/headroom-runtime.ts';
-import { readHeadroomReport } from '../extensions/shared/agent-stats.ts';
-import { detectHosts } from './hosts.ts';
-import { codexPresent, resolveHeadroomBinary, resolveHostBinary } from '../extensions/shared/utils.ts';
-import {
-  effectiveLitellmCompression,
-} from '../extensions/shared/plugin-settings.ts';
-import { gatewayStatus, litellmGatewaySettings } from '../extensions/shared/litellm-runtime.ts';
+import {liveHeadroomUpstreams, tersioBridgeOn} from '../extensions/shared/headroom-runtime.ts';
+import {readHeadroomReport} from '../extensions/shared/agent-stats.ts';
+import {detectHosts} from './hosts.ts';
+import {codexPresent, resolveHeadroomBinary, resolveHostBinary} from '../extensions/shared/utils.ts';
+import {effectiveLitellmCompression} from '../extensions/shared/plugin-settings.ts';
+import {gatewayStatus, litellmGatewaySettings} from '../extensions/shared/litellm-runtime.ts';
 
 export interface HeadroomRouteCtx {
   json: (res: Pick<http.ServerResponse, 'writeHead' | 'end'>, code: number, body: unknown) => void;
@@ -145,9 +143,13 @@ export async function handleHeadroomRoutes(
         detail: `${name}: Headroom route could not be restored: ${error instanceof Error ? error.message : String(error)}`,
       }));
       // Other OMP profiles share this proxy even when the current profile was just restored.
-      ctx.json(res, 200, removed.ok
-        ? { ok: true, detail: `${removed.detail}; the shared proxy was not stopped` }
-        : { ok: false, error: removed.detail });
+      ctx.json(
+        res,
+        200,
+        removed.ok
+          ? { ok: true, detail: `${removed.detail}; the shared proxy was not stopped` }
+          : { ok: false, error: removed.detail },
+      );
       return true;
     }
     const bin = resolveHeadroomBinary();

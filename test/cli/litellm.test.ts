@@ -1,20 +1,20 @@
-import { expect, test } from 'vitest';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { gatewayStateFile, litellmGatewaySettings } from '../../extensions/shared/litellm-runtime.ts';
-import path, { dirname } from 'node:path';
-import { freePort, quietly, withHome } from '../helpers/env.ts';
-import { runLitellm } from '../../cli/litellm.ts';
+import {expect, test} from 'vitest';
+import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {createServer} from 'node:http';
+import type {AddressInfo} from 'node:net';
+import {gatewayStateFile, litellmGatewaySettings} from '../../extensions/shared/litellm-runtime.ts';
+import path, {dirname} from 'node:path';
+import {freePort, quietly, withHome} from '../helpers/env.ts';
+import {runLitellm} from '../../cli/litellm.ts';
 import {
-  readHeadroomDefault,
-  readLitellmCompression,
-  saveComboSetup,
-  saveLitellmGatewayEnabled,
-  saveModeState,
-  saveStatusVisible,
+    readHeadroomDefault,
+    readLitellmCompression,
+    saveComboSetup,
+    saveLitellmGatewayEnabled,
+    saveModeState,
+    saveStatusVisible,
 } from '../../extensions/shared/plugin-settings.ts';
-import { storedProfile } from '../../cli/profile.ts';
+import {storedProfile} from '../../cli/profile.ts';
 
 function settingsFile(home: string): string {
   return path.join(home, '.tersio', 'settings.json');
@@ -50,12 +50,24 @@ test('a mode or status write never snapshots the legacy store into this file', a
       path.join(lockDir, 'omp-plugins.lock.json'),
       JSON.stringify({
         settings: {
-          '@krtclcdy/tersio': { cavemanDefault: 'ultra', ponytailDefault: 'full', accent: 'amber', statusVisible: false },
+          '@krtclcdy/tersio': {
+            cavemanDefault: 'ultra',
+            ponytailDefault: 'full',
+            accent: 'amber',
+            statusVisible: false,
+          },
         },
       }),
     );
     // The three writers that still started from the merged store: each must persist only its patch.
-    saveModeState('omp', { caveman: 'lite', rtk: 'on', ponytail: 'off', pstack: 'off', headroom: 'off', level: 'custom' });
+    saveModeState('omp', {
+      caveman: 'lite',
+      rtk: 'on',
+      ponytail: 'off',
+      pstack: 'off',
+      headroom: 'off',
+      level: 'custom',
+    });
     saveComboSetup('lite');
     saveStatusVisible('omp', true);
     const written = stored(home);
@@ -156,10 +168,7 @@ test('selecting the gateway policy warns when no managed gateway is up', async (
 test('the gateway policy still warns when the managed stack is enabled but nothing answers', async () => {
   await withHome(async (home) => {
     mkdirSync(path.join(home, '.tersio'), { recursive: true });
-    writeFileSync(
-      settingsFile(home),
-      JSON.stringify({ litellmGatewayEnabled: true }),
-    );
+    writeFileSync(settingsFile(home), JSON.stringify({ litellmGatewayEnabled: true }));
     // The flag alone is not proof: the probe reaches a port nothing listens on here, so the
     // warning fires. Moving the gateway off 4000 keeps a real local proxy out of the assertion.
     writeFileSync(settingsFile(home), JSON.stringify({ litellmGatewayEnabled: true, litellmGatewayPort: 1 }));

@@ -1,8 +1,8 @@
 // One settings file for every host; parse failure yields {} with per-caller defaults.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { homeDir, tersioHome } from './utils.ts';
+import {homeDir, tersioHome} from './utils.ts';
 
 export const PLUGIN_NAME = '@krtclcdy/tersio';
 
@@ -91,7 +91,12 @@ export function readPluginSettings(): Record<string, unknown> {
   for (const [name, section] of Object.entries(fileHosts)) {
     const before = hosts[name];
     hosts[name] =
-      before && typeof before === 'object' && !Array.isArray(before) && section && typeof section === 'object' && !Array.isArray(section)
+      before &&
+      typeof before === 'object' &&
+      !Array.isArray(before) &&
+      section &&
+      typeof section === 'object' &&
+      !Array.isArray(section)
         ? { ...(before as Record<string, unknown>), ...(section as Record<string, unknown>) }
         : section;
   }
@@ -158,6 +163,10 @@ export function readComboDefault(host?: HostScope | null): string {
 
 export function readCavemanDefault(host?: HostScope | null): string {
   return readStringDefault('cavemanDefault', CAVEMAN_MODES, host);
+}
+
+export function readTrim2Default(host: HostScope): boolean {
+  return hostDefaults(host).trim2Default === true;
 }
 
 export function readRtkDefault(host?: HostScope | null): boolean {
@@ -235,14 +244,14 @@ export function saveLitellmCompression(host: HostScope | null, value: LitellmCom
     const stored = fileOnlySettings();
     const next = host
       ? {
-        ...stored,
-        hosts: {
-          ...(stored.hosts as Record<string, unknown> | undefined),
-          // The file's own host section, never hostDefaults(): that one reads the merged stores,
-          // and a write must not copy legacy values in behind the user's back.
-          [host]: { ...fileHostSection(stored, host), litellmCompression: value },
-        },
-      }
+          ...stored,
+          hosts: {
+            ...(stored.hosts as Record<string, unknown> | undefined),
+            // The file's own host section, never hostDefaults(): that one reads the merged stores,
+            // and a write must not copy legacy values in behind the user's back.
+            [host]: { ...fileHostSection(stored, host), litellmCompression: value },
+          },
+        }
       : { ...stored, litellmCompression: value };
     writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
     return true;
@@ -382,12 +391,12 @@ export function saveComboSetup(level: string, host?: HostScope | null): boolean 
   // A host scope writes its own section, so this agent's preset never becomes every agent's.
   const next = host
     ? {
-      ...stored,
-      hosts: {
-        ...(stored.hosts as Record<string, unknown> | undefined),
-        [host]: { ...fileHostSection(stored, host), ...patch },
-      },
-    }
+        ...stored,
+        hosts: {
+          ...(stored.hosts as Record<string, unknown> | undefined),
+          [host]: { ...fileHostSection(stored, host), ...patch },
+        },
+      }
     : { ...stored, ...patch };
   writeFileSync(file, `${JSON.stringify({ ...next, comboSetupComplete: true }, null, 2)}\n`, 'utf8');
   return true;

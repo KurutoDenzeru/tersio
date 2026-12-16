@@ -1,21 +1,17 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 import {
-  ensureTersioMcp,
-  removeTersioMcp,
-  tersioMcpConfigured,
-  tersioMcpFile
+    ensureTersioMcp,
+    removeTersioMcp,
+    tersioMcpConfigured,
+    tersioMcpFile,
 } from '../../extensions/shared/mcp-config.ts';
-import {
-  ompCachedEndpoint,
-  ompModelsDb,
-  restoreOmpGateway,
-} from '../../extensions/shared/headroom-proxy.ts';
-import { readHeadroomRoute } from '../../extensions/shared/headroom-routing.ts';
-import { ompHostProfile, ompMcpProfile, ompPluginsDir, setOmpHostPaths } from '../../extensions/shared/utils.ts';
-import { sqliteAvailable, sqliteExec } from '../../extensions/shared/sqlite.ts';
-import { withHome } from '../helpers/env.ts';
+import {ompCachedEndpoint, ompModelsDb, restoreOmpGateway} from '../../extensions/shared/headroom-proxy.ts';
+import {readHeadroomRoute} from '../../extensions/shared/headroom-routing.ts';
+import {ompHostProfile, ompMcpProfile, ompPluginsDir, setOmpHostPaths} from '../../extensions/shared/utils.ts';
+import {sqliteAvailable, sqliteExec} from '../../extensions/shared/sqlite.ts';
+import {withHome} from '../helpers/env.ts';
 
 beforeEach(() => {
   for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_DATA_HOME']) {
@@ -165,7 +161,8 @@ test('Headroom reads and restores only the selected OMP profile', () => {
     const profileDir = path.join(root, 'profiles', 'work', 'agent');
     const overrideDir = path.join(home, 'other-agent');
     process.env.PI_CODING_AGENT_DIR = overrideDir;
-    const models = 'providers:\n  example:\n    api: openai-completions\n    baseUrl: https://example.test/v1\n    models:\n    - id: demo\n';
+    const models =
+      'providers:\n  example:\n    api: openai-completions\n    baseUrl: https://example.test/v1\n    models:\n    - id: demo\n';
     const config = 'modelRoles:\n  default: example/demo\n';
     for (const dir of [defaultDir, profileDir, overrideDir]) {
       mkdirSync(dir, { recursive: true });
@@ -278,9 +275,14 @@ test('OMP host paths stay fixed after environment and XDG changes', () => {
     setOmpHostPaths(agentDir, hostDb, 'work');
     expect(ompMcpProfile()).toBeNull();
     setOmpHostPaths(agentDir, hostDb, null);
-    expect(ompPluginsDir()).toBe(path.join(process.platform === 'linux' || process.platform === 'darwin'
-      ? path.join(home, 'data', 'omp')
-      : path.join(home, '.omp'), 'plugins'));
+    expect(ompPluginsDir()).toBe(
+      path.join(
+        process.platform === 'linux' || process.platform === 'darwin'
+          ? path.join(home, 'data', 'omp')
+          : path.join(home, '.omp'),
+        'plugins',
+      ),
+    );
   });
 });
 

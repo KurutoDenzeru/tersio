@@ -2,9 +2,9 @@
 // Nothing here starts a proxy; headroom's own install does that.
 import fs from 'node:fs';
 import path from 'node:path';
-import { homeDir, ompAgentDataDir, ompAgentDir as resolveOmpAgentDir, ompHostModelsDb, tersioHome } from './utils.ts';
-import { hostCap, opencodeConfigDir } from './host-caps.ts';
-import { sqliteRead } from './sqlite.ts';
+import {homeDir, ompAgentDataDir, ompAgentDir as resolveOmpAgentDir, ompHostModelsDb, tersioHome} from './utils.ts';
+import {hostCap, opencodeConfigDir} from './host-caps.ts';
+import {sqliteRead} from './sqlite.ts';
 
 /** Headroom's default proxy port, written into the durable config of the tools its init omits. */
 export const HEADROOM_PORT = 8787;
@@ -288,7 +288,7 @@ export function ompProfileModelsFiles(): string[] {
 export function configReferencesHeadroomProxy(text: string, port: number = headroomProxyPort()): boolean {
   const withoutComments = text.replace(
     /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|https?:\/\/[^\s"'`,}#]+|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
-    (token) => token.startsWith('//') || token.startsWith('/*') ? '' : token,
+    (token) => (token.startsWith('//') || token.startsWith('/*') ? '' : token),
   );
   for (const line of withoutComments.replace(/\\\//g, '/').split(/\r?\n/)) {
     const code = line.replace(/\s+#.*$/, '');
@@ -313,7 +313,6 @@ export function ompRoutedModelsFiles(port: number = headroomProxyPort()): string
     return configReferencesHeadroomProxy(text, port);
   });
 }
-
 
 /** omp's model cache: the catalog it resolves a selector against, including its built-in providers. */
 export function ompModelsDb(): string {
@@ -377,14 +376,11 @@ export function ompCachedEndpoint(model: string): OmpCachedEndpoint | null {
   return null;
 }
 
-
 /** OpenCode's config; the first that exists wins, matching headroom's own lookup order. */
 export function opencodeConfigFiles(): string[] {
   const dir = opencodeConfigDir();
   return [path.join(dir, 'opencode.json'), path.join(dir, 'opencode.jsonc')];
 }
-
-
 
 function loopbackHost(host: string): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
@@ -409,9 +405,13 @@ interface OmpProviderBlock {
   markerLine: number | null;
 }
 
-
 export function isHeadroomCompatibleApi(api: string): boolean {
-  return api === 'anthropic-messages' || api === 'openai-completions' || api === 'openai-responses' || api === 'openai-codex-responses';
+  return (
+    api === 'anthropic-messages' ||
+    api === 'openai-completions' ||
+    api === 'openai-responses' ||
+    api === 'openai-codex-responses'
+  );
 }
 
 /** The provider blocks in omp's models.yml, with line numbers for a surgical baseUrl rewrite. */
@@ -459,7 +459,6 @@ export function ompProviderNames(text: string): Set<string> {
   return new Set(ompProviderBlocks(text).map((block) => block.name));
 }
 
-
 /**
  * Put back the endpoints Tersio moved in omp's models file and drop the markers it wrote. Only a line
  * still pointing at this proxy is restored, so a provider the user changed afterwards is left alone.
@@ -489,7 +488,10 @@ export function restoreOmpGateway(port: number = headroomProxyPort(), file?: str
       if (trimmed !== '' && raw.length - raw.trimStart().length <= 2) break;
       if (!trimmed.startsWith('baseUrl:')) continue;
       const marker = lines[i - 1]?.trim().match(/^# tersio-headroom-upstream:\s*(.+)$/)?.[1];
-      const current = trimmed.slice('baseUrl:'.length).trim().replace(/^['"]|['"]$/g, '');
+      const current = trimmed
+        .slice('baseUrl:'.length)
+        .trim()
+        .replace(/^['"]|['"]$/g, '');
       if (marker && /^http:\/\//i.test(current) && pointsToProxy(current, port)) {
         lines[i] = `${raw.match(/^\s*/)?.[0] ?? '      '}baseUrl: ${marker}`;
         drop.add(i - 1);
@@ -505,5 +507,3 @@ export function restoreOmpGateway(port: number = headroomProxyPort(), file?: str
     return false;
   }
 }
-
-

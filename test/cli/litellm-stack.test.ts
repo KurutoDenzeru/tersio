@@ -1,21 +1,25 @@
-import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {spawn} from 'node:child_process';
+import {chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { expect, test } from 'vitest';
-import { freePort, quietly, withHome } from '../helpers/env.ts';
-import { runLitellm } from '../../cli/litellm.ts';
+import {expect, test} from 'vitest';
+import {freePort, quietly, withHome} from '../helpers/env.ts';
+import {runLitellm} from '../../cli/litellm.ts';
 import {
-  argvIs,
-  gatewayConfigTemplate,
-  gatewayStateFile,
-  litellmGatewaySettings,
-  readGatewayState,
-  startStack,
-  stopStack,
-  validateGatewayConfig,
+    argvIs,
+    gatewayConfigTemplate,
+    gatewayStateFile,
+    litellmGatewaySettings,
+    readGatewayState,
+    startStack,
+    stopStack,
+    validateGatewayConfig,
 } from '../../extensions/shared/litellm-runtime.ts';
-import { readLitellmCompression, saveLitellmCompression, saveLitellmGatewayEnabled } from '../../extensions/shared/plugin-settings.ts';
+import {
+    readLitellmCompression,
+    saveLitellmCompression,
+    saveLitellmGatewayEnabled,
+} from '../../extensions/shared/plugin-settings.ts';
 
 const COMPRESSOR = 8792;
 
@@ -316,91 +320,95 @@ test('a port someone else holds names the command that moves it', async () => {
   });
 });
 
-test.skipIf(process.platform === 'win32')('start, status and stop run against real loopback processes', async () => {
-  await withHome(async (home) => {
-    // The fakes answer every path with 200: the readiness probes only need a listener on --port.
-    const bin = path.join(home, 'bin');
-    mkdirSync(bin, { recursive: true });
-    const fake = (name: string): string => {
-      const file = path.join(bin, name);
-      writeFileSync(
-        file,
-        `#!/usr/bin/env node
+test.skipIf(process.platform === 'win32')(
+  'start, status and stop run against real loopback processes',
+  async () => {
+    await withHome(async (home) => {
+      // The fakes answer every path with 200: the readiness probes only need a listener on --port.
+      const bin = path.join(home, 'bin');
+      mkdirSync(bin, { recursive: true });
+      const fake = (name: string): string => {
+        const file = path.join(bin, name);
+        writeFileSync(
+          file,
+          `#!/usr/bin/env node
 const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
 require('node:http').createServer((_req, res) => { res.writeHead(200); res.end('ok'); }).listen(port, '127.0.0.1');
 `,
+          'utf8',
+        );
+        chmodSync(file, 0o755);
+        return file;
+      };
+      const gatewayPort = await freePort();
+      let compressorPort = await freePort();
+      while (compressorPort === gatewayPort) compressorPort = await freePort();
+      mkdirSync(path.join(home, '.tersio'), { recursive: true });
+      writeFileSync(
+        path.join(home, '.tersio', 'settings.json'),
+        JSON.stringify({ litellmGatewayPort: gatewayPort, litellmCompressorPort: compressorPort }),
         'utf8',
       );
-      chmodSync(file, 0o755);
-      return file;
-    };
-    const gatewayPort = await freePort();
-    let compressorPort = await freePort();
-    while (compressorPort === gatewayPort) compressorPort = await freePort();
-    mkdirSync(path.join(home, '.tersio'), { recursive: true });
-    writeFileSync(
-      path.join(home, '.tersio', 'settings.json'),
-      JSON.stringify({ litellmGatewayPort: gatewayPort, litellmCompressorPort: compressorPort }),
-      'utf8',
-    );
-    const settings = litellmGatewaySettings();
-    writeConfig(settings.configFile, gatewayConfigTemplate(compressorPort));
+      const settings = litellmGatewaySettings();
+      writeConfig(settings.configFile, gatewayConfigTemplate(compressorPort));
 
-    // The gateway is `uv tool run ... litellm`; faking uv keeps a real proxy out of the test.
-    fake('uv');
-    const previous = { bin: process.env.TERSIO_HEADROOM_BIN, path: process.env.PATH };
-    process.env.TERSIO_HEADROOM_BIN = fake('headroom');
-    process.env.PATH = `${bin}${path.delimiter}${previous.path ?? ''}`;
-    try {
-      const started = await startStack();
-      expect(started.ok, started.detail).toBe(true);
-      const state = readGatewayState();
-      expect(state?.gateway.port).toBe(gatewayPort);
-      expect(state?.compressor.port).toBe(compressorPort);
+      // The gateway is `uv tool run ... litellm`; faking uv keeps a real proxy out of the test.
+      fake('uv');
+      const previous = { bin: process.env.TERSIO_HEADROOM_BIN, path: process.env.PATH };
+      process.env.TERSIO_HEADROOM_BIN = fake('headroom');
+      process.env.PATH = `${bin}${path.delimiter}${previous.path ?? ''}`;
+      try {
+        const started = await startStack();
+        expect(started.ok, started.detail).toBe(true);
+        const state = readGatewayState();
+        expect(state?.gateway.port).toBe(gatewayPort);
+        expect(state?.compressor.port).toBe(compressorPort);
 
-      // A recorded pid is not a running stack: only the probes prove both fakes serve.
-      const status = await quietly(() => runLitellm(['status']));
-      const text = status.out.join('\n');
-      expect(text).toContain(`gateway up on 127.0.0.1:${gatewayPort}`);
-      expect(text).toContain(`compressor up on 127.0.0.1:${compressorPort}`);
+        // A recorded pid is not a running stack: only the probes prove both fakes serve.
+        const status = await quietly(() => runLitellm(['status']));
+        const text = status.out.join('\n');
+        expect(text).toContain(`gateway up on 127.0.0.1:${gatewayPort}`);
+        expect(text).toContain(`compressor up on 127.0.0.1:${compressorPort}`);
 
-      // Starting twice must not spawn a second pair.
-      const again = await startStack();
-      expect(again.ok, again.detail).toBe(true);
-      expect(again.detail).toContain('already running');
+        // Starting twice must not spawn a second pair.
+        const again = await startStack();
+        expect(again.ok, again.detail).toBe(true);
+        expect(again.detail).toContain('already running');
 
-      const pids = [state!.gateway.pid, state!.compressor.pid];
-      // A crashed compressor leaves half a stack, which `start` cannot take: status must say so.
-      process.kill(state!.compressor.pid, 'SIGTERM');
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      const half = await quietly(() => runLitellm(['status']));
-      expect(half.out.join('\n')).toContain('tersio litellm stop && tersio litellm start');
+        const pids = [state!.gateway.pid, state!.compressor.pid];
+        // A crashed compressor leaves half a stack, which `start` cannot take: status must say so.
+        process.kill(state!.compressor.pid, 'SIGTERM');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const half = await quietly(() => runLitellm(['status']));
+        expect(half.out.join('\n')).toContain('tersio litellm stop && tersio litellm start');
 
-      const stopped = await stopStack();
-      expect(stopped.ok, stopped.detail).toBe(true);
-      expect(readGatewayState()).toBeNull();
-      for (const pid of pids) expect(() => process.kill(pid, 0), `pid ${pid} must be gone`).toThrow(/kill ESRCH/);
+        const stopped = await stopStack();
+        expect(stopped.ok, stopped.detail).toBe(true);
+        expect(readGatewayState()).toBeNull();
+        for (const pid of pids) expect(() => process.kill(pid, 0), `pid ${pid} must be gone`).toThrow(/kill ESRCH/);
 
-      // The proxy is the transport for litellm/... models: a policy change away from gateway must
-      // refuse while it answers, rather than cut callers off or leave the guardrail compressing.
-      saveLitellmCompression('omp', 'gateway');
-      saveLitellmGatewayEnabled(true);
-      expect((await startStack()).ok).toBe(true);
-      const flipped = await quietly(() => runLitellm(['policy', 'local', '--host', 'omp']));
-      expect(flipped.code).toBe(1);
-      expect(flipped.err.join('\n')).toContain('stopping it would cut off litellm models');
-      expect(readLitellmCompression('omp')).toBe('gateway');
-      // The documented order: stop, then change the policy.
-      expect((await stopStack()).ok).toBe(true);
-      const after = await quietly(() => runLitellm(['policy', 'local', '--host', 'omp']));
-      expect(after.code).toBeUndefined();
-      expect(readLitellmCompression('omp')).toBe('local');
-    } finally {
-      await stopStack();
-      if (previous.bin === undefined) delete process.env.TERSIO_HEADROOM_BIN;
-      else process.env.TERSIO_HEADROOM_BIN = previous.bin;
-      if (previous.path === undefined) delete process.env.PATH;
-      else process.env.PATH = previous.path;
-    }
-  });
-}, 30000);
+        // The proxy is the transport for litellm/... models: a policy change away from gateway must
+        // refuse while it answers, rather than cut callers off or leave the guardrail compressing.
+        saveLitellmCompression('omp', 'gateway');
+        saveLitellmGatewayEnabled(true);
+        expect((await startStack()).ok).toBe(true);
+        const flipped = await quietly(() => runLitellm(['policy', 'local', '--host', 'omp']));
+        expect(flipped.code).toBe(1);
+        expect(flipped.err.join('\n')).toContain('stopping it would cut off litellm models');
+        expect(readLitellmCompression('omp')).toBe('gateway');
+        // The documented order: stop, then change the policy.
+        expect((await stopStack()).ok).toBe(true);
+        const after = await quietly(() => runLitellm(['policy', 'local', '--host', 'omp']));
+        expect(after.code).toBeUndefined();
+        expect(readLitellmCompression('omp')).toBe('local');
+      } finally {
+        await stopStack();
+        if (previous.bin === undefined) delete process.env.TERSIO_HEADROOM_BIN;
+        else process.env.TERSIO_HEADROOM_BIN = previous.bin;
+        if (previous.path === undefined) delete process.env.PATH;
+        else process.env.PATH = previous.path;
+      }
+    });
+  },
+  30000,
+);

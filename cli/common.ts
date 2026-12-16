@@ -16,10 +16,13 @@ const RTK_BINARY_NAME = IS_WINDOWS ? 'rtk.exe' : 'rtk';
 const HOME = process.env.HOME || process.env.USERPROFILE || '';
 function requiredOmpPath(dir: string | null): string {
   if (dir === null) {
-    const mcpProfile = process.argv[2] === 'mcp'
-      ? process.argv.find((arg) => arg.startsWith('--tersio-omp-profile='))
-      : undefined;
-    const name = mcpProfile ? '--tersio-omp-profile' : process.env.OMP_PROFILE !== undefined ? 'OMP_PROFILE' : 'PI_PROFILE';
+    const mcpProfile =
+      process.argv[2] === 'mcp' ? process.argv.find((arg) => arg.startsWith('--tersio-omp-profile=')) : undefined;
+    const name = mcpProfile
+      ? '--tersio-omp-profile'
+      : process.env.OMP_PROFILE !== undefined
+        ? 'OMP_PROFILE'
+        : 'PI_PROFILE';
     const value = mcpProfile ? mcpProfile.slice(name.length + 1) : process.env[name];
     throw new Error(`Invalid OMP profile: ${name}=${JSON.stringify(value)}`);
   }
@@ -294,7 +297,7 @@ async function writeConfigLines(
   options: WriteOptions = {},
 ): Promise<void> {
   await fs.mkdir(path.dirname(configPath), { recursive: true });
-  await fs.copyFile(configPath, `${configPath}.bak`).catch(() => { });
+  await fs.copyFile(configPath, `${configPath}.bak`).catch(() => {});
   await fs.writeFile(configPath, lines.join('\n'), 'utf8');
   if (verbose && !options.quiet) console.log(logMsg);
 }

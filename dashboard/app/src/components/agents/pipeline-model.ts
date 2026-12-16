@@ -1,5 +1,5 @@
 // Quick start data model: the pipeline graph, its tables, and every derivation the canvas and the dialogs read. No JSX here, so the host surfaces stay in the component modules.
-import type { ModeState } from "./shell"
+import type {ModeState} from "./shell"
 
 export type Point = readonly [number, number]
 
@@ -21,7 +21,7 @@ export type EdgeKey =
   | "codegraph"
   | "group-modes"
   | "group-optional"
-  | "group-hosts";
+  | "group-hosts"
 export type HostAction = "install" | "uninstall" | "update"
 
 /** `null` means this page has no answer yet: an exported file reads no settings, so it draws every node as lit. */
@@ -45,7 +45,7 @@ export type NodeId =
   | "rtk"
   | "ponytail"
   | "codegraph"
-  | `host-${string}`;
+  | `host-${string}`
 
 /** A dashed frame the canvas draws around member nodes; its edge starts at the frame, not a member. */
 export type GroupId = "group-modes" | "group-optional" | "group-hosts"
@@ -83,7 +83,8 @@ export function pipelineGraph(installedHosts: ReadonlyArray<string>): {
 
 export const NODE_W = 224
 /** One wording for the session-only disclosure the defaults UI repeats; the Quick start alert keeps its longer form. */
-export const OMP_SESSION_ONLY_DISCLOSURE = "When enabled, a new OMP session uses a session-only transport for payload compression without replacing providers. Custom providers without payload events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it. Response-dependent streaming features are limited. Compression is not guaranteed. Permanent OMP routes stay disabled, and existing OMP proxy routes may still send traffic."
+export const OMP_SESSION_ONLY_DISCLOSURE =
+  "When enabled, a new OMP session uses a session-only transport for payload compression without replacing providers. Custom providers without payload events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it. Response-dependent streaming features are limited. Compression is not guaranteed. Permanent OMP routes stay disabled, and existing OMP proxy routes may still send traffic."
 export const NODE_H = 72
 
 /** Everything lands on this grid, so nodes line up with the dot background and with each other. */
@@ -116,7 +117,8 @@ export function edgePorts(s: Box, t: Box): { from: PortSide; to: PortSide } {
 export function framePorts(s: Box, t: Box): { from: PortSide; to: PortSide } {
   const dx = t.x + t.w / 2 - (s.x + s.w / 2)
   const dy = t.y + t.h / 2 - (s.y + s.h / 2)
-  if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? { from: "right", to: "left" } : { from: "left", to: "right" }
+  if (Math.abs(dx) >= Math.abs(dy))
+    return dx >= 0 ? { from: "right", to: "left" } : { from: "left", to: "right" }
   return dy >= 0 ? { from: "bottom", to: "top" } : { from: "top", to: "bottom" }
 }
 
@@ -211,7 +213,6 @@ function curveClears(
   }
   return true
 }
-
 
 /** The connector between two boxes, bowed around everything in `others`; `ports` pins the sides a band edge has already chosen. */
 export function edgePath(
@@ -318,14 +319,19 @@ export function loadPositions(): Record<string, Box> | null {
 
 export function savePositions(positions: Record<string, Box>): void {
   try {
-    localStorage.setItem(POSITIONS_KEY, JSON.stringify({ layout: POSITIONS_LAYOUT, boxes: positions }))
+    localStorage.setItem(
+      POSITIONS_KEY,
+      JSON.stringify({ layout: POSITIONS_LAYOUT, boxes: positions }),
+    )
   } catch {
     // Private mode: the layout just does not persist.
   }
 }
 
 /** The server copy of the same store: only a layout the client wrote back at this version merges. */
-export function storedPositionsVersion(server: Record<string, unknown> | null): Record<string, Box> {
+export function storedPositionsVersion(
+  server: Record<string, unknown> | null,
+): Record<string, Box> {
   if (!server) return {}
   return boxesOf(server) ?? {}
 }
@@ -371,7 +377,12 @@ export const NO_EXTENSION_HOSTS: Readonly<Record<string, true | undefined>> = {
 
 const HOST_FIELDS: Record<
   string,
-  "cavemanDefault" | "rtkDefault" | "ponytailDefault" | "pstackDefault" | "headroomDefault" | "codegraphDefault"
+  | "cavemanDefault"
+  | "rtkDefault"
+  | "ponytailDefault"
+  | "pstackDefault"
+  | "headroomDefault"
+  | "codegraphDefault"
 > = {
   caveman: "cavemanDefault",
   rtk: "rtkDefault",
@@ -414,7 +425,13 @@ export function agentModeRows(
       label: read("rtk") === true ? "on" : "off",
       on: read("rtk") === true,
     },
-    { key: "headroom", glyph: "🍃", label: host === "omp" && headroom === "on" ? "on; session only" : headroom, on: headroom !== "off", title: headroomTitle },
+    {
+      key: "headroom",
+      glyph: "🍃",
+      label: host === "omp" && headroom === "on" ? "on; session only" : headroom,
+      on: headroom !== "off",
+      title: headroomTitle,
+    },
     {
       key: "ponytail",
       glyph: "🧠",
@@ -559,6 +576,7 @@ export interface DefaultsPayload {
   comboDefault: string
   comboLevel: string
   cavemanDefault: string
+  trim2Default: boolean
   rtkDefault: boolean
   ponytailDefault: string
   pstackDefault: string
@@ -574,92 +592,103 @@ export const DEFAULT_ROWS_UI: Array<{
   hint: string
   options: Array<{ id: string; label: string }>
 }> = [
-    {
-      field: "comboDefault",
-      label: "Combo preset",
-      glyph: "🧩",
-      hint: "Sets caveman, RTK and Ponytail together. pstack is separate.",
-      options: [
-        { id: "off", label: "Off" },
-        { id: "lite", label: "Lite (recommended)" },
-        { id: "balanced", label: "Balanced" },
-        { id: "max", label: "Max" },
-        { id: "custom", label: "Custom" },
-      ],
-    },
-    {
-      field: "cavemanDefault",
-      label: "Caveman",
-      glyph: "🪨",
-      hint: "Terse-reply mode for a new or resumed session.",
-      options: [
-        { id: "off", label: "Off" },
-        { id: "lite", label: "Lite" },
-        { id: "full", label: "Full" },
-        { id: "ultra", label: "Ultra" },
-        { id: "megacave-lite", label: "Megacave lite" },
-        { id: "megacave-full", label: "Megacave full" },
-        { id: "megacave-ultra", label: "Megacave ultra" },
-      ],
-    },
-    {
-      field: "rtkDefault",
-      label: "RTK",
-      glyph: "🗜️",
-      hint: "Rewrite eligible Bash calls through rtk.",
-      options: [
-        { id: "on", label: "On" },
-        { id: "off", label: "Off" },
-      ],
-    },
-    {
-      field: "headroomDefault",
-      label: "Headroom",
-      glyph: "\u{1F343}",
-      hint: "Compress tool outputs and history below the shell. OMP uses a session-only transport.",
-      options: [
-        { id: "off", label: "Off" },
-        { id: "on", label: "On" },
-      ],
-    },
-    {
-      field: "ponytailDefault",
-      label: "Ponytail",
-      glyph: "🧠",
-      hint: "Lazy-code mode for a new or resumed session.",
-      options: [
-        { id: "off", label: "Off" },
-        { id: "lite", label: "Lite" },
-        { id: "full", label: "Full" },
-        { id: "ultra", label: "Ultra" },
-      ],
-    },
-    {
-      field: "pstackDefault",
-      label: "pstack",
-      glyph: "🥔",
-      hint: "Rigor mode. Opt-in, so no preset turns it on or off.",
-      options: [
-        { id: "off", label: "Off" },
-        { id: "on", label: "On" },
-      ],
-    },
-    {
-      field: "codegraphDefault",
-      label: "CodeGraph",
-      glyph: "🕸️",
-      hint: "On creates and syncs the local index. Off disables automatic indexing; manual CodeGraph tools remain available.",
-      options: [
-        { id: "off", label: "Off" },
-        { id: "on", label: "On" },
-      ],
-    },
-  ]
+  {
+    field: "comboDefault",
+    label: "Combo preset",
+    glyph: "🧩",
+    hint: "Sets caveman, RTK and Ponytail together. pstack is separate.",
+    options: [
+      { id: "off", label: "Off" },
+      { id: "lite", label: "Lite (recommended)" },
+      { id: "balanced", label: "Balanced" },
+      { id: "max", label: "Max" },
+      { id: "custom", label: "Custom" },
+    ],
+  },
+  {
+    field: "cavemanDefault",
+    label: "Caveman",
+    glyph: "🪨",
+    hint: "Terse-reply mode for a new or resumed session.",
+    options: [
+      { id: "off", label: "Off" },
+      { id: "lite", label: "Lite" },
+      { id: "full", label: "Full" },
+      { id: "ultra", label: "Ultra" },
+      { id: "megacave-lite", label: "Megacave lite" },
+      { id: "megacave-full", label: "Megacave full" },
+      { id: "megacave-ultra", label: "Megacave ultra" },
+    ],
+  },
+  {
+    field: "trim2Default",
+    label: "Trim-2",
+    glyph: "✂️",
+    hint: "Compresses tool results. Restart the host to apply. TERSIO_TRIM2=1 forces it on in the host process.",
+    options: [
+      { id: "off", label: "Off" },
+      { id: "on", label: "On" },
+    ],
+  },
+  {
+    field: "rtkDefault",
+    label: "RTK",
+    glyph: "🗜️",
+    hint: "Rewrite eligible Bash calls through rtk.",
+    options: [
+      { id: "on", label: "On" },
+      { id: "off", label: "Off" },
+    ],
+  },
+  {
+    field: "headroomDefault",
+    label: "Headroom",
+    glyph: "\u{1F343}",
+    hint: "Compress tool outputs and history below the shell. OMP uses a session-only transport.",
+    options: [
+      { id: "off", label: "Off" },
+      { id: "on", label: "On" },
+    ],
+  },
+  {
+    field: "ponytailDefault",
+    label: "Ponytail",
+    glyph: "🧠",
+    hint: "Lazy-code mode for a new or resumed session.",
+    options: [
+      { id: "off", label: "Off" },
+      { id: "lite", label: "Lite" },
+      { id: "full", label: "Full" },
+      { id: "ultra", label: "Ultra" },
+    ],
+  },
+  {
+    field: "pstackDefault",
+    label: "pstack",
+    glyph: "🥔",
+    hint: "Rigor mode. Opt-in, so no preset turns it on or off.",
+    options: [
+      { id: "off", label: "Off" },
+      { id: "on", label: "On" },
+    ],
+  },
+  {
+    field: "codegraphDefault",
+    label: "CodeGraph",
+    glyph: "🕸️",
+    hint: "On creates and syncs the local index. Off disables automatic indexing; manual CodeGraph tools remain available.",
+    options: [
+      { id: "off", label: "Off" },
+      { id: "on", label: "On" },
+    ],
+  },
+]
 
 export const OFF_DEFAULTS: DefaultsPayload = {
   comboDefault: "off",
   comboLevel: "off",
   cavemanDefault: "off",
+  trim2Default: false,
   rtkDefault: false,
   ponytailDefault: "off",
   pstackDefault: "off",
@@ -685,7 +714,8 @@ export const ABOUT: Partial<Record<NodeId, string>> = {
   rtk: "Tooling. Rewrites a shell command and condenses its output before the model sees it.",
   ponytail: "Size. Caps the diff at the smallest complete change.",
   output: "The turn's result: what the agent answers after every block applied.",
-  codegraph: "Indexes code structure for symbol search and blast-radius analysis; sync schedule is configured separately.",
+  codegraph:
+    "Indexes code structure for symbol search and blast-radius analysis; sync schedule is configured separately.",
 }
 
 export interface ModeVersionRow {
@@ -863,4 +893,3 @@ export function readHosts(): Promise<Array<{ id: string; installed: boolean }> |
     .then((r) => (r.ok ? r.json() : null))
     .catch(() => null)
 }
-

@@ -1,23 +1,23 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {afterEach, beforeEach, expect, test, vi} from 'vitest';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {fileURLToPath} from 'node:url';
 import headroomSessionExtension, {
-  HEADROOM_INSTALL_HINT,
-  headroomInstruction,
-  needsHeadroomProxy,
+    HEADROOM_INSTALL_HINT,
+    headroomInstruction,
+    needsHeadroomProxy,
 } from '../../extensions/headroom/index.ts';
-import { readHeadroomRoute } from '../../extensions/shared/headroom-routing.ts';
+import {readHeadroomRoute} from '../../extensions/shared/headroom-routing.ts';
 import comboToggleExtension from '../../extensions/combo/index.ts';
-import { getSharedComboState, resetSharedComboState } from '../../extensions/shared/session-state.ts';
-import { patchState } from '../../extensions/shared/state.ts';
-import { resolveHeadroomBinary, setOmpHostPaths } from '../../extensions/shared/utils.ts';
-import { ompModelsDb } from '../../extensions/shared/headroom-proxy.ts';
-import type { ExtensionApi, SessionEntry } from '../../extensions/shared/types.ts';
-import { fakeExecutable, withHome } from '../helpers/env.ts';
-import { createServer } from 'node:http';
-import { classifyRunningProxies, waitForSharedPortRelease } from '../../extensions/shared/headroom-runtime.ts';
+import {getSharedComboState, resetSharedComboState} from '../../extensions/shared/session-state.ts';
+import {patchState} from '../../extensions/shared/state.ts';
+import {resolveHeadroomBinary, setOmpHostPaths} from '../../extensions/shared/utils.ts';
+import {ompModelsDb} from '../../extensions/shared/headroom-proxy.ts';
+import type {ExtensionApi, SessionEntry} from '../../extensions/shared/types.ts';
+import {fakeExecutable, withHome} from '../helpers/env.ts';
+import {createServer} from 'node:http';
+import {classifyRunningProxies, waitForSharedPortRelease} from '../../extensions/shared/headroom-runtime.ts';
 
 // fileURLToPath, not `.pathname`: a URL pathname on Windows is `/D:/...`, which path.join doubles into `D:\D:\...`.
 process.env.HOME = fileURLToPath(new URL('../definitely-missing-home/headroom', import.meta.url));
@@ -26,10 +26,22 @@ process.env.TERSIO_HOME = process.env.HOME;
 
 beforeEach(() => {
   for (const name of [
-    'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT', 'PI_CONFIG_DIR', 'PI_PROFILE', 'OMP_PROFILE',
-    'PIG_HOME', 'PIG_CODING_AGENT_DIR', 'PIG_USE_PI_DIRS', 'DSH_PROFILE', 'CODEX_HOME',
-    'CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'TERSIO_HEADROOM_BIN',
-  ]) vi.stubEnv(name, undefined);
+    'PI_CODING_AGENT_DIR',
+    'PI_CODING_AGENT',
+    'PI_CONFIG_DIR',
+    'PI_PROFILE',
+    'OMP_PROFILE',
+    'PIG_HOME',
+    'PIG_CODING_AGENT_DIR',
+    'PIG_USE_PI_DIRS',
+    'DSH_PROFILE',
+    'CODEX_HOME',
+    'CLAUDE_CONFIG_DIR',
+    'XDG_CONFIG_HOME',
+    'XDG_DATA_HOME',
+    'TERSIO_HEADROOM_BIN',
+  ])
+    vi.stubEnv(name, undefined);
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -37,9 +49,15 @@ afterEach(() => vi.unstubAllEnvs());
 vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../extensions/shared/headroom-runtime.ts')>()),
   liveHeadroomUpstreams: () => null,
-  ensureHeadroomRuntime: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'fixture' })),
+  ensureHeadroomRuntime: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({
+    ok: true,
+    detail: 'fixture',
+  })),
   touchHeadroomLease: vi.fn<() => void>(),
-  releaseHeadroomLease: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'fixture' })),
+  releaseHeadroomLease: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({
+    ok: true,
+    detail: 'fixture',
+  })),
 }));
 
 type CommandHandler = (args: string, ctx: TestCtx) => Promise<void>;
@@ -65,11 +83,11 @@ function harness(
   headroomSessionExtension({
     hostId,
     pi: hostApi,
-    setLabel() { },
+    setLabel() {},
     registerCommand(name: string, config: { handler: CommandHandler }) {
       commands.set(name, config.handler);
     },
-    registerTool() { },
+    registerTool() {},
     appendEntry(customType: string, data: Record<string, unknown>) {
       entries.push({ type: 'custom', customType, data });
     },
@@ -200,11 +218,11 @@ test('the configured default starts a fresh session with headroom on', async () 
     const comboHandlers = new Map<string, EventHandler>();
     const comboEntries: SessionEntry[] = [];
     comboToggleExtension({
-      setLabel() { },
+      setLabel() {},
       registerCommand(name: string, config: { handler: CommandHandler }) {
         comboCommands.set(name, config.handler);
       },
-      registerTool() { },
+      registerTool() {},
       appendEntry(customType: string, data: Record<string, unknown>) {
         comboEntries.push({ type: 'custom', customType, data });
       },
@@ -224,7 +242,7 @@ test('the configured default starts a fresh session with headroom on', async () 
             if (name === 'tersio') comboCtx.notifications.push(v);
           }
         },
-        notify() { },
+        notify() {},
       },
     };
     const { handlers, ctx } = harness([]);
@@ -274,8 +292,14 @@ test('an active mode injects one replaceable block only when the binary and its 
   process.env.TERSIO_HEADROOM_PROXY_URL = `http://127.0.0.1:${port}/`;
   process.env.PI_CODING_AGENT_DIR = routeDir;
   process.env.PI_CODING_AGENT = 'true';
-  writeFileSync(path.join(routeDir, 'settings.json'), JSON.stringify({ defaultProvider: 'local', defaultModel: 'demo-model' }));
-  writeFileSync(path.join(routeDir, 'models.json'), JSON.stringify({ providers: { local: { baseUrl: `http://127.0.0.1:${port}` } } }));
+  writeFileSync(
+    path.join(routeDir, 'settings.json'),
+    JSON.stringify({ defaultProvider: 'local', defaultModel: 'demo-model' }),
+  );
+  writeFileSync(
+    path.join(routeDir, 'models.json'),
+    JSON.stringify({ providers: { local: { baseUrl: `http://127.0.0.1:${port}` } } }),
+  );
   try {
     await withPath(dir, async () => {
       resetSharedComboState();
@@ -347,8 +371,14 @@ test("a live proxy does not inject when the agent's model bypasses it", async ()
   process.env.TERSIO_HEADROOM_PROXY_URL = `http://127.0.0.1:${port}/`;
   process.env.PI_CODING_AGENT_DIR = routeDir;
   process.env.PI_CODING_AGENT = 'true';
-  writeFileSync(path.join(routeDir, 'settings.json'), JSON.stringify({ defaultProvider: 'magpie', defaultModel: 'demo-model' }));
-  writeFileSync(path.join(routeDir, 'models.json'), JSON.stringify({ providers: { magpie: { baseUrl: 'http://127.0.0.1:3425' } } }));
+  writeFileSync(
+    path.join(routeDir, 'settings.json'),
+    JSON.stringify({ defaultProvider: 'magpie', defaultModel: 'demo-model' }),
+  );
+  writeFileSync(
+    path.join(routeDir, 'models.json'),
+    JSON.stringify({ providers: { magpie: { baseUrl: 'http://127.0.0.1:3425' } } }),
+  );
   try {
     await withPath(dir, async () => {
       resetSharedComboState();

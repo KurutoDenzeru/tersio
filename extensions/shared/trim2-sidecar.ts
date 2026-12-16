@@ -1,16 +1,40 @@
 // Upstream caveman-mcp codemode sidecar: one persistent stdio child speaks
 // MCP JSON-RPC; `caveman.trim` inside QuickJS runs the real trim-2 (both
 // forests, pooling) and archives originals in the upstream CCR store.
-// The binary downloads once into the tersio cache from the signed
-// bin-v<version> release. Every failure path returns null so callers keep
-import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+// The binary downloads once into the tersio cache from bin-v<version>; each
+// platform's SHA-256 is pinned from GitHub release API metadata, not asset
+// signatures. Every failure path returns null so callers keep their original
+// output.
+import {type ChildProcess, spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {
+    chmodSync,
+    createReadStream,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    renameSync,
+    rmSync,
+    writeFileSync
+} from 'node:fs';
 import path from 'node:path';
 
-import { httpsDownload, tersioHome } from './utils.ts';
+import {httpsDownload, tersioHome} from './utils.ts';
 
-/** Kept in step with CAVEMAN_PIN in cli/upstream.ts by hand. */
+/** Kept in step with CAVEMAN_PIN in cli/upstream.ts by hand; update TRIM2_DIGESTS with the pin. */
 export const TRIM2_PIN = 'v5.1.0';
+
+// GitHub release asset digests: https://api.github.com/repos/JuliusBrussee/caveman/releases/tags/bin-v5.1.0
+const TRIM2_DIGESTS: Record<string, Record<string, string>> = {
+  'v5.1.0': {
+    darwin_amd64: 'b4cdec68107d53ef74364785f7f871be407e98de182602feb2908cca65c86d39',
+    darwin_arm64: 'c456e5e14b0ae85ff95b0721d05abfce2187f62d5d2473082db93bb07866b86b',
+    linux_amd64: '281f753e9f1e05997306e3a2d3a89a7c598f740c7f25436658a6b7be04ed1fcd',
+    linux_arm64: 'f9668ca40c52720ae0d8ff0be228b0442683bf8be3cc74267f54f96aa60a3534',
+    win32_amd64: '539b5e42bfd2468ba743f37b8e97007147a3c2146c9e73897690b4a9f33d5d70',
+    win32_arm64: '3619fe54f129b57813434b7c8587f3d04958396867be2cf5dc914a409ef6b258',
+  },
+};
 
 const RELEASE_BASE = 'https://github.com/JuliusBrussee/caveman/releases/download';
 const CALL_TIMEOUT_MS = 35_000;
@@ -37,58 +61,78 @@ function cachedBinary(): string {
   return path.join(cacheDir(), `caveman-mcp-${TRIM2_PIN}-${platformKey() ?? 'unknown'}${suffix}`);
 }
 
-function hasExpectedMagic(file: string): boolean {
+async function isVerifiedBinary(file: string, digest: string): Promise<boolean> {
   try {
-    const head = readFileSync(file).subarray(0, 4);
-    if (process.platform === 'win32') return head[0] === 0x4d && head[1] === 0x5a;
-    if (process.platform === 'linux')
-      return head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46;
-    // Mach-O: 32/64-bit, either endianness, plus fat binaries.
-    const magic = head.readUInt32BE(0);
-    return [0xfeedface, 0xfeedfacf, 0xcffaedfe, 0xcafebabe].includes(magic);
+    const hash = createHash('sha256');
+    let head = Buffer.alloc(0);
+    for await (const chunk of createReadStream(file)) {
+      if (head.length < 4) head = Buffer.concat([head, chunk.subarray(0, 4 - head.length)]);
+      hash.update(chunk);
+    }
+    const magic =
+      process.platform === 'win32'
+        ? head[0] === 0x4d && head[1] === 0x5a
+        : process.platform === 'linux'
+          ? head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46
+          : // Mach-O: 32/64-bit, either endianness, plus fat binaries.
+            [0xfeedface, 0xfeedfacf, 0xcffaedfe, 0xcafebabe].includes(head.readUInt32BE(0));
+    return magic && hash.digest('hex') === digest;
   } catch {
     return false;
   }
 }
 
 let downloadPromise: Promise<string | null> | null = null;
+let pendingCleanup: string | null = null;
 
 /** The caveman-mcp binary path: env override, cache, or a fresh download. */
-export function ensureTrim2Binary(): Promise<string | null> {
+export async function ensureTrim2Binary(): Promise<string | null> {
   const override = process.env.TERSIO_CAVEMAN_MCP;
-  if (override && existsSync(override)) return Promise.resolve(override);
+  if (override && existsSync(override)) return override;
+  const key = platformKey();
+  const digest = key && TRIM2_DIGESTS[TRIM2_PIN]?.[key];
+  if (!key || !digest) return null;
   const cached = cachedBinary();
-  if (existsSync(cached)) {
+  if (existsSync(cached) && (await isVerifiedBinary(cached, digest))) {
     try {
       chmodSync(cached, 0o755);
     } catch {
       // Read-only cache: spawn will surface the failure and callers fail open.
     }
-    return Promise.resolve(cached);
+    return cached;
   }
   if (downloadPromise) return downloadPromise;
   downloadPromise = (async (): Promise<string | null> => {
-    const key = platformKey();
-    if (!key) return null;
+    let tmpDir: string | undefined;
     try {
+      if (pendingCleanup) {
+        rmSync(pendingCleanup, { recursive: true, force: true });
+        pendingCleanup = null;
+      }
       mkdirSync(cacheDir(), { recursive: true });
       const asset = `caveman-mcp_${key}`;
       const url = `${RELEASE_BASE}/bin-${TRIM2_PIN}/${asset}`;
-      const tmp = `${cached}.tmp`;
+      tmpDir = mkdtempSync(path.join(cacheDir(), '.download-'));
+      const tmp = path.join(tmpDir, asset);
       await httpsDownload(url, tmp);
-      if (!hasExpectedMagic(tmp)) {
-        rmSync(tmp, { force: true });
-        return null;
-      }
+      if (!(await isVerifiedBinary(tmp, digest))) return null;
       renameSync(tmp, cached);
       chmodSync(cached, 0o755);
       return cached;
     } catch {
       return null;
     } finally {
-      downloadPromise = null;
+      if (tmpDir) {
+        try {
+          rmSync(tmpDir, { recursive: true, force: true });
+        } catch {
+          pendingCleanup = tmpDir;
+        }
+      }
     }
-  })();
+  })().finally(() => {
+    downloadPromise = null;
+  });
   return downloadPromise;
 }
 
@@ -123,6 +167,7 @@ class CodemodeClient {
     this.proc = proc;
     proc.stdout?.setEncoding('utf8');
     proc.stdout?.on('data', (chunk: string) => {
+      if (this.proc !== proc) return;
       this.buffer += chunk;
       let nl = this.buffer.indexOf('\n');
       while (nl >= 0) {
@@ -133,14 +178,21 @@ class CodemodeClient {
       }
     });
     proc.stderr?.on('data', () => {});
-    const fail = (error: Error): void => {
-      if (this.proc === proc) this.proc = null;
-      this.readyPromise = null;
-      for (const pending of this.pending.values()) pending.reject(error);
-      this.pending.clear();
-    };
-    proc.on('error', fail);
-    proc.on('exit', () => fail(new Error('caveman-mcp codemode exited')));
+    proc.stdin?.on('error', (error) => {
+      this.fail(proc, error);
+      if (proc.exitCode === null && proc.signalCode === null && !proc.killed) proc.kill();
+    });
+    proc.on('error', (error) => this.fail(proc, error));
+    proc.on('exit', () => this.fail(proc, new Error('caveman-mcp codemode exited')));
+  }
+
+  private fail(proc: ChildProcess, error: Error): void {
+    if (this.proc !== proc) return;
+    this.proc = null;
+    this.readyPromise = null;
+    this.buffer = '';
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
   }
 
   private dispatch(line: string): void {
@@ -165,8 +217,14 @@ class CodemodeClient {
     const line = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const timer = setTimeout(() => {
-      this.pending.delete(id);
-      reject(new Error('codemode call timed out'));
+      const error = new Error('codemode call timed out');
+      if (this.proc === proc) {
+        this.fail(proc, error);
+        if (proc.exitCode === null && proc.signalCode === null && !proc.killed) proc.kill();
+      } else {
+        this.pending.delete(id);
+        reject(error);
+      }
     }, CALL_TIMEOUT_MS);
     this.pending.set(id, {
       resolve: (value) => {
@@ -186,10 +244,15 @@ class CodemodeClient {
     this.proc?.stdin?.write(JSON.stringify({ jsonrpc: '2.0', method }) + '\n');
   }
 
-  async ready(binary: string): Promise<void> {
-    if (this.proc) return;
+  async ready(): Promise<void> {
+    const proc = this.proc;
+    if (proc && (proc.exitCode !== null || proc.signalCode !== null || proc.killed || !proc.stdin?.writable)) {
+      this.fail(proc, new Error('caveman-mcp codemode exited'));
+    }
     if (!this.readyPromise) {
-      this.readyPromise = (async () => {
+      const ready = (async () => {
+        const binary = await ensureTrim2Binary();
+        if (!binary) throw new Error('caveman-mcp binary unavailable');
         this.start(binary);
         await this.send('initialize', {
           protocolVersion: '2024-11-05',
@@ -198,12 +261,23 @@ class CodemodeClient {
         });
         this.notify('notifications/initialized');
       })();
+      this.readyPromise = ready;
+      void ready.catch(() => {
+        if (this.readyPromise !== ready) return;
+        const running = this.proc;
+        if (running) {
+          this.fail(running, new Error('caveman-mcp initialization failed'));
+          running.kill();
+        } else {
+          this.readyPromise = null;
+        }
+      });
     }
     await this.readyPromise;
   }
 
-  async callTool(binary: string, name: string, args: Record<string, unknown>): Promise<unknown> {
-    await this.ready(binary);
+  async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    await this.ready();
     return this.send('tools/call', { name, arguments: args });
   }
 }
@@ -227,10 +301,8 @@ export interface TrimResult {
 /** Trim one tool result with upstream trim-2; null on any failure. */
 export async function trimToolOutput(text: string, query: string): Promise<TrimResult | null> {
   try {
-    const binary = await ensureTrim2Binary();
-    if (!binary) return null;
     const code = `return caveman.trim(${JSON.stringify(text)}, ${JSON.stringify(query)}, "smart_max")`;
-    const result = await client.callTool(binary, 'codemode_execute', {
+    const result = await client.callTool('codemode_execute', {
       code,
       max_output_chars: text.length + 65536,
       timeout_ms: 30_000,
@@ -256,9 +328,7 @@ export async function trimToolOutput(text: string, query: string): Promise<TrimR
 /** Recover an original archived by the upstream CCR store. */
 export async function retrieveTrimmed(handle: string): Promise<string | null> {
   try {
-    const binary = await ensureTrim2Binary();
-    if (!binary) return null;
-    const result = await client.callTool(binary, 'caveman_retrieve', { recovery_handle: handle });
+    const result = await client.callTool('caveman_retrieve', { recovery_handle: handle });
     if ((result as { isError?: unknown }).isError === true) return null;
     return toolText(result);
   } catch {

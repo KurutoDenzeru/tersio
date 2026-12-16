@@ -1,70 +1,72 @@
 // Usage and report surface: the ledger, store, hosts, tokens, backups, currency, and agent stats.
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
+import {type ChildProcess, spawn, spawnSync} from 'node:child_process';
 import fs, {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  utimesSync,
-  writeFileSync,
+    appendFileSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    utimesSync,
+    writeFileSync,
 } from 'node:fs';
-import { createRequire } from 'node:module';
+import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {fileURLToPath} from 'node:url';
 
 import {
-  appendUsage,
-  canonicalModelId,
-  clearRtkAdoptionCache,
-  co2Grams,
-  co2GramsFor,
-  displayModelId,
-  foldModelsByLabel,
-  importSessionTokens,
-  ingestSessionRow,
-  ledgerPath,
-  markReset,
-  newSessionAccum,
-  priceFor,
-  readResetWatermark,
-  readRtkAdoption,
-  readUsage,
-  RECENT_LIMIT,
-  usdCost,
+    appendTrim2Stat,
+    appendUsage,
+    canonicalModelId,
+    clearRtkAdoptionCache,
+    co2Grams,
+    co2GramsFor,
+    displayModelId,
+    foldModelsByLabel,
+    importSessionTokens,
+    ingestSessionRow,
+    ledgerPath,
+    markReset,
+    newSessionAccum,
+    priceFor,
+    readResetWatermark,
+    readRtkAdoption,
+    readTrim2Stats,
+    readUsage,
+    RECENT_LIMIT,
+    usdCost,
 } from '../../extensions/shared/usage-ledger.ts';
 import {
-  clearUsageDb,
-  maybeScheduledBackup,
-  readBackupSchedule,
-  readUsageDb,
-  reparseGuardReport,
-  syncUsageDb,
-  usageDbPath,
+    clearUsageDb,
+    maybeScheduledBackup,
+    readBackupSchedule,
+    readUsageDb,
+    reparseGuardReport,
+    syncUsageDb,
+    usageDbPath,
 } from '../../extensions/shared/usage-store.ts';
-import { errorSignature, readAgentStats, readSessionTrace } from '../../extensions/shared/agent-stats.ts';
-import { sqliteAvailable, sqliteExec, sqliteRead } from '../../extensions/shared/sqlite.ts';
+import {errorSignature, readAgentStats, readSessionTrace} from '../../extensions/shared/agent-stats.ts';
+import {sqliteAvailable, sqliteExec, sqliteRead} from '../../extensions/shared/sqlite.ts';
 import {
-  BACKUP_KEEP,
-  backupDir,
-  createDataBackup,
-  dataSources,
-  deleteDataBackup,
-  listDataBackups,
-  pruneBackups,
-  readSnapshotMember,
-  restoreDataBackup,
+    BACKUP_KEEP,
+    backupDir,
+    createDataBackup,
+    dataSources,
+    deleteDataBackup,
+    listDataBackups,
+    pruneBackups,
+    readSnapshotMember,
+    restoreDataBackup,
 } from '../../extensions/shared/snapshots.ts';
-import { resetCounts, resetStatistics } from '../../cli/reset.ts';
-import { convertUsd, formatCurrency, FX_SNAPSHOT_RATES } from '../../cli/currency.ts';
-import { offsetFrom } from '../../cli/dashboard.ts';
-import { FX_SNAPSHOT } from '../../dashboard/app/src/lib/format.ts';
-import { hasSqlite } from '../helpers/env.ts';
-import { sessionPath, writeQuotaDb, writeSessionFixture, writeUsageStore } from '../helpers/omp-fixture.ts';
+import {resetCounts, resetStatistics} from '../../cli/reset.ts';
+import {convertUsd, formatCurrency, FX_SNAPSHOT_RATES} from '../../cli/currency.ts';
+import {offsetFrom} from '../../cli/dashboard.ts';
+import {FX_SNAPSHOT} from '../../dashboard/app/src/lib/format.ts';
+import {hasSqlite} from '../helpers/env.ts';
+import {sessionPath, writeQuotaDb, writeSessionFixture, writeUsageStore} from '../helpers/omp-fixture.ts';
 
 // Shared by the currency CLI tests and the dashboard currency server test.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -80,9 +82,11 @@ const SOURCE_ENV: ReadonlyArray<[string, string]> = [
 
 function sandbox(): { dir: string; cleanup: () => void } {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-backups-'));
-  const keys = ['TERSIO_USAGE_DB', 'TERSIO_HOME', 'TERSIO_SESSIONS_DIR', ...SOURCE_ENV.map(([key]) => key)] as const;
+  const keys = ['TERSIO_USAGE_DB', 'TERSIO_USAGE_FILE', 'TERSIO_RESET_FILE', 'TERSIO_HOME', 'TERSIO_SESSIONS_DIR', ...SOURCE_ENV.map(([key]) => key)] as const;
   const prev = new Map<string, string | undefined>(keys.map((key) => [key, process.env[key]]));
   process.env.TERSIO_USAGE_DB = path.join(dir, 'usage.db');
+  process.env.TERSIO_USAGE_FILE = path.join(dir, 'usage.jsonl');
+  process.env.TERSIO_RESET_FILE = path.join(dir, 'reset.json');
   process.env.TERSIO_SESSIONS_DIR = path.join(dir, 'sessions');
   // Without this the schedule tests read the real ~/.tersio/settings.json.
   process.env.TERSIO_HOME = dir;
@@ -112,17 +116,64 @@ test('a reset clears the ledger and writes the watermark the views read', () => 
     writeFileSync(ledger, '{"ts":1,"kind":"command","detail":"x"}\n{"ts":2,"kind":"toggle","detail":"y"}\n', 'utf8');
 
     expect(resetCounts().rows).toBe(2);
+    const trim2File = `${ledger}.trim2`;
+    appendTrim2Stat('pi', 17);
+    expect(readTrim2Stats()).toMatchObject({ pi: { bytesSaved: 17, calls: 1, retrievals: 0 } });
     const done = resetStatistics();
 
     expect(done.rows).toBe(2);
     expect(existsSync(ledger), 'the ledger is emptied, not left behind').toBe(false);
     expect(readResetWatermark(), 'the watermark is what the views read').toBe(done.ts);
     expect(resetCounts().rows).toBe(0);
+    expect(existsSync(trim2File)).toBe(false);
+    expect(readTrim2Stats()).toEqual({
+      pi: { bytesSaved: 0, calls: 0, retrievals: 0 },
+      pig: { bytesSaved: 0, calls: 0, retrievals: 0 },
+      omp: { bytesSaved: 0, calls: 0, retrievals: 0 },
+    });
+    appendTrim2Stat('pi', 23);
+    expect(readTrim2Stats()).toMatchObject({ pi: { bytesSaved: 23, calls: 1, retrievals: 0 } });
   } finally {
     if (prevFile === undefined) delete process.env.TERSIO_USAGE_FILE;
     else process.env.TERSIO_USAGE_FILE = prevFile;
     if (prevReset === undefined) delete process.env.TERSIO_RESET_FILE;
     else process.env.TERSIO_RESET_FILE = prevReset;
+    box.cleanup();
+  }
+});
+
+test.each(['EPERM', 'EACCES'])('reset reports %s deleting Trim-2 without deleting usage or resetting', (code) => {
+  const box = sandbox();
+  const ledger = process.env.TERSIO_USAGE_FILE!;
+  const trim2 = `${ledger}.trim2`;
+  const error = Object.assign(new Error(`${code}: unlink ${trim2}`), { code });
+  writeFileSync(ledger, '{"ts":1,"kind":"command","detail":"x"}\n');
+  writeFileSync(trim2, 'pi 17\n');
+  const unlink = fs.unlinkSync;
+  const spy = vi.spyOn(fs, 'unlinkSync').mockImplementation((file) => {
+    if (file === trim2) throw error;
+    return unlink(file);
+  });
+  try {
+    expect(() => resetStatistics()).toThrow(error);
+    expect(readFileSync(ledger, 'utf8')).toContain('"detail":"x"');
+    expect(readFileSync(trim2, 'utf8')).toBe('pi 17\n');
+    expect(readFileSync(process.env.TERSIO_USAGE_DB!, 'utf8')).toBe('current');
+    expect(existsSync(process.env.TERSIO_RESET_FILE!)).toBe(false);
+  } finally {
+    spy.mockRestore();
+    box.cleanup();
+  }
+});
+
+test('reset succeeds when the Trim-2 ledger is absent', () => {
+  const box = sandbox();
+  try {
+    expect(existsSync(`${process.env.TERSIO_USAGE_FILE!}.trim2`)).toBe(false);
+    const done = resetStatistics();
+    expect(done.rows).toBe(0);
+    expect(readResetWatermark()).toBe(done.ts);
+  } finally {
     box.cleanup();
   }
 });
@@ -863,6 +914,7 @@ function withEnv(dir: string, fn: () => void): void {
   const env: Record<string, string> = {
     TERSIO_HOME: dir,
     TERSIO_USAGE_DB: path.join(dir, 'usage.db'),
+    TERSIO_USAGE_FILE: path.join(dir, 'usage.jsonl'),
     TERSIO_SESSIONS_DIR: path.join(dir, 'sessions'),
     TERSIO_RESET_FILE: path.join(dir, 'reset.json'),
   };
@@ -923,8 +975,14 @@ test.skipIf(!hasSqlite())('usage-store fixtures isolate retention and snapshot s
       expect(syncUsageDb()).toBe(true);
       expect(syncUsageDb()).toBe(true);
       expect(readUsageDb()?.tokens.messages).toBe(1);
-      expect(dataSources().map((source) => source.source).toSorted()).toEqual(
-        ['usage.db', 'settings.json', 'stats.db', 'agent.db', 'rtk.db'].map((name) => path.join(fixture, name)).toSorted(),
+      expect(
+        dataSources()
+          .map((source) => source.source)
+          .toSorted(),
+      ).toEqual(
+        ['usage.db', 'usage.jsonl.trim2', 'settings.json', 'stats.db', 'agent.db', 'rtk.db']
+          .map((name) => path.join(fixture, name))
+          .toSorted(),
       );
       writeFileSync(path.join(fixture, 'settings.json'), '{"retentionDays":7}', 'utf8');
       expect(syncUsageDb()).toBe(true);
@@ -1090,8 +1148,8 @@ test.skipIf(!hasSqlite())('v9 databases migrate in place without re-parsing tran
           `CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`,
           `CREATE TABLE files (path TEXT PRIMARY KEY, mtime REAL NOT NULL, size INTEGER NOT NULL);`,
           `CREATE TABLE messages (file TEXT NOT NULL, t REAL, model TEXT NOT NULL,` +
-          ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
-          ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT);`,
+            ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
+            ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT);`,
           `INSERT INTO files VALUES ('${file}',1,2);`,
           `INSERT INTO messages VALUES ('${file}',1,'m',10,1,NULL,0,0,NULL,'completed',NULL,NULL,'[]','pi');`,
           `INSERT INTO messages VALUES ('${file}',2,'m',20,2,NULL,0,0,NULL,'completed',NULL,NULL,'[]','pi');`,
@@ -1128,11 +1186,11 @@ test.skipIf(!hasSqlite())('v10 databases gain the id column without re-parsing',
           `CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`,
           `CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL);`,
           `CREATE TABLE messages (file_id INTEGER NOT NULL REFERENCES files(id), t REAL, model TEXT NOT NULL,` +
-          ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
-          ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT);`,
+            ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
+            ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT);`,
           `INSERT INTO files (path, mtime, size) VALUES ('${file}',1,2);`,
           `INSERT INTO messages (file_id, t, model, i, o, d, cr, cw, usd, st, code, note, tools, h)` +
-          ` VALUES (1,1,'m',10,1,NULL,0,0,NULL,'completed',NULL,NULL,'[]','pi');`,
+            ` VALUES (1,1,'m',10,1,NULL,0,0,NULL,'completed',NULL,NULL,'[]','pi');`,
           `INSERT INTO meta VALUES ('parser_version','10');`,
         ].join(''),
       );
@@ -1166,11 +1224,11 @@ test.skipIf(!hasSqlite())('v12 databases gain the ttft column and backfill it fr
           `CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`,
           `CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size REAL NOT NULL);`,
           `CREATE TABLE messages (file_id INTEGER NOT NULL REFERENCES files(id), t REAL, model TEXT NOT NULL,` +
-          ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
-          ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT);`,
+            ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
+            ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT);`,
           `INSERT INTO files (path, mtime, size) VALUES ('${file}',1,2);`,
           `INSERT INTO messages (file_id, t, model, i, o, d, cr, cw, usd, st, code, note, tools, h, a, id)` +
-          ` VALUES (1,1,'m',10,1,4000,0,0,NULL,'completed',NULL,NULL,'[]','pi','main','row-1');`,
+            ` VALUES (1,1,'m',10,1,4000,0,0,NULL,'completed',NULL,NULL,'[]','pi','main','row-1');`,
           `INSERT INTO meta VALUES ('parser_version','12');`,
         ].join(''),
       );
@@ -1355,13 +1413,13 @@ test.skipIf(!hasSqlite())('Codex fallback migration keeps unknown costs unpriced
       sqliteExec(
         db,
         `CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);` +
-        `CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL);` +
-        `CREATE TABLE messages (file_id INTEGER NOT NULL REFERENCES files(id), t REAL, model TEXT NOT NULL, i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, tf REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL, usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT, tc TEXT, p TEXT, cwd TEXT);` +
-        `INSERT INTO meta VALUES ('parser_version','18');` +
-        `INSERT INTO files (path,mtime,size) VALUES (${quotedLegacyCodex},0,0),(${quotedLegacyHost},0,0);` +
-        `INSERT INTO messages (file_id,t,model,i,o,d,tf,cr,cw,usd,st,tools,h,a,id,tc,p,cwd) VALUES ` +
-        `(1,${Date.parse(at)},'fixture-unknown-model',1000,100,NULL,NULL,0,0,${fallback.usd},'completed','[]','codex','main','legacy-codex',NULL,'openai','/tmp/project'),` +
-        `(2,${Date.parse(next)},'fixture-reported-model',100,0,NULL,NULL,0,0,0.25,'completed','[]','omp','main','rotated-host-cost',NULL,NULL,'/tmp/project');`,
+          `CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL);` +
+          `CREATE TABLE messages (file_id INTEGER NOT NULL REFERENCES files(id), t REAL, model TEXT NOT NULL, i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, tf REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL, usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT, tc TEXT, p TEXT, cwd TEXT);` +
+          `INSERT INTO meta VALUES ('parser_version','18');` +
+          `INSERT INTO files (path,mtime,size) VALUES (${quotedLegacyCodex},0,0),(${quotedLegacyHost},0,0);` +
+          `INSERT INTO messages (file_id,t,model,i,o,d,tf,cr,cw,usd,st,tools,h,a,id,tc,p,cwd) VALUES ` +
+          `(1,${Date.parse(at)},'fixture-unknown-model',1000,100,NULL,NULL,0,0,${fallback.usd},'completed','[]','codex','main','legacy-codex',NULL,'openai','/tmp/project'),` +
+          `(2,${Date.parse(next)},'fixture-reported-model',100,0,NULL,NULL,0,0,0.25,'completed','[]','omp','main','rotated-host-cost',NULL,NULL,'/tmp/project');`,
       );
 
       expect(syncUsageDb()).toBe(true);
@@ -2018,6 +2076,8 @@ let previous: Record<string, string | undefined> = {};
 /** Every source env var and the file it points at inside the sandbox. */
 const SOURCE_FILES: ReadonlyArray<[string, string]> = [
   ['TERSIO_USAGE_DB', 'usage.db'],
+  ['TERSIO_USAGE_FILE', 'usage.jsonl'],
+  ['TERSIO_RESET_FILE', 'reset.json'],
   ['TERSIO_AGENT_STATS_DB', 'stats.db'],
   ['TERSIO_AGENT_SESSIONS_DB', 'agent.db'],
   ['TERSIO_RTK_DB', 'rtk.db'],
@@ -2184,6 +2244,52 @@ describe('data backups', () => {
     } finally {
       live.close();
     }
+  });
+
+  test('backup, reset and restore preserve Trim2 statistics even with the same inode and size', () => {
+    const file = `${process.env.TERSIO_USAGE_FILE!}.trim2`;
+    writeFileSync(file, 'pi 17\n');
+    const made = createDataBackup();
+    expect(made.members.find((entry) => entry.source === file)).toMatchObject({
+      name: path.basename(file),
+      target: file,
+    });
+    expect(readTrim2Stats()?.pi).toEqual({ bytesSaved: 17, calls: 1, retrievals: 0 });
+
+    resetStatistics();
+    expect(existsSync(file)).toBe(false);
+    expect(readTrim2Stats()?.pi).toEqual({ bytesSaved: 0, calls: 0, retrievals: 0 });
+    appendTrim2Stat('pi', 23);
+    expect(readTrim2Stats()?.pi).toEqual({ bytesSaved: 23, calls: 1, retrievals: 0 });
+
+    const inode = fs.statSync(file).ino;
+    const rename = fs.renameSync;
+    const replace = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === file) {
+        fs.writeFileSync(file, fs.readFileSync(from));
+        fs.unlinkSync(from);
+      } else {
+        rename(from, to);
+      }
+    });
+    try {
+      expect(restoreDataBackup(made.name)).toBe(true);
+    } finally {
+      replace.mockRestore();
+    }
+    expect(fs.statSync(file).ino).toBe(inode);
+    expect(readTrim2Stats()?.pi).toEqual({ bytesSaved: 17, calls: 1, retrievals: 0 });
+    const safety = listDataBackups().find((backup) => backup.name !== made.name)!;
+    expect(readSnapshotMember(safety, path.basename(file))?.toString()).toBe('pi 23\n');
+  });
+
+  test('restoring an older snapshot without Trim2 leaves current statistics intact', () => {
+    const file = `${process.env.TERSIO_USAGE_FILE!}.trim2`;
+    rmSync(file);
+    const made = createDataBackup();
+    appendTrim2Stat('omp', 42);
+    expect(restoreDataBackup(made.name)).toBe(true);
+    expect(readTrim2Stats()?.omp).toEqual({ bytesSaved: 42, calls: 1, retrievals: 0 });
   });
 
   test("a restore puts the snapshot's files back and leaves the rest alone", () => {

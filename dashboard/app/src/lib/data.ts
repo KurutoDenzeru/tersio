@@ -2,12 +2,12 @@
 import {useCallback, useEffect, useState} from "react"
 import {FX_SNAPSHOT, fxMoney, isCurrencyCode} from "./format"
 import type {
-  AgentHeadroom,
-  AgentSessionTrace,
-  AgentStats,
-  AgentView,
-  RangeKey,
-  RtkRow,
+    AgentHeadroom,
+    AgentSessionTrace,
+    AgentStats,
+    AgentView,
+    RangeKey,
+    RtkRow,
 } from "../../../../extensions/shared/agent-types.ts"
 
 // The API contract is defined once in the backend; the dashboard re-exports it as its public type surface.
@@ -309,10 +309,10 @@ async function apiJson<T>(path: string, body?: unknown): Promise<T | null> {
       body === undefined
         ? undefined
         : {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        },
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          },
     )
     return (await r.json()) as T
   } catch {
@@ -375,12 +375,12 @@ export async function fetchRoutes(): Promise<HeadroomRouteState | null> {
   }>("/api/headroom/route")
   return body?.targets
     ? {
-      targets: body.targets,
-      endpoint: body.endpoint,
-      port: body.port,
-      sessionBridgePort: body.sessionBridgePort,
-      litellm: body.litellm,
-    }
+        targets: body.targets,
+        endpoint: body.endpoint,
+        port: body.port,
+        sessionBridgePort: body.sessionBridgePort,
+        litellm: body.litellm,
+      }
     : null
 }
 
@@ -433,16 +433,23 @@ export interface CodeGraphStatusData {
 
 export async function fetchCodeGraphStatus(): Promise<CodeGraphStatusData | null> {
   if (isFileExport()) return null
-  const body = await apiJson<{ ok: boolean; status: CodeGraphStatusData; root?: string; syncMode: string; enabled: boolean }>(
-    "/api/codegraph/status",
-  )
+  const body = await apiJson<{
+    ok: boolean
+    status: CodeGraphStatusData
+    root?: string
+    syncMode: string
+    enabled: boolean
+  }>("/api/codegraph/status")
   return body?.status
     ? { ...body.status, root: body.root, enabled: body.enabled, syncMode: body.syncMode }
     : null
 }
 
-
-export async function postCodeGraphSync(): Promise<{ ok: boolean; stats?: unknown; error?: string } | null> {
+export async function postCodeGraphSync(): Promise<{
+  ok: boolean
+  stats?: unknown
+  error?: string
+} | null> {
   return apiJson("/api/codegraph/sync", {})
 }
 
@@ -490,15 +497,15 @@ export async function installHeadroom(
     if (start && start.ok === false)
       return { present: false, error: start.error ?? "the install could not start" }
     const started = Date.now()
-    for (; ;) {
+    for (;;) {
       await new Promise((resolve) => setTimeout(resolve, 3000))
       const job = (await fetch("/api/headroom/install")
         .then((r) => r.json())
         .catch(() => null)) as {
-          present?: boolean
-          code?: number | null
-          error?: string | null
-        } | null
+        present?: boolean
+        code?: number | null
+        error?: string | null
+      } | null
       if (job?.present) return { present: true, error: null }
       if (job && job.code !== null && job.code !== undefined)
         return { present: false, error: job.error || "the pip run failed" }

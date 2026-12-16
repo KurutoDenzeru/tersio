@@ -1,86 +1,86 @@
 // cli/uninstall.ts — remove managed extensions, plugins, and binaries.
-import { existsSync, promises as fs } from 'node:fs';
+import {existsSync, promises as fs} from 'node:fs';
 import path from 'node:path';
 import {
-  args,
-  debug,
-  dryRun,
-  execP,
-  getOmpAgentDir,
-  getOmpPluginsDir,
-  HOME,
-  keepPonytail,
-  PACKAGE_NAME,
-  removePonytail,
-  removeRtk,
-  writeConfigLines,
-  yes,
+    args,
+    debug,
+    dryRun,
+    execP,
+    getOmpAgentDir,
+    getOmpPluginsDir,
+    HOME,
+    keepPonytail,
+    PACKAGE_NAME,
+    removePonytail,
+    removeRtk,
+    writeConfigLines,
+    yes,
 } from './common.ts';
-import { PONYTAIL_PKG } from './manifest.ts';
-import { askInteractiveChoice, closeRL, confirmDestructive, sayTagged, tty } from './interactive.ts';
-import type { HostEntry } from './hosts.ts';
+import {PONYTAIL_PKG} from './manifest.ts';
+import {askInteractiveChoice, closeRL, confirmDestructive, sayTagged, tty} from './interactive.ts';
+import type {HostEntry} from './hosts.ts';
 import {
-  detectHosts,
-  dshCliProfiles,
-  dshDesktopProfilePresent,
-  dshPackageDir,
-  dshRunner,
-  parseHostArg,
-  removeDshMcpCommand,
+    detectHosts,
+    dshCliProfiles,
+    dshDesktopProfilePresent,
+    dshPackageDir,
+    dshRunner,
+    parseHostArg,
+    removeDshMcpCommand,
 } from './hosts.ts';
-import type { HostId } from '../extensions/shared/host-caps.ts';
-import { hostCap, opencodeConfigDir } from '../extensions/shared/host-caps.ts';
-import { codexConfigFile } from '../extensions/shared/codex-state.ts';
+import type {HostId} from '../extensions/shared/host-caps.ts';
+import {hostCap, opencodeConfigDir} from '../extensions/shared/host-caps.ts';
+import {codexConfigFile} from '../extensions/shared/codex-state.ts';
 import {
-  CODEX_MARKETPLACE_NAME,
-  CODEX_PLUGIN_ID,
-  CODEX_PROMPT_MARKER,
-  CODEX_PROMPT_NAMES,
-  codexLocalMarketplaceRoot,
-  codexPromptsDir,
-  codexUserHooksFile,
-  installedCodexPlugin,
-  removeCodexUserHook,
+    CODEX_MARKETPLACE_NAME,
+    CODEX_PLUGIN_ID,
+    CODEX_PROMPT_MARKER,
+    CODEX_PROMPT_NAMES,
+    codexLocalMarketplaceRoot,
+    codexPromptsDir,
+    codexUserHooksFile,
+    installedCodexPlugin,
+    removeCodexUserHook,
 } from '../extensions/shared/codex-plugin.ts';
 import {
-  CLAUDE_MARKETPLACE_NAME,
-  CLAUDE_PLUGIN_ID,
-  claudeHome,
-  claudeLocalMarketplaceRoot,
-  installedClaudePlugin,
-  setClaudeRtkHook,
+    CLAUDE_MARKETPLACE_NAME,
+    CLAUDE_PLUGIN_ID,
+    claudeHome,
+    claudeLocalMarketplaceRoot,
+    installedClaudePlugin,
+    setClaudeRtkHook,
 } from '../extensions/shared/claude-state.ts';
 import {
-  homeDir,
-  piAgentDir,
-  pigAgentDir,
-  readTextIfExists,
-  resolveCodexBinary,
-  resolveHostBinary,
+    homeDir,
+    piAgentDir,
+    pigAgentDir,
+    readTextIfExists,
+    resolveCodexBinary,
+    resolveHostBinary,
 } from '../extensions/shared/utils.ts';
-import { tersioSettingsFile } from '../extensions/shared/plugin-settings.ts';
-import { removeTersioMcp, tersioMcpConfigState } from '../extensions/shared/mcp-config.ts';
+import {tersioSettingsFile} from '../extensions/shared/plugin-settings.ts';
+import {removeTersioMcp, tersioMcpConfigState} from '../extensions/shared/mcp-config.ts';
 import {
-  headroomRoutedHosts,
-  isNativeRouteHost,
-  NATIVE_ROUTE_HOSTS,
-  removeNativeRoute,
-  unwrapClaudeHeadroom,
-  unwrapCodexHeadroom,
+    headroomRoutedHosts,
+    isNativeRouteHost,
+    NATIVE_ROUTE_HOSTS,
+    removeNativeRoute,
+    unwrapClaudeHeadroom,
+    unwrapCodexHeadroom,
 } from '../extensions/shared/headroom-routes.ts';
 import {
-  configReferencesHeadroomProxy,
-  headroomProxyPort,
-  ompProfileModelsFiles,
-  opencodeConfigFiles,
-  restoreOmpGateway,
+    configReferencesHeadroomProxy,
+    headroomProxyPort,
+    ompProfileModelsFiles,
+    opencodeConfigFiles,
+    restoreOmpGateway,
 } from '../extensions/shared/headroom-proxy.ts';
-import { readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
-import { editOpencodePlugins } from './opencode-config.ts';
+import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
+import {editOpencodePlugins} from './opencode-config.ts';
 import {
-  headroomRuntimeUp,
-  inspectHeadroomProxyPids,
-  withHeadroomRuntimeLock
+    headroomRuntimeUp,
+    inspectHeadroomProxyPids,
+    withHeadroomRuntimeLock,
 } from '../extensions/shared/headroom-runtime.ts';
 
 interface UninstallOptions {
@@ -309,7 +309,8 @@ async function restoreHeadroomRoute(host: HostId, shouldDryRun: boolean): Promis
 async function referencedHeadroomHosts(): Promise<string[]> {
   const openDirs = new Set([opencodeConfigDir(), path.join(homeDir(), '.config', 'opencode')]);
   const openFiles = [...openDirs].flatMap((dir) =>
-    ['config.json', 'opencode.json', 'opencode.jsonc'].map((name) => path.join(dir, name)));
+    ['config.json', 'opencode.json', 'opencode.jsonc'].map((name) => path.join(dir, name)),
+  );
   const files: Array<[HostId, string[]]> = [
     ['pi', ['models.json', 'settings.json'].map((name) => path.join(piAgentDir(), name))],
     ['pig', ['models.json', 'settings.json'].map((name) => path.join(pigAgentDir(), name))],
@@ -326,7 +327,8 @@ async function referencedHeadroomHosts(): Promise<string[]> {
           dshFiles.push(path.join(root, 'profiles', entry.name, 'cordis.patch.yml'));
       }
     } catch (error) {
-      if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'))) throw error;
+      if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')))
+        throw error;
     }
     files.push(['dsh', dshFiles]);
   }
@@ -336,7 +338,8 @@ async function referencedHeadroomHosts(): Promise<string[]> {
       try {
         if (configReferencesHeadroomProxy(await fs.readFile(file, 'utf8'))) hosts.add(host);
       } catch (error) {
-        if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'))) throw error;
+        if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')))
+          throw error;
       }
     }
   }
@@ -356,7 +359,7 @@ export async function removeHeadroomBinary(shouldDryRun: boolean): Promise<boole
   }
   const result = await withHeadroomRuntimeLock(async () => {
     const proxies = inspectHeadroomProxyPids();
-    if (proxies === null || proxies.length > 0 || await headroomRuntimeUp()) {
+    if (proxies === null || proxies.length > 0 || (await headroomRuntimeUp())) {
       sayTagged('  [warn] Headroom kept: a proxy is running or cannot be inspected safely');
       return false;
     }
@@ -439,12 +442,12 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
     const targets = [
       ...(installed.length > 0
         ? [
-          {
-            value: 'agents',
-            label: 'AI agents',
-            hint: `${installed.map((entry) => entry.label).join(', ')} — pick one next`,
-          },
-        ]
+            {
+              value: 'agents',
+              label: 'AI agents',
+              hint: `${installed.map((entry) => entry.label).join(', ')} — pick one next`,
+            },
+          ]
         : []),
       ...(shouldRemoveRtk ? [] : [{ value: 'rtk', label: 'RTK binary', hint: 'the rtk CLI the hooks call' }]),
       { value: 'headroom', label: 'Headroom binary', hint: 'uninstalls headroom-ai through uv or pip' },
@@ -560,7 +563,10 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
           for (const file of configPaths) {
             const raw = await readTextIfExists(file);
             if (raw === null) continue;
-            const next = editOpencodePlugins(raw, (entry) => typeof entry === 'string' && ours.has(path.resolve(entry)));
+            const next = editOpencodePlugins(
+              raw,
+              (entry) => typeof entry === 'string' && ours.has(path.resolve(entry)),
+            );
             changes.push({ file, raw, next });
           }
           for (const { file, raw, next } of changes) {
