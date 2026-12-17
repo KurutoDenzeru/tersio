@@ -1575,6 +1575,12 @@ function printScorecard(card: Scorecard, cached: boolean, strict: boolean): void
   }
 }
 
+/** Write the markdown report; rejects when the target cannot be written. */
+export async function writeScorecardReport(card: Scorecard, file: string): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, scorecardMarkdown(card), 'utf8');
+}
+
 /** The scorecard command: read, cache, print, and gate. */
 export async function runUpstream(): Promise<void> {
   await migrateLayout();
@@ -1605,9 +1611,13 @@ export async function runUpstream(): Promise<void> {
     // The report prints above. `--md <file>` is the only way it touches the disk, and only where asked.
     const mdFile = flagValue('--md');
     if (mdFile) {
-      await fs.mkdir(path.dirname(mdFile), { recursive: true }).catch(() => {});
-      await fs.writeFile(mdFile, scorecardMarkdown(card), 'utf8').catch(() => {});
+      try {
+        await writeScorecardReport(card, mdFile);
       console.log(`  Report: ${mdFile}`);
+      } catch (e) {
+        console.error(`[fail] Could not write ${mdFile}: ${(e as Error).message}`);
+        process.exitCode = 1;
+      }
     }
   }
   // A plain run only reports; --check, or --strict, turns a gap of ours, or drift past the ceiling, into a failure.
