@@ -15,7 +15,8 @@ bun bench/agentic/run.ts --dry-run          print the plan, start nothing
 bun bench/agentic/run.ts --aggregate DIR    re-aggregate a finished run, no omp
 
 Host: omp only. base = omp --no-extensions with every MCP server except tersio; tersio = omp as installed.
-tersio-full / tersio-off = tersio with Caveman and Ponytail at full / off, through a TERSIO_HOME copy of your settings.
+tersio-full / tersio-off = tersio with Caveman and Ponytail at full / off; tersio-nohr = tersio with Headroom off.
+Each is a TERSIO_HOME copy of your settings with those defaults changed.
 All use your own agent dir and login.
 Each condition gets one discarded warm-up, then N measured runs, alternating order. Default task: fix the injected rtk-rewrite bug.`;
 
@@ -84,14 +85,20 @@ function aggregate(out: string): string {
   return renderMarkdown(summarize(records.map((record) => readRun(record, path.join(out, record.label)))));
 }
 
-/** A Tersio home whose omp defaults run Caveman and Ponytail at `level`; everything else follows the live settings. */
-function tersioHomeAt(work: string, level: 'full' | 'off'): string {
-  const home = path.join(work, `tersio-home-${level}`);
+// comboDefault 'off' applies no preset, so the explicit levels hold; RTK and Headroom stay on (checked with a probe run).
+const CONDITION_DEFAULTS: Partial<Record<Condition, Record<string, string>>> = {
+  'tersio-full': { cavemanDefault: 'full', ponytailDefault: 'full', comboDefault: 'off' },
+  'tersio-off': { cavemanDefault: 'off', ponytailDefault: 'off', comboDefault: 'off' },
+  'tersio-nohr': { headroomDefault: 'off' },
+};
+
+/** A Tersio home whose omp defaults carry the condition's changes; everything else follows the live settings. */
+function tersioHomeFor(work: string, cond: Condition, changes: Record<string, string>): string {
+  const home = path.join(work, `tersio-home-${cond}`);
   mkdirSync(home, { recursive: true });
   const live = JSON.parse(readFileSync(tersioSettingsFile(), 'utf8')) as Record<string, unknown>;
-  const modes = { cavemanDefault: level, ponytailDefault: level, comboDefault: 'off' };
   const hosts = (live.hosts ?? {}) as Record<string, Record<string, unknown>>;
-  const settings = { ...live, ...modes, hosts: { ...hosts, omp: { ...hosts.omp, ...modes } } };
+  const settings = { ...live, ...changes, hosts: { ...hosts, omp: { ...hosts.omp, ...changes } } };
   writeFileSync(path.join(home, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
   return home;
 }
@@ -147,8 +154,10 @@ function main(): void {
   mkdirSync(out, { recursive: true });
   mkdirSync(work, { recursive: true });
   const homes: Partial<Record<Condition, string>> = {};
-  if (conds.includes('tersio-full')) homes['tersio-full'] = tersioHomeAt(work, 'full');
-  if (conds.includes('tersio-off')) homes['tersio-off'] = tersioHomeAt(work, 'off');
+  for (const cond of conds) {
+    const changes = CONDITION_DEFAULTS[cond];
+    if (changes) homes[cond] = tersioHomeFor(work, cond, changes);
+  }
   const ctx = { fixture: prepareFixture(work), baseMcp: baseMcpServers(), homes, out, prompt: values.prompt, maxTime: values['max-time'] };
   for (const step of plan) runOne(step.cond, step.label, ctx);
   const table = aggregate(out);

@@ -1,8 +1,8 @@
 // Pure helpers for the agentic A/B benchmark: omp session JSONL in, per-run metrics and a Markdown table out. No I/O.
 import { isRecord } from '../../extensions/shared/utils.ts';
 
-export const CONDITIONS = ['base', 'tersio', 'tersio-full', 'tersio-off'] as const;
-/** base: omp without Tersio. tersio: the live setup. tersio-full / tersio-off: the same with Caveman and Ponytail at full / off. */
+export const CONDITIONS = ['base', 'tersio', 'tersio-full', 'tersio-off', 'tersio-nohr'] as const;
+/** base: omp without Tersio. tersio: the live setup. tersio-full / tersio-off: the same with Caveman and Ponytail at full / off; tersio-nohr: with Headroom off. */
 export type Condition = (typeof CONDITIONS)[number];
 
 /** One results.jsonl line, the shape run.sh appends; the aggregate reads the same records. */

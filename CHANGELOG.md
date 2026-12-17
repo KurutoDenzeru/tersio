@@ -2,12 +2,13 @@
 
 ### Added
 - **`tersio doctor` proves Headroom compresses.** A new `headroom-effect` row sends a fixed log payload through the local proxy and fails if tokens do not drop or the FATAL line is lost. It is skipped, never failed, when Headroom is off or the proxy cannot answer. A `rtk-duplicate-hook` warning names the old `~/.omp/agent/extensions/rtk.ts` when it runs beside Tersio's own RTK hook.
-- **`bun run bench:agentic`.** An omp A/B runner for the agentic surface in `docs/BENCHMARK.md`: base against Tersio on a clone with one injected bug, with medians and spend. It starts only with `--yes`.
+- **`bun run bench:agentic`.** An omp A/B runner for the agentic surface in `docs/BENCHMARK.md`: base against Tersio on a clone with one injected bug, with medians and spend. `--conditions` adds arms with Caveman and Ponytail at `full` or `off`, or with Headroom off. It starts only with `--yes`.
 
 ### Changed
 - **Smaller prompt overhead.** The RTK guidance injected each turn is about 80% shorter (2,175 to 476 characters), and the MCP tool list is about 40% smaller (4,662 to 2,787 characters). `tersio_modes` now points to `tersio://settings` for the session-only Headroom note.
 
 ### Fixed
+- **Headroom no longer flattens tool descriptions.** Its compressor collapses every run of whitespace in a tool description, newlines included, which squashed the multi-line syntax of omp's `edit` tool; the model then wrote malformed edits (7 failed first edits in 6 runs, against 0 with Headroom off) and spent a turn retrying. The session gateway now returns the tool schemas exactly as sent. Messages are still compressed.
 - **One Headroom child per OMP process.** A subagent used to start its own Headroom proxy (about 500 MB) and a second dashboard listener on the fallback port. Sessions in one process now share a single child, and the last one to leave closes it.
 - **A failing `rtk rewrite` no longer blocks your command.** A timeout, crash or unexpected exit code leaves the bash command as typed. Only rtk's explicit deny (exit 2) blocks, and a missing rtk binary still does.
 - **The dashboard no longer crashes or leaks files.** A malformed `%` in the session `file` parameter answers 404 instead of throwing. The session and entry routes read only files inside the agent session folders; any other path gets 403, symlinks included. A missing session file is now a 404. `/health` reports the `TERSIO_HOME` you set.
