@@ -9,6 +9,7 @@ import headroomExtension from '../../extensions/headroom/index.ts';
 import type {LitellmCompression} from '../../extensions/shared/plugin-settings.ts';
 import {saveLitellmCompression} from '../../extensions/shared/plugin-settings.ts';
 import {resetSharedComboState} from '../../extensions/shared/session-state.ts';
+import {resetSessionGatewayPool} from '../../extensions/shared/headroom-gateway-pool.ts';
 import type {AgentModel, ExtensionApi, ExtensionCtx} from '../../extensions/shared/types.ts';
 import {setOmpHostPaths} from '../../extensions/shared/utils.ts';
 import {fakeExecutable, withHome} from '../helpers/env.ts';
@@ -67,6 +68,7 @@ async function fixture(
     resetSharedComboState();
     saveLitellmCompression(host, policy);
     gateway.startSessionGateway.mockReset().mockResolvedValue({ ok: false, detail: 'test Headroom child unavailable' });
+    resetSessionGatewayPool();
     try {
       await run();
     } finally {

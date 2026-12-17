@@ -7,6 +7,7 @@ import type {SessionGateway, startSessionGateway} from '../../extensions/shared/
 import headroomExtension, {headroomInstruction} from '../../extensions/headroom/index.ts';
 import comboExtension from '../../extensions/combo/index.ts';
 import * as headroomRuntime from '../../extensions/shared/headroom-runtime.ts';
+import {resetSessionGatewayPool} from '../../extensions/shared/headroom-gateway-pool.ts';
 import {isHeadroomCompatibleApi} from '../../extensions/shared/headroom-proxy.ts';
 import {
     getSharedComboState,
@@ -54,9 +55,11 @@ async function fixture(run: (dir: string) => Promise<void>): Promise<void> {
     vi.stubEnv('PI_CODEX_WEBSOCKET', undefined);
     vi.stubEnv('TERSIO_HEADROOM_BIN', fakeExecutable(path.join(dir, 'bin'), 'headroom', 'exit 0', 'exit /b 0'));
     gateway.startSessionGateway.mockReset().mockResolvedValue({ ok: false, detail: 'test Headroom child unavailable' });
+    resetSessionGatewayPool();
     try {
       await run(dir);
     } finally {
+      resetSessionGatewayPool();
       setOmpHostPaths(null);
       resetSharedComboState();
       vi.unstubAllEnvs();
@@ -182,6 +185,53 @@ test('repeated session starts reuse one session gateway and close it once', asyn
     expect(close).toHaveBeenCalledTimes(1);
     expect(h.registerProvider).not.toHaveBeenCalled();
     expect(h.unregisterProvider).not.toHaveBeenCalled();
+  });
+});
+
+test('sessions in one process share a single gateway, and the last one out closes it', async () => {
+  await fixture(async () => {
+    const close = vi.fn<SessionGateway['close']>();
+    gateway.startSessionGateway.mockResolvedValue({
+      ok: true,
+      detail: 'gateway started',
+      gateway: { childPid: 42, close, compress: vi.fn<SessionGateway['compress']>() },
+    });
+    // The parent session and a subagent each load the extension in the same OMP process.
+    const parent = await harness(direct, 'on');
+    const subagent = await harness(direct, 'on');
+    await parent.emit('session_start');
+    await subagent.emit('session_start');
+    expect(gateway.startSessionGateway).toHaveBeenCalledTimes(1);
+    await subagent.emit('session_shutdown');
+    expect(close).not.toHaveBeenCalled();
+    await parent.emit('session_shutdown');
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+});
+
+test('a dead pooled gateway is replaced instead of shared', async () => {
+  await fixture(async () => {
+    let alive = true;
+    const first = vi.fn<SessionGateway['close']>().mockResolvedValue(undefined);
+    const second = vi.fn<SessionGateway['close']>().mockResolvedValue(undefined);
+    gateway.startSessionGateway
+      .mockResolvedValueOnce({
+        ok: true,
+        detail: 'first',
+        gateway: { childPid: 1, close: first, alive: () => alive, compress: vi.fn<SessionGateway['compress']>() },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        detail: 'second',
+        gateway: { childPid: 2, close: second, compress: vi.fn<SessionGateway['compress']>() },
+      });
+    const parent = await harness(direct, 'on');
+    await parent.emit('session_start');
+    alive = false;
+    const subagent = await harness(direct, 'on');
+    await subagent.emit('session_start');
+    expect(gateway.startSessionGateway).toHaveBeenCalledTimes(2);
+    expect(first).toHaveBeenCalledTimes(1);
   });
 });
 

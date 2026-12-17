@@ -20,7 +20,7 @@ import type {HostScope} from '../shared/plugin-settings.ts';
 import {readHeadroomDefault, readLitellmCompression, saveModeState} from '../shared/plugin-settings.ts';
 import {isRecord, resolveHeadroomBinary, setOmpHostPaths} from '../shared/utils.ts';
 import type {SessionGateway} from '../shared/headroom-session-gateway.ts';
-import {startSessionGateway} from '../shared/headroom-session-gateway.ts';
+import {acquireSessionGateway, releaseSessionGateway} from '../shared/headroom-gateway-pool.ts';
 import type {HeadroomUpstreams} from '../shared/headroom-proxy.ts';
 import {
     headroomHostGateway,
@@ -153,7 +153,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
 
   async function ensureSessionGateway(): Promise<{ ok: boolean; detail: string }> {
     if (sessionGateway && sessionGateway.alive?.() === false) {
-      await sessionGateway.close().catch(() => {});
+      await releaseSessionGateway(sessionGateway).catch(() => { });
       sessionGateway = null;
     }
     if (sessionGatewayStarting) return sessionGatewayStarting;
@@ -183,7 +183,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     sessionGatewayStarting = (async () => {
       try {
         if (!sessionGateway) {
-          const started = await startSessionGateway({
+          const started = await acquireSessionGateway({
             bin,
             dashboardPort: headroomProxyPort(),
             dashboardYieldPort: ompDashboardPort(headroomProxyPort()),
@@ -216,7 +216,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
         sessionGateway = null;
         if (gateway) {
           try {
-            await gateway.close();
+            await releaseSessionGateway(gateway);
           } catch {
             /* preserve the startup error */
           }
@@ -540,7 +540,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
       if (sessionGatewayStarting) await sessionGatewayStarting;
       const gateway = sessionGateway;
       sessionGateway = null;
-      if (gateway) await gateway.close();
+      if (gateway) await releaseSessionGateway(gateway);
       restoreCodexWebsocket();
       return;
     }
