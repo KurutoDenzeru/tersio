@@ -82,6 +82,7 @@
     "format:check": "oxfmt --check cli extensions test bench tersio.ts",
     "test": "vitest run",
     "bench": "vitest bench",
+    "bench:agentic": "bun bench/agentic/run.ts",
     "dev": "bun tersio.ts dashboard --watch"
   },
   "dependencies": {

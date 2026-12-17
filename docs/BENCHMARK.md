@@ -182,6 +182,38 @@ section 8 come from the turns, not from the session's last line.
 The agentic surface needs the reset as much as the others: the agent has to meet the injected bug
 again, so the context and the working tree both go back to their starting state before each turn.
 
+### The agentic runner
+
+`bench/agentic/run.ts` measures the agentic surface: `omp -p` runs on a clone of this repository with one
+bug injected, base and Tersio alternating. Each session is paid, so the plan starts only with `--yes`:
+
+```bash
+bun run bench:agentic --dry-run                      # print the plan, start nothing
+bun run bench:agentic --yes --out /tmp/agentic-run   # 2 warm-ups, then 3 measured pairs
+bun run bench:agentic --aggregate /tmp/agentic-run   # re-print the table from a finished folder, no omp
+```
+
+Other flags: `--runs <n>`, `--prompt <text>` and `--max-time <duration>` (per session, default `10m`).
+By default the output goes to a timestamped folder under `~/.cache/tersio-bench/`.
+
+The base arm is `omp -p --no-extensions` with `PI_CODING_AGENT_DIR` pointing at a copy of your agent
+directory whose `mcp.json` has no `tersio` entry. The tersio arm is `omp -p` on your live agent
+directory. Plugins that omp loads from `~/.omp/plugins`, such as the Tersio skills, load in both arms, so
+their prompt cost is not part of the difference. Each run is a fresh `omp -p` process with its own session
+directory. That is not the one-session procedure above, so do not compare these numbers with it.
+
+The fixture is a `git clone --no-hardlinks` of this repository, with `node_modules` symlinked from it.
+Unlike `The fixture repo` above, it runs no `bun install` and no build. The runner removes the `case 3:`
+line of `extensions/shared/rtk-rewrite.ts` and commits that, so HEAD carries the bug. Before any paid
+run, the RTK rewrite test must fail, or the run stops. Each run resets `extensions/` and `test/` with
+`git restore` and `git clean` first.
+
+Output goes to `--out`: `results.jsonl`, `summary.md`, and one folder per run (`warm-base`, `base-1`,
+`tersio-1`, ...) with omp's session files, `stdout.txt` and `stderr.txt`. Sub-sessions such as the advisor
+are summed into the spend line and kept out of the table rows. The `target test green` row is the verify
+result after the turn. A red run still counts for turns, time and cost, so check it before you read the
+cost row.
+
 ## 3. Surfaces
 
 Run every mode and level on every surface that applies to it, and never mix results across
