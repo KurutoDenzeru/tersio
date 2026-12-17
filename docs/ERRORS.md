@@ -64,6 +64,11 @@ Reviewed 2026-10-11. Each entry below is resolved in the repo, so its log entry 
 
 The entries below are editing and verification discipline. No test, lint rule, or config can pin them, because each one describes a choice made while writing the change rather than a state the repo ends in. They stay as written.
 
+## 2026-12-15 — New tests landed inside an existing test body
+**What happened:** while adding DSH delegation tests to `test/extensions/dsh-plugin.test.ts`, the insertion was anchored with `@@:after` on the opening line of an existing `test(...) => {`. The new blocks were written between the opening line and the old body, leaving the old statements orphaned after them and the file syntactically broken.
+**Root cause:** the anchor was chosen from the first line of the match instead of the end of the test, and the file was not exercised before the next edit.
+**Prevention rule:** to append a test to a file, anchor on the file's last lines or on the closing `});` of the previous test, never on its opening `test(...) => {` line; run the file once right after inserting.
+
 ## 2026-11-29 — Targeted tests missed a TypeScript build failure
 **What happened:** The embedded doctor repair passed its targeted tests but `bun run build` failed on two calls to the optional `process.disconnect` API.
 **Root cause:** The verification ran runtime tests without compiling the changed TypeScript.
@@ -605,7 +610,12 @@ The entries below are editing and verification discipline. No test, lint rule, o
 **Root cause:** the scenario table was written from the intended design instead of from the branch that runs, and the claim format was chosen without asking which consumer must tell two ports apart.
 **Prevention rule:** describe behavior only from the code path that executes, and list the states around a shared resource (free, held by us, held by another) with the branch that handles each. When two processes share a key, put the key's discriminator in the record itself.
 
+## 2026-12-16 — Formatter rewrote untouched lines
+**What happened:** a formatter changed brace spacing, import spacing and indentation in files the delegation work only touched in a few places.
+**Root cause:** formatting was applied to whole files instead of only the modified lines.
+**Prevention rule:** before delivering, compare `git diff --stat` with `git diff -w --stat`; if they differ, remove the whitespace-only hunks.
+
 ## 2026-12-17 — Two subagents looped for 72 minutes before I steered them
-**What happened:** `DoctorEffect` and `AgenticBench` ran on a 100K-token window and re-read `cli/doctor.ts`, the `headroom-*.ts` files and `docs/BENCHMARK.md` after every compaction. One had 15+ compactions and no edit in `cli/doctor.ts` at 72 minutes. I waited on them three times before sending a steer.
-**Root cause:** each brief bundled design, reading of several 30–80 KB files and implementation, and I waited for a result instead of reading the progress `stage` line and the working tree.
+**What happened:** `DoctorEffect` and `AgenticBench` re-read `cli/doctor.ts`, the `headroom-*.ts` files and `docs/BENCHMARK.md` after every compaction. One had 17 compactions and no edit in `cli/doctor.ts` at 72 minutes. I waited on them three times before sending a steer.
+**Root cause:** each brief bundled design, reading of several 30–80 KB files and implementation. After the first edit, `task.agentPrewalk` switched both agents from Sonnet to Haiku, whose window omp set to 100,000 tokens while `extendedContext` was off (1,000,000 with it on), so every ~100K of rereading compacted. I waited for a result instead of reading the progress `stage` line and the working tree.
 **Prevention rule:** brief an agent with exact files and line ranges and a reading cap, and split design from implementation. If `git status` shows no edit after 10 minutes, or the `stage` line repeats, steer or kill and finish the work inline.
