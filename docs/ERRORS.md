@@ -604,3 +604,8 @@ The entries below are editing and verification discipline. No test, lint rule, o
 **What happened:** the reply promised "proxy already running → OMP dashboard on 8790", but the bridge only warned and left no dashboard, because the fallback listener did not exist and a proxy already up writes no claim. A second gap: the claim file held `pid:timestamp`, so any proxy start moved a bridge that held the port, whatever port it was actually starting on.
 **Root cause:** the scenario table was written from the intended design instead of from the branch that runs, and the claim format was chosen without asking which consumer must tell two ports apart.
 **Prevention rule:** describe behavior only from the code path that executes, and list the states around a shared resource (free, held by us, held by another) with the branch that handles each. When two processes share a key, put the key's discriminator in the record itself.
+
+## 2026-12-17 — Two subagents looped for 72 minutes before I steered them
+**What happened:** `DoctorEffect` and `AgenticBench` ran on a 100K-token window and re-read `cli/doctor.ts`, the `headroom-*.ts` files and `docs/BENCHMARK.md` after every compaction. One had 15+ compactions and no edit in `cli/doctor.ts` at 72 minutes. I waited on them three times before sending a steer.
+**Root cause:** each brief bundled design, reading of several 30–80 KB files and implementation, and I waited for a result instead of reading the progress `stage` line and the working tree.
+**Prevention rule:** brief an agent with exact files and line ranges and a reading cap, and split design from implementation. If `git status` shows no edit after 10 minutes, or the `stage` line repeats, steer or kill and finish the work inline.
