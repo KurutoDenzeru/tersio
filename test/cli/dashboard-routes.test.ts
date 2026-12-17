@@ -1,18 +1,23 @@
 import { describe, expect, test } from 'vitest';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import net from 'node:net';
 import {
   agentJson,
+  agentSessionFileAllowed,
   dashboardRequestAllowed,
   healthJson,
   isVendorTool,
   json,
   lanUrls,
+  queryParam,
+  refuseAgentFile,
   resolveBind,
   shouldAutoWatch,
   statusJson,
 } from '../../cli/dashboard.ts';
-import { withHome } from '../helpers/env.ts';
+import { isWindows, withHome } from '../helpers/env.ts';
 
 // The route handlers pass these names straight to a child process, so the guards are the boundary.
 describe('dashboard route guards', () => {
@@ -119,4 +124,61 @@ test('automatic watch needs a source checkout and a terminal', () => {
   expect(shouldAutoWatch(true, false, {})).toBe(false);
   expect(shouldAutoWatch(true, true, { TERSIO_NO_WATCH: '1' })).toBe(false);
   expect(shouldAutoWatch(true, true, { TERSIO_DASHBOARD_CHILD: '1' })).toBe(false);
+});
+
+// The trace routes read transcripts off disk, so a file is served only from inside the session folders.
+test('trace routes read only session files inside the agent session folders', () => {
+  withHome((home) => {
+    const root = path.join(home, '.omp', 'agent', 'sessions', 'proj');
+    mkdirSync(root, { recursive: true });
+    const inside = path.join(root, 's.jsonl');
+    writeFileSync(inside, '');
+    const outsideDir = path.join(home, 'elsewhere');
+    mkdirSync(outsideDir);
+    const outside = path.join(outsideDir, 'secret.jsonl');
+    writeFileSync(outside, '');
+    expect(agentSessionFileAllowed(inside)).toBe(true);
+    expect(agentSessionFileAllowed(outside)).toBe(false);
+  });
+});
+
+test.skipIf(isWindows())('a symlink inside the session folders cannot point a read outside them', () => {
+  withHome((home) => {
+    const root = path.join(home, '.omp', 'agent', 'sessions', 'proj');
+    mkdirSync(root, { recursive: true });
+    const outsideDir = path.join(home, 'elsewhere');
+    mkdirSync(outsideDir);
+    const outside = path.join(outsideDir, 'secret.jsonl');
+    writeFileSync(outside, '');
+    const link = path.join(root, 'link.jsonl');
+    symlinkSync(outside, link);
+    expect(agentSessionFileAllowed(link)).toBe(false);
+  });
+});
+
+test('a malformed % escape in the file query answers 404 and never throws', () => {
+  let status = 0;
+  const res = {
+    writeHead: (code: number) => {
+      status = code;
+      return res;
+    },
+    end: () => res,
+  };
+  withHome(() => {
+    for (const url of ['/api/agent/session?file=%', '/api/agent/entry?file=%E0%A4%A&entry=x']) {
+      const file = queryParam(url, 'file') ?? '';
+      expect(refuseAgentFile(res, file)).toBe(true);
+      expect(status).toBe(404);
+    }
+  });
+});
+
+test('health reports the home TERSIO_HOME points at', () => {
+  withHome((home) => {
+    const custom = path.join(home, 'custom-tersio');
+    process.env.TERSIO_HOME = custom;
+    const health = JSON.parse(healthJson()) as { home: string };
+    expect(health.home).toBe(custom);
+  });
 });

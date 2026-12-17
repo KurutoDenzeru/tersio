@@ -8,7 +8,7 @@ import {
 import {type ChildProcess, execFileSync, fork, spawn} from 'node:child_process';
 import {readActivity, recordActivity} from './activity.ts';
 import {cacheGet, cachePut} from '../extensions/shared/cache-store.ts';
-import {existsSync, promises as fs, readFileSync, rmSync, statSync, watch} from 'node:fs';
+import {existsSync, promises as fs, readFileSync, realpathSync, rmSync, statSync, watch} from 'node:fs';
 import http from 'node:http';
 import type {Socket} from 'node:net';
 import net from 'node:net';
@@ -52,7 +52,7 @@ import {
     storedProfile,
     writePluginSettings,
 } from './profile.ts';
-import {readTrim2Stats} from '../extensions/shared/usage-ledger.ts';
+import {readTrim2Stats, sessionsDirs} from '../extensions/shared/usage-ledger.ts';
 import {readState} from '../extensions/shared/state.ts';
 import {REMOTE_MARKS} from '../extensions/shared/brand-marks.ts';
 import type {UpdatePrefs} from './dashboard-update.ts';
@@ -283,13 +283,35 @@ async function brandDataUri(): Promise<string> {
 }
 
 /** `?range=` on any of the omp routes; an unknown value falls back to the default. */
-function queryParam(url: string, name: string): string | null {
-  return (
-    (url.split('?')[1] ?? '')
-      .split('&')
-      .find((part) => part.startsWith(`${name}=`))
-      ?.slice(name.length + 1) ?? null
-  );
+export function queryParam(url: string, name: string): string | null {
+  // URLSearchParams decodes, and unlike decodeURIComponent it never throws on a stray `%`.
+  return new URL(url, 'http://localhost').searchParams.get(name);
+}
+
+/** A transcript the trace routes may read: it must resolve, symlinks included, inside a known session folder. */
+export function agentSessionFileAllowed(file: string): boolean {
+  let real: string;
+  try {
+    real = realpathSync(file);
+  } catch {
+    return false;
+  }
+  return [...sessionsDirs(), path.join(homeDir(), '.dsh', 'sessions')].some((root) => {
+    try {
+      const rel = path.relative(realpathSync(root), real);
+      return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Answers and returns true when a trace route must stop: 404 for a missing file, 403 for one outside the session folders. */
+export function refuseAgentFile(res: Pick<http.ServerResponse, 'writeHead' | 'end'>, file: string): boolean {
+  if (agentSessionFileAllowed(file)) return false;
+  if (existsSync(file)) json(res, 403, { ok: false, error: 'Session file is outside the agent session folders.' });
+  else json(res, 404, { ok: false, error: 'Session file not found.' });
+  return true;
 }
 
 function rangeFrom(url: string): RangeKey {
@@ -580,12 +602,8 @@ export function healthJson(): string {
       rtkPresent ? rtkVersion(rtkBin as string) : null,
       headroomPresent ? headroomVersion(headroomBin as string) : null,
     ),
-    home: tersioHomePath(),
+    home: tersioHome(),
   });
-}
-
-function tersioHomePath(): string {
-  return path.join(homeDir(), '.tersio');
 }
 
 interface DoctorRow {
@@ -1602,7 +1620,8 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       return;
     }
     if (req.url?.startsWith('/api/agent/session')) {
-      const file = decodeURIComponent(queryParam(req.url, 'file') ?? '');
+      const file = queryParam(req.url, 'file') ?? '';
+      if (file && refuseAgentFile(res, file)) return;
       const body = file
         ? readSessionTrace(file)
         : {
@@ -1633,8 +1652,9 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       return;
     }
     if (req.url?.startsWith('/api/agent/entry')) {
-      const file = decodeURIComponent(queryParam(req.url, 'file') ?? '');
-      const entry = decodeURIComponent(queryParam(req.url, 'entry') ?? '');
+      const file = queryParam(req.url, 'file') ?? '';
+      const entry = queryParam(req.url, 'entry') ?? '';
+      if (file && refuseAgentFile(res, file)) return;
       const body = file && entry ? readAgentRequestEntry(file, entry) : emptyRequestEntry();
       json(res, 200, body);
       return;
