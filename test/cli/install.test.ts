@@ -696,6 +696,39 @@ test('a matching node_modules still repins the OMP manifest', () => {
   }
 });
 
+// Runs the source entry, not dist: a stale build would hide the fix from this test.
+test.skipIf(!hasBun() || isWindows())('a matching install still persists the legacy dependency drop', () => {
+  const home = tempHome();
+  try {
+    pluginPresent(home);
+    const pluginsPkg = path.join(home, '.omp', 'plugins', 'package.json');
+    writeFileSync(
+      pluginsPkg,
+      JSON.stringify({
+        name: 'omp-plugins',
+        private: true,
+        dependencies: { '@krtclcdy/tersio': PACKAGE_VERSION, 'tersio-omp': '0.1.0' },
+      }),
+      'utf8',
+    );
+    const stub = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-legacy-'));
+    fakeExecutable(stub, 'npm', 'exit 0', 'exit /b 0');
+    const bun = execFileSync('which', ['bun'], { encoding: 'utf8' }).trim();
+    const result = spawnSync(bun, [path.join(root, 'tersio.ts'), 'install', '--host', 'omp', '--yes'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 60000,
+      env: cliEnv(home, { PI_OFFLINE: '1', PATH: [stub, process.env.PATH || ''].join(path.delimiter) }),
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const deps = JSON.parse(readFileSync(pluginsPkg, 'utf8')).dependencies;
+    expect(deps).not.toHaveProperty('tersio-omp');
+    expect(deps['@krtclcdy/tersio']).toBe(PACKAGE_VERSION);
+  } finally {
+    rmTree(home);
+  }
+});
+
 test('without the plugin the agent tree is the fallback and keeps its copies', () => {
   const home = tempHome();
   try {

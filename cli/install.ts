@@ -242,9 +242,11 @@ async function stepSelfPlugin(pluginsDir: string, options: InstallOptions): Prom
   if (!options.quiet) reportLine('config', '🧩 Tersio — plugin registered');
   const pkgPath = path.join(pluginsDir, 'package.json');
   const pkg = await readPluginsPackage(pkgPath);
+  let migrated = false;
   for (const legacy of ['oh-my-pi-token-saver', 'tersio-omp']) {
     if (legacy in pkg.dependencies) {
       delete pkg.dependencies[legacy];
+      migrated = true;
       if (!options.dryRun && !options.quiet) sayTagged(`  [migrate] dropped legacy ${legacy} dependency`);
     }
   }
@@ -263,6 +265,7 @@ async function stepSelfPlugin(pluginsDir: string, options: InstallOptions): Prom
     const installed = parseJsonObject<{ version?: string }>(installedPkgRaw)?.version;
     if (installed === PACKAGE_VERSION && pkg.dependencies[PACKAGE_NAME] === PACKAGE_VERSION) {
       debug(`${PACKAGE_NAME} already installed at v${PACKAGE_VERSION}; skipping npm install`);
+      if (migrated) await fs.writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
       await syncOmpPluginLock(pluginsDir, PACKAGE_NAME, PACKAGE_VERSION);
       return true;
     }
