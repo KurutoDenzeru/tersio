@@ -1,18 +1,18 @@
 // Session-only Headroom compressor. A dedicated child serves one private transport; this process
-import type {ChildProcess} from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 // owns it, and a host's provider-payload hook calls it without replacing providers. No route edits,
 // no backups, and no knowledge of which host is asking.
-import {execFile, spawn} from 'node:child_process';
-import {readdirSync, readFileSync, readlinkSync} from 'node:fs';
-import type {IncomingMessage} from 'node:http';
+import { execFile, spawn } from 'node:child_process';
+import { readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import type { IncomingMessage } from 'node:http';
 import http from 'node:http';
-import type {Socket} from 'node:net';
+import type { Socket } from 'node:net';
 import net from 'node:net';
-import {withResolvers} from './utils.ts';
+import { withResolvers } from './utils.ts';
 import {
-    headroomProxyPortClaimed,
-    registerSessionGatewayChild,
-    unregisterSessionGatewayChild,
+  headroomProxyPortClaimed,
+  registerSessionGatewayChild,
+  unregisterSessionGatewayChild,
 } from './headroom-proxy.ts';
 
 export interface SessionGateway {
@@ -255,7 +255,7 @@ export async function linuxOwnershipCheck(
 }
 
 function runMacCommand(command: string, args: string[], signal?: AbortSignal): Promise<string> {
-  const {promise, resolve, reject} = withResolvers<string>();
+  const { promise, resolve, reject } = withResolvers<string>();
   execFile(command, args, { encoding: 'utf8', timeout: 8_000, signal }, (error, stdout) => {
     if (error) reject(error);
     else resolve(stdout);
@@ -615,6 +615,10 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
     if (!Array.isArray(providerBody[key]) && !(key === 'input' && typeof providerBody[key] === 'string')) {
       throw new Error('Headroom: invalid compression response body');
     }
+    // Headroom collapses every run of whitespace in a tool description, newlines included, which flattens the
+    // multi-line syntax of omp's edit tool and makes the model write malformed edits. Tool schemas go back as sent.
+    if ('tools' in payload) providerBody.tools = payload.tools;
+    else delete providerBody.tools;
     if ('config' in payload) providerBody.config = payload.config;
     if ('gateway' in payload) providerBody.gateway = payload.gateway;
     if ('model' in payload) providerBody.model = payload.model;
@@ -764,7 +768,7 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
       if (!headroomProxyPortClaimed(sharedDashboardPort ?? 0)) return;
       if (yieldTimer) clearInterval(yieldTimer);
       yieldTimer = undefined;
-      yielding = yieldDashboardPort().catch(() => {});
+      yielding = yieldDashboardPort().catch(() => { });
     }, 1_000);
     yieldTimer.unref();
   }

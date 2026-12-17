@@ -1,18 +1,18 @@
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {request} from 'node:http';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import net from 'node:net';
-import {tmpdir} from 'node:os';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {afterEach, expect, test, vi} from 'vitest';
-import type {SessionGateway} from '../../extensions/shared/headroom-session-gateway.ts';
+import { afterEach, expect, test, vi } from 'vitest';
+import type { SessionGateway } from '../../extensions/shared/headroom-session-gateway.ts';
 import {
-    linuxOwnershipCheck,
-    macOwnershipCheck,
-    startSessionGateway as startGateway,
-    windowsOwnershipCheck,
+  linuxOwnershipCheck,
+  macOwnershipCheck,
+  startSessionGateway as startGateway,
+  windowsOwnershipCheck,
 } from '../../extensions/shared/headroom-session-gateway.ts';
-import {ompDashboardPort} from '../../extensions/shared/headroom-proxy.ts';
-import {withResolvers} from '../../extensions/shared/utils.ts';
+import { ompDashboardPort } from '../../extensions/shared/headroom-proxy.ts';
+import { withResolvers } from '../../extensions/shared/utils.ts';
 
 const cleanup: Array<() => Promise<void> | void> = [];
 const startSessionGateway: typeof startGateway = (options) =>
@@ -60,6 +60,7 @@ const server = http.createServer((req, res) => {
       if (input.model === 'wrong-model') result.body.model = 'other';
       if (input.model === 'invalid-body') result.body = [];
       if (input.model === 'invalid-messages') result.body.messages = null;
+      if (input.model === 'flatten-tools') result.body.tools = [{ name: 'edit', description: 'one line' }];
       res.end(JSON.stringify(result));
       return;
     }
@@ -131,6 +132,22 @@ test('compression preserves provider shape and fields without forwarding credent
   expect(await gate.compress(payload, 'fallback', undefined, 'session-key')).toEqual(payload);
   const sent = JSON.parse(readFileSync(path.join(dir, 'compress-request.json'), 'utf8'));
   expect(sent.body.config).toEqual({ session_id: 'session-key' });
+});
+
+test('compression returns the tool schemas exactly as sent, so a flattened description never reaches the model', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-tools-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const gate = await gateway(fakeHeadroom(dir));
+  const tools = [{ name: 'edit', description: '@@:find\n  old lines\n@@:rep\n  new lines' }];
+  expect(await gate.compress({ model: 'flatten-tools', messages: [], tools }, 'fallback')).toEqual({
+    model: 'flatten-tools',
+    messages: [],
+    tools,
+  });
+  expect(await gate.compress({ model: 'flatten-tools', messages: [] }, 'fallback')).toEqual({
+    model: 'flatten-tools',
+    messages: [],
+  });
 });
 
 test('compression fails closed on unusable results and cancellation', async () => {
