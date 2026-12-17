@@ -196,9 +196,10 @@ bun run bench:agentic --aggregate /tmp/agentic-run   # re-print the table from a
 Other flags: `--runs <n>`, `--prompt <text>` and `--max-time <duration>` (per session, default `10m`).
 By default the output goes to a timestamped folder under `~/.cache/tersio-bench/`.
 
-The base arm is `omp -p --no-extensions` with `PI_CODING_AGENT_DIR` pointing at a copy of your agent
-directory whose `mcp.json` has no `tersio` entry. The tersio arm is `omp -p` on your live agent
-directory. Plugins that omp loads from `~/.omp/plugins`, such as the Tersio skills, load in both arms, so
+The base arm is `omp -p --no-extensions --only-mcp=<every server of your mcp.json except tersio>`. The
+tersio arm is `omp -p`. Both run on your live agent directory and login: a copied login is refreshed twice
+and omp signs it out. `--out` must name a folder that holds no earlier run. Plugins that omp loads from
+`~/.omp/plugins`, such as the Tersio skills, load in both arms, so
 their prompt cost is not part of the difference. Each run is a fresh `omp -p` process with its own session
 directory. That is not the one-session procedure above, so do not compare these numbers with it.
 

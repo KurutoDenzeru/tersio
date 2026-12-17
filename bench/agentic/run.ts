@@ -1,7 +1,7 @@
 // Agentic A/B for omp: the same task with Tersio on and off, on a throwaway clone of this repo with one injected bug.
 // Spends real model quota, so a run needs --yes. `--aggregate <dir>` re-reads a finished run and spends nothing.
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,14 +13,12 @@ const HELP = `bun bench/agentic/run.ts [--runs N] [--prompt TEXT] [--max-time 10
 bun bench/agentic/run.ts --dry-run          print the plan, start nothing
 bun bench/agentic/run.ts --aggregate DIR    re-aggregate a finished run, no omp
 
-Host: omp only. base = omp --no-extensions with a copy of the agent dir minus the tersio MCP entry; tersio = omp as installed.
+Host: omp only. base = omp --no-extensions with every MCP server except tersio; tersio = omp as installed. Both use your own agent dir and login.
 Each condition gets one discarded warm-up, then N measured runs, alternating order. Default task: fix the injected rtk-rewrite bug.`;
 
 const DEFAULT_PROMPT =
   'Run `bun run test test/extensions/rtk`. One test fails. Fix the bug in the source file; do not edit any test. Stop when the run is green.';
 const TARGET_TEST = 'test/extensions/rtk';
-// Files copied into the base agent dir: credentials, models and settings omp needs, never sessions or caches.
-const AGENT_FILES = ['.omniroute-key', 'AGENTS.md', 'agent.db', 'config.yml', 'mcp.json', 'models.db', 'skill-descriptions.db', 'keybindings.yml'];
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -30,7 +28,7 @@ function sh(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = p
 
 function must(cmd: string, args: string[], cwd: string): void {
   const r = sh(cmd, args, cwd);
-  if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed: ${(r.stderr || r.stdout).trim()}`);
+  if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed: ${r.error?.message ?? (r.stderr || r.stdout).trim()}`);
 }
 
 /** A clone of this repo with `case 3:` removed from rtk-rewrite.ts: the rtk tests then report exactly one failure. */
@@ -51,23 +49,14 @@ function prepareFixture(work: string): string {
   return fixture;
 }
 
-/** The omp agent dir minus every sign of Tersio's MCP server, so the base run pays nothing for it. */
-function prepareBaseAgent(work: string): string {
-  const source = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.omp', 'agent');
-  const target = path.join(work, 'base-agent');
-  rmSync(target, { recursive: true, force: true });
-  mkdirSync(target, { recursive: true });
-  for (const name of [...AGENT_FILES, 'managed-skills', 'agents']) {
-    if (existsSync(path.join(source, name))) cpSync(path.join(source, name), path.join(target, name), { recursive: true });
-  }
-  writeFileSync(path.join(target, 'settings.json'), '{}\n');
-  const mcp = path.join(target, 'mcp.json');
-  if (existsSync(mcp)) {
-    const config = JSON.parse(readFileSync(mcp, 'utf8')) as { mcpServers?: Record<string, unknown> };
-    delete config.mcpServers?.tersio;
-    writeFileSync(mcp, JSON.stringify(config, null, 2));
-  }
-  return target;
+/** Every MCP server in the omp agent dir except Tersio's, for `--only-mcp`. A copied login would be refreshed twice and signed out. */
+function baseMcpServers(): string {
+  const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.omp', 'agent');
+  const file = path.join(agentDir, 'mcp.json');
+  const config = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as { mcpServers?: Record<string, unknown> }) : {};
+  const names = Object.keys(config.mcpServers ?? {}).filter((name) => name !== 'tersio');
+  // An unknown name loads no server at all.
+  return names.length > 0 ? names.join(',') : 'none';
 }
 
 function sessionFiles(dir: string): string[] {
@@ -92,15 +81,14 @@ function aggregate(out: string): string {
   return renderMarkdown(summarize(records.map((record) => readRun(record, path.join(out, record.label)))));
 }
 
-function runOne(cond: 'base' | 'tersio', label: string, ctx: { fixture: string; baseAgent: string; out: string; prompt: string; maxTime: string }): void {
+function runOne(cond: 'base' | 'tersio', label: string, ctx: { fixture: string; baseMcp: string; out: string; prompt: string; maxTime: string }): void {
   const dir = path.join(ctx.out, label);
   mkdirSync(dir, { recursive: true });
   must('git', ['restore', '--source=HEAD', '--worktree', '--', 'extensions', 'test'], ctx.fixture);
   must('git', ['clean', '-fdq', '--', 'extensions', 'test'], ctx.fixture);
-  const args = ['-p', '--max-time', ctx.maxTime, '--session-dir', dir, ...(cond === 'base' ? ['--no-extensions'] : []), ctx.prompt];
-  const env = cond === 'base' ? { ...process.env, PI_CODING_AGENT_DIR: ctx.baseAgent } : process.env;
+  const args = ['-p', '--max-time', ctx.maxTime, '--session-dir', dir, ...(cond === 'base' ? ['--no-extensions', `--only-mcp=${ctx.baseMcp}`] : []), ctx.prompt];
   const started = Date.now();
-  const result = sh('omp', args, ctx.fixture, env);
+  const result = sh('omp', args, ctx.fixture);
   writeFileSync(path.join(dir, 'stdout.txt'), result.stdout ?? '');
   writeFileSync(path.join(dir, 'stderr.txt'), result.stderr ?? '');
   const green = sh('bun', ['run', 'test', TARGET_TEST], ctx.fixture).status === 0;
@@ -133,8 +121,10 @@ function main(): void {
   if (!values.yes) throw new Error('Refusing to spend quota without --yes');
   const work = path.join(os.homedir(), '.cache', 'tersio-bench');
   const out = path.resolve(values.out ?? path.join(work, `run-${new Date().toISOString().replace(/[:.]/g, '-')}`));
+  if (existsSync(path.join(out, 'results.jsonl'))) throw new Error(`${out} already holds results; pass a new --out`);
   mkdirSync(out, { recursive: true });
-  const ctx = { fixture: prepareFixture(work), baseAgent: prepareBaseAgent(work), out, prompt: values.prompt, maxTime: values['max-time'] };
+  mkdirSync(work, { recursive: true });
+  const ctx = { fixture: prepareFixture(work), baseMcp: baseMcpServers(), out, prompt: values.prompt, maxTime: values['max-time'] };
   for (const step of plan) runOne(step.cond, step.label, ctx);
   const table = aggregate(out);
   writeFileSync(path.join(out, 'summary.md'), `${table}\n`);
