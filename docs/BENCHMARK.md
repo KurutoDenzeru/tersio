@@ -194,8 +194,9 @@ bun run bench:agentic --aggregate /tmp/agentic-run   # re-print the table from a
 ```
 
 Other flags: `--runs <n>`, `--prompt <text>` and `--max-time <duration>` (per session, default `10m`).
-`--conditions base,tersio,tersio-full,tersio-off` picks the arms (default `base,tersio`). `tersio-full` and
-`tersio-off` run Tersio with Caveman and Ponytail at `full` or `off` through a `TERSIO_HOME` that holds a copy of
+`--conditions base,tersio,tersio-full,tersio-lite,tersio-off,tersio-nohr` picks the arms (default `base,tersio`).
+`tersio-full`, `tersio-lite` and `tersio-off` run Tersio with Caveman and Ponytail at `full`, `lite` or `off`, and
+`tersio-nohr` runs Tersio with Headroom off, through a `TERSIO_HOME` that holds a copy of
 your settings, so your real settings stay untouched. Rounds rotate the order, so `--runs` a multiple of the arm
 count puts every arm in every position equally often.
 By default the output goes to a timestamped folder under `~/.cache/tersio-bench/`.

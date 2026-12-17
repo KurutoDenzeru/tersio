@@ -15,7 +15,7 @@ bun bench/agentic/run.ts --dry-run          print the plan, start nothing
 bun bench/agentic/run.ts --aggregate DIR    re-aggregate a finished run, no omp
 
 Host: omp only. base = omp --no-extensions with every MCP server except tersio; tersio = omp as installed.
-tersio-full / tersio-off = tersio with Caveman and Ponytail at full / off; tersio-nohr = tersio with Headroom off.
+tersio-full / tersio-lite / tersio-off = tersio with Caveman and Ponytail at full / lite / off; tersio-nohr = tersio with Headroom off.
 Each is a TERSIO_HOME copy of your settings with those defaults changed.
 All use your own agent dir and login.
 Each condition gets one discarded warm-up, then N measured runs, alternating order. Default task: fix the injected rtk-rewrite bug.`;
@@ -88,6 +88,7 @@ function aggregate(out: string): string {
 // comboDefault 'off' applies no preset, so the explicit levels hold; RTK and Headroom stay on (checked with a probe run).
 const CONDITION_DEFAULTS: Partial<Record<Condition, Record<string, string>>> = {
   'tersio-full': { cavemanDefault: 'full', ponytailDefault: 'full', comboDefault: 'off' },
+  'tersio-lite': { cavemanDefault: 'lite', ponytailDefault: 'lite', comboDefault: 'off' },
   'tersio-off': { cavemanDefault: 'off', ponytailDefault: 'off', comboDefault: 'off' },
   'tersio-nohr': { headroomDefault: 'off' },
 };
