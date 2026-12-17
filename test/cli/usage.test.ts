@@ -37,6 +37,7 @@ import {
     readTrim2Stats,
     readUsage,
     RECENT_LIMIT,
+    sessionJsonlFiles,
     usdCost,
 } from '../../extensions/shared/usage-ledger.ts';
 import {
@@ -2069,6 +2070,37 @@ test("importer walks both hosts' session directories", () => {
   }
 });
 
+test('the session cap applies per folder, so a busy host cannot starve the others', () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-cap-'));
+  const keys = ['HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'TERSIO_SESSIONS_DIR', 'PI_CODING_AGENT_DIR'] as const;
+  const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    const codex = path.join(home, 'codex', 'sessions');
+    const claude = path.join(home, 'claude', 'projects');
+    mkdirSync(codex, { recursive: true });
+    mkdirSync(claude, { recursive: true });
+    for (let i = 0; i < 5; i++) writeFileSync(path.join(codex, `rollout-${i}.jsonl`), '', 'utf8');
+    writeFileSync(path.join(claude, 'a.jsonl'), '', 'utf8');
+    writeFileSync(path.join(claude, 'b.jsonl'), '', 'utf8');
+    process.env.HOME = home;
+    process.env.CODEX_HOME = path.join(home, 'codex');
+    process.env.CLAUDE_CONFIG_DIR = path.join(home, 'claude');
+    process.env.PI_CODING_AGENT_DIR = path.join(home, '.pi', 'agent');
+    delete process.env.TERSIO_SESSIONS_DIR;
+
+    const files = sessionJsonlFiles(3);
+    expect(files.filter((f) => f.startsWith(codex))).toHaveLength(3);
+    expect(files.filter((f) => f.startsWith(claude))).toHaveLength(2);
+  } finally {
+    for (const k of keys) {
+      if (prev[k] === undefined) delete process.env[k];
+      else process.env[k] = prev[k];
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// --- data-backups: snapshots hold user files, so each test runs against a fake home. ---
 // --- data-backups: snapshots hold user files, so each test runs against a fake home. ---
 let dataBackupsDir = '';
 let previous: Record<string, string | undefined> = {};

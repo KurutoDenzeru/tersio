@@ -567,6 +567,12 @@ export function walkJsonl(dir: string, out: string[], cap: number, ext = '.jsonl
     else if (e.isFile() && e.name.endsWith(ext)) out.push(full);
   }
 }
+/** Session transcripts across every host folder. The cap applies per folder, so one busy host cannot starve the others. */
+export function sessionJsonlFiles(perDir = 2000): string[] {
+  const files: string[] = [];
+  for (const dir of sessionsDirs()) walkJsonl(dir, files, files.length + perDir);
+  return files;
+}
 // Recent rows are a newest-first window over lifetime history; aggregates keep everything.
 export const RECENT_LIMIT = 2000;
 const FREE_SUFFIX = /(?::free|-free)$/i;
@@ -1249,8 +1255,7 @@ export function displayModelId(model: string): string {
 
 export function importSessionTokens(): SessionTokens {
   const accum = newSessionAccum();
-  const files: string[] = [];
-  for (const dir of sessionsDirs()) walkJsonl(dir, files, 2000);
+  const files = sessionJsonlFiles();
   // OpenCode message bodies are single JSON documents, not JSONL.
   const ocFiles: string[] = [];
   if (process.env.TERSIO_SESSIONS_DIR === undefined || process.env.TERSIO_OPENCODE_DIR !== undefined) {
@@ -1454,8 +1459,7 @@ export function readRtkAdoption(): RtkAdoption {
   const eligible = eligibleHeads(resolveRtkBinary());
   // A cached count is only valid for the head set that produced it.
   const headsKey = [...eligible].toSorted().join(',');
-  const files: string[] = [];
-  for (const dir of sessionsDirs()) walkJsonl(dir, files, 2000);
+  const files = sessionJsonlFiles();
   const live = new Set(files);
   for (const file of adoptionFileCache.keys()) {
     if (!live.has(file)) adoptionFileCache.delete(file);

@@ -34,7 +34,7 @@ import {
   readOpencodeDbRows,
   readSessionText,
   RECENT_LIMIT,
-  sessionsDirs,
+  sessionJsonlFiles,
   usdCost,
   walkJsonl,
 } from './usage-ledger.ts';
@@ -863,10 +863,9 @@ export function syncUsageDb(): boolean {
   } catch {
     return false;
   }
-  const files: string[] = [];
+  const files = sessionJsonlFiles();
   const ocFiles: string[] = [];
   try {
-    for (const dir of sessionsDirs()) walkJsonl(dir, files, 2000);
     // DeepSeek Harness keeps zstd transcripts under its own tree, not the pi/omp JSONL dirs.
     if (process.env.TERSIO_SESSIONS_DIR === undefined) files.push(...dshSessionFiles());
     // OpenCode stores one JSON document per message, not JSONL.
