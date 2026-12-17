@@ -283,130 +283,83 @@ async function retrieveText(hash: string, signal?: AbortSignal): Promise<{ text:
 const TOOLS = [
   {
     name: 'tersio_stats',
-    description:
-      'Agent usage for a time range: requests, errors, tokens, cache rate, cost, and the top models and providers.',
+    description: 'Agent usage for a time range: requests, errors, tokens, cost, top models.',
     inputSchema: {
       type: 'object',
-      properties: {
-        range: {
-          type: 'string',
-          enum: [...RANGES],
-          description: `Time range, default 24h. One of ${RANGES.join(', ')}.`,
-        },
-      },
+      properties: { range: { type: 'string', enum: [...RANGES], description: 'Default 24h.' } },
     },
   },
   {
     name: 'tersio_activity',
     description:
-      'What Tersio changed on this machine, newest first: mode switches, installs, updates, removals, doctor runs.',
+      'Tersio changes, newest first: mode switches, installs, updates, removals, doctor runs.',
     inputSchema: {
       type: 'object',
-      properties: { limit: { type: 'number', description: 'Entries to return, 1-200, default 20.' } },
+      properties: { limit: { type: 'number', description: '1-200, default 20.' } },
     },
   },
   {
     name: 'tersio_hosts',
     description:
-      'Every agent Tersio supports, its installed version, and whether the Tersio MCP server is wired into it. The first call to reach for when a tool is missing or an install looks stale.',
+      'Supported agents, versions, Tersio MCP wiring. Start here when a tool is missing or stale.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'tersio_sessions',
-    description:
-      'The newest agent sessions behind the usage numbers: when, which agent, project, model, requests, tokens, and cost.',
+    description: 'Newest agent sessions: agent, project, model, requests, tokens, cost.',
     inputSchema: {
       type: 'object',
       properties: {
-        range: {
-          type: 'string',
-          enum: [...RANGES],
-          description: `Time range, default 24h. One of ${RANGES.join(', ')}.`,
-        },
-        limit: { type: 'number', description: 'Sessions to return, 1-50, default 10.' },
+        range: { type: 'string', enum: [...RANGES], description: 'Default 24h.' },
+        limit: { type: 'number', description: '1-50, default 10.' },
       },
     },
   },
   {
     name: 'tersio_modes',
-    description: `Read or set session-start mode defaults; existing sessions keep their saved modes. ${OMP_SESSION_HEADROOM_NOTE}. Combo applies a preset; each single mode (caveman, rtk, ponytail, pstack, headroom, codegraph) sets one mode; codegraphSync sets the CodeGraph sync interval for every agent. Pass host to scope a mode to one agent.`,
+    description:
+      'Read or set session-start mode defaults; existing sessions keep theirs. Combo sets a preset; single modes set one; host scopes to one agent. Headroom is session-only: see tersio://settings.',
     inputSchema: {
       type: 'object',
       properties: {
-        combo: {
-          type: 'string',
-          enum: [...COMBO_DEFAULTS],
-          description: `Combo preset to apply: ${[...COMBO_DEFAULTS].join(', ')}.`,
-        },
-        caveman: {
-          type: 'string',
-          enum: [...CAVEMAN_DEFAULTS],
-          description: `Caveman reply level: ${[...CAVEMAN_DEFAULTS].join(', ')}.`,
-        },
-        rtk: { type: 'string', enum: [...RTK_DEFAULTS], description: 'Condensed shell output: on or off.' },
-        ponytail: {
-          type: 'string',
-          enum: [...PONYTAIL_DEFAULTS],
-          description: `Lean-code level: ${[...PONYTAIL_DEFAULTS].join(', ')}.`,
-        },
-        pstack: { type: 'string', enum: [...PSTACK_DEFAULTS], description: 'Rigor mode: on or off.' },
+        combo: { type: 'string', enum: [...COMBO_DEFAULTS] },
+        caveman: { type: 'string', enum: [...CAVEMAN_DEFAULTS] },
+        rtk: { type: 'string', enum: [...RTK_DEFAULTS] },
+        ponytail: { type: 'string', enum: [...PONYTAIL_DEFAULTS] },
+        pstack: { type: 'string', enum: [...PSTACK_DEFAULTS] },
         headroom: {
           type: 'string',
           enum: [...HEADROOM_DEFAULTS],
-          description: "Headroom token-saver mode: on or off. Opt-in; tracks the user's own Headroom install.",
+          description: 'Opt-in; uses your Headroom install.',
         },
-        codegraph: {
-          type: 'string',
-          enum: [...CODEGRAPH_DEFAULTS],
-          description: 'CodeGraph code index: on or off. On by default; tracks the local CodeGraph index.',
-        },
-        codegraphSync: {
-          type: 'string',
-          enum: [...CODEGRAPH_SYNC_MODES],
-          description: 'CodeGraph sync: live (file watcher), 5m, 15m, 1h, or manual.',
-        },
-        host: {
-          type: 'string',
-          enum: tersioMcpHosts(),
-          description:
-            'Scope the read or the write to one agent. Omit it to read or write the shared defaults every agent inherits.',
-        },
+        codegraph: { type: 'string', enum: [...CODEGRAPH_DEFAULTS] },
+        codegraphSync: { type: 'string', enum: [...CODEGRAPH_SYNC_MODES], description: 'live uses a file watcher.' },
+        host: { type: 'string', enum: tersioMcpHosts() },
       },
     },
   },
   {
     name: 'tersio_headroom',
     description:
-      'Headroom, the token saver: savings by default, live proxy counters and routing with status, original content by hash with retrieve, or its memory store, an eval suite, and the savings dashboard. Unmeasured when Headroom is not installed.',
+      'Headroom token saver: savings (default), status, retrieve, memory, evals, dashboard. Unmeasured without Headroom.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: {
-          type: 'string',
-          enum: ['savings', 'status', 'retrieve', 'memory', 'evals', 'dashboard'],
-          description: 'What to ask headroom for. savings is the default. retrieve needs hash.',
-        },
-        suite: { type: 'string', description: 'With evals: the suite name, as `headroom evals --help` lists them.' },
-        hash: { type: 'string', description: 'With retrieve: the hash from a <<ccr:HASH>> compression marker.' },
+        action: { type: 'string', enum: ['savings', 'status', 'retrieve', 'memory', 'evals', 'dashboard'] },
+        suite: { type: 'string', description: 'Eval suite; see headroom evals --help.' },
+        hash: { type: 'string', description: 'Retrieve: hash from a <<ccr:HASH>> marker.' },
       },
     },
   },
   {
     name: 'tersio_codegraph',
     description:
-      'Explore symbol definitions, blast radius, callers and dependencies with CodeGraph. For exact paths or strings, search directly and read matching lines.',
+      'CodeGraph: symbol definitions, blast radius, callers, dependencies. Not for exact paths or strings.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: {
-          type: 'string',
-          description: 'Symbol name, function name, class, or search query to explore.',
-        },
-        action: {
-          type: 'string',
-          enum: ['explore', 'sync', 'status'],
-          description: 'Action to perform: explore (default), sync, or status.',
-        },
+        query: { type: 'string', description: 'Symbol, function, class, or search query.' },
+        action: { type: 'string', enum: ['explore', 'sync', 'status'], description: 'Default explore.' },
       },
     },
   },
@@ -695,7 +648,7 @@ export async function handleMessage(message: WireMessage, send: (msg: unknown) =
         capabilities: { tools: {}, resources: {} },
         serverInfo: { name: 'tersio', version: PACKAGE_VERSION },
         instructions:
-          "Tersio watches this machine's agent sessions. Ask for usage with tersio_stats, the newest sessions with tersio_sessions, recent changes with tersio_activity, which agents are wired with tersio_hosts, read or set session modes with tersio_modes, and Headroom compression savings with tersio_headroom.",
+          "Tersio watches this machine's agent sessions: usage, sessions, changes, agents, modes, Headroom savings.",
       };
     } else if (method === 'ping') result = {};
     else if (method === 'tools/list') result = { tools: TOOLS };

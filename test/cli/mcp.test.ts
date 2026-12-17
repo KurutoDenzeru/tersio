@@ -76,12 +76,8 @@ describe('the MCP server protocol', () => {
     expect(codegraphDescription).toContain('symbol definitions');
     expect(codegraphDescription).toContain('exact paths or strings');
     const modesDescription = answer.result.tools.find((tool) => tool.name === 'tersio_modes')?.description;
-    expect(modesDescription).toContain('OMP Headroom uses a session-only transport');
-    expect(modesDescription).toContain('payload compression without replacing providers');
-    expect(modesDescription).toContain('permanent OMP routes stay disabled');
-    expect(modesDescription).toContain(
-      'discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it',
-    );
+    expect(modesDescription).toContain('Headroom is session-only');
+    expect(modesDescription).toContain('tersio://settings');
   });
 
   test('resources list what a client can read without a tool call', async () => {
