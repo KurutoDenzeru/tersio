@@ -128,7 +128,7 @@ test('a command rtk leaves alone, and a mode-off session, keep the original', as
   });
 });
 
-test('RTK denials and rewrite errors block bash calls, but native tools and mode-off calls pass', async () => {
+test('RTK denials block bash calls; rewrite failures and native tools and mode-off calls pass', async () => {
   await withFakeRtk(async () => {
     const enabled = [{ type: 'custom', customType: 'rtk-mode', data: { enabled: true } }];
     const denied = harness(async () => ({ stdout: 'blocked by RTK', stderr: '', code: 2 }), enabled);
@@ -139,10 +139,9 @@ test('RTK denials and rewrite errors block bash calls, but native tools and mode
     const broken = harness(async () => {
       throw new Error('spawn rtk ENOENT');
     }, enabled);
-    expect(await broken.call({ toolName: 'bash', input: { command: 'git status' } })).toEqual({
-      block: true,
-      reason: 'spawn rtk ENOENT',
-    });
+    const brokenEvent = { toolName: 'bash', input: { command: 'git status' } };
+    expect(await broken.call(brokenEvent)).toBeUndefined();
+    expect(brokenEvent.input.command).toBe('git status');
 
     let calls = 0;
     const native = harness(async () => {

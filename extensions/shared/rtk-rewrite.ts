@@ -20,20 +20,24 @@ export function isRtkCommand(command: string): boolean {
   return /^rtk(?:\s|$)/.test(command.trim());
 }
 
+/** rtk's deliberate refusal (exit 2). The only rewrite outcome a host may block on. */
+export class RtkDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RtkDeniedError';
+  }
+}
+
 function rewriteResponse(stdout: string, code: number): string | null {
   const output = stdout.trim();
   switch (code) {
     case 0:
     case 3:
-      if (!output) throw new Error(`rtk rewrite exited ${code} without a rewrite`);
-      return output;
-    case 1:
-      if (output) throw new Error('rtk rewrite returned output with exit code 1');
-      return null;
+      return output || null;
     case 2:
-      throw new Error(output || 'rtk denied the command');
+      throw new RtkDeniedError(output || 'rtk denied the command');
     default:
-      throw new Error(`rtk rewrite failed with exit code ${code}`);
+      return null;
   }
 }
 
@@ -47,7 +51,8 @@ function rewriteExit(error: unknown): { stdout: string; code: number } | null {
 
 /**
  * Ask `rtk rewrite` for the routed form of one command.
- * Null means RTK explicitly found no equivalent; failures throw so callers can block.
+ * Null means run the command unchanged: no equivalent, or rtk failed (timeout, abort, spawn error, unexpected exit).
+ * Only rtk's explicit deny (exit 2) throws, as RtkDeniedError.
  */
 export async function rewriteThroughRtk(
   command: string,
@@ -65,9 +70,9 @@ export async function rewriteThroughRtk(
     });
     return rewriteResponse(result.stdout, result.code ?? 0);
   } catch (error) {
+    if (error instanceof RtkDeniedError) throw error;
     const exit = rewriteExit(error);
-    if (exit) return rewriteResponse(exit.stdout, exit.code);
-    throw error;
+    return exit ? rewriteResponse(exit.stdout, exit.code) : null;
   }
 }
 

@@ -7,7 +7,7 @@ import { readRtkDefault } from '../shared/plugin-settings.ts';
 import { getSharedComboState, lastCustomValue, sessionEntries } from '../shared/session-state.ts';
 import { appendUsage } from '../shared/usage-ledger.ts';
 import { hasToolLifecycle, isPigHost, isPiHost } from '../shared/host.ts';
-import { rewriteThroughRtk } from '../shared/rtk-rewrite.ts';
+import { RtkDeniedError, rewriteThroughRtk } from '../shared/rtk-rewrite.ts';
 import type { ExtensionApi, ExtensionCtx, SessionEntry, ToolResultEvent } from '../shared/types.ts';
 
 /** Tool name to `rtk pipe --filter` name. Exported so the OpenCode host reuses one map. */
@@ -124,6 +124,8 @@ export default function rtkFilterExtension(pi: ExtensionApi): void {
     const command = input.command;
     if (typeof command !== 'string' || !command.trim() || command.startsWith('rtk ')) return;
     if (!rtkActive(sessionEntries(ctx))) return;
+    // A missing binary is a setup gap the user must fix, so it blocks; a failing rewrite never does.
+    if (!bin) return { block: true, reason: 'rtk is not installed' };
     // The shared rewrite owns rtk's exit-code contract; this host only supplies its runner and the signal.
     try {
       const rewritten = await rewriteThroughRtk(command, {
@@ -145,7 +147,8 @@ export default function rtkFilterExtension(pi: ExtensionApi): void {
       if (auditHost) appendUsage('rtk-audit', `${auditHost} ${command}`);
       return { input };
     } catch (error) {
-      return { block: true, reason: error instanceof Error ? error.message : 'RTK rewrite failed' };
+      // Only rtk's deliberate deny blocks; any other failure runs the command as the user wrote it.
+      if (error instanceof RtkDeniedError) return { block: true, reason: error.message };
     }
   });
   if (!bin || !exec) return;
