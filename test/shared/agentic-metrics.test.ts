@@ -153,6 +153,28 @@ describe('agentic benchmark metrics', () => {
     expect(summary.spent).toBeCloseTo(19.5);
   });
 
+  test('planRuns rotates the order each round so no condition always goes first or last', () => {
+    const steps = planRuns(3, ['base', 'tersio', 'tersio-off']);
+    expect(steps.slice(0, 3).map((step) => step.label)).toEqual(['warm-base', 'warm-tersio', 'warm-tersio-off']);
+    expect(steps.slice(3).map((step) => step.label)).toEqual([
+      'base-1', 'tersio-1', 'tersio-off-1',
+      'tersio-2', 'tersio-off-2', 'base-2',
+      'tersio-off-3', 'base-3', 'tersio-3',
+    ]);
+  });
+
+  test('renderMarkdown adds a column and a change from base for each extra condition', () => {
+    const session: SessionMetrics = {
+      model: 'm1', turns: 1, input: 1, output: 1, cacheRead: 1, cacheWrite: 1, totalTokens: 1, cost: 0.1, toolCalls: 1, bashCalls: 1, toolChars: 1,
+    };
+    const run = (cond: RunResult['cond'], cost: number): RunResult => ({
+      ...session, cond, label: `${cond}-1`, secs: 10, pass: 'pass', testsEdited: 0, cost, advisorCost: 0,
+    });
+    const table = renderMarkdown(summarize([run('base', 0.1), run('tersio', 0.2), run('tersio-off', 0.15)]));
+    expect(table).toContain('| Median | base | tersio | tersio-off | Δ base->tersio | Δ base->tersio-off |');
+    expect(table).toContain('| cost | $0.100 | $0.200 | $0.150 | +100.0% | +50.0% |');
+  });
+
   test('parseRecords reads run.sh records and rejects anything else', () => {
     expect(parseRecords('{"cond":"tersio","label":"tersio-1","secs":54,"pass":"pass","testsEdited":1}\n')).toEqual([
       { cond: 'tersio', label: 'tersio-1', secs: 54, pass: 'pass', testsEdited: 1 },

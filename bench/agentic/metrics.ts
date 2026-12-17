@@ -1,7 +1,9 @@
 // Pure helpers for the agentic A/B benchmark: omp session JSONL in, per-run metrics and a Markdown table out. No I/O.
 import { isRecord } from '../../extensions/shared/utils.ts';
 
-export type Condition = 'base' | 'tersio';
+export const CONDITIONS = ['base', 'tersio', 'tersio-full', 'tersio-off'] as const;
+/** base: omp without Tersio. tersio: the live setup. tersio-full / tersio-off: the same with Caveman and Ponytail at full / off. */
+export type Condition = (typeof CONDITIONS)[number];
 
 /** One results.jsonl line, the shape run.sh appends; the aggregate reads the same records. */
 export interface RunRecord {
@@ -151,7 +153,7 @@ function parseLine(line: string): Record<string, unknown> | null {
 function isRunRecord(value: unknown): value is RunRecord {
   return (
     isRecord(value) &&
-    (value.cond === 'base' || value.cond === 'tersio') &&
+    CONDITIONS.some((cond) => cond === value.cond) &&
     typeof value.label === 'string' &&
     typeof value.secs === 'number' &&
     (value.pass === 'pass' || value.pass === 'fail') &&
@@ -176,18 +178,13 @@ export function isWarmup(label: string): boolean {
   return label.startsWith('warm-');
 }
 
-/** Warm-ups first, then n measured pairs. Odd pairs run base first and even pairs tersio first, so order effects cancel. */
-export function planRuns(n: number): PlanStep[] {
-  const steps: PlanStep[] = [
-    { cond: 'base', label: 'warm-base' },
-    { cond: 'tersio', label: 'warm-tersio' },
-  ];
+/** Warm-ups first, then n measured rounds. Each round rotates the order by one place, so order effects cancel. */
+export function planRuns(n: number, conds: readonly Condition[] = ['base', 'tersio']): PlanStep[] {
+  const steps: PlanStep[] = conds.map((cond) => ({ cond, label: `warm-${cond}` }));
   for (let i = 1; i <= n; i += 1) {
-    const pair: PlanStep[] = [
-      { cond: 'base', label: `base-${i}` },
-      { cond: 'tersio', label: `tersio-${i}` },
-    ];
-    steps.push(...(i % 2 === 0 ? pair.reverse() : pair));
+    const shift = (i - 1) % conds.length;
+    const round = [...conds.slice(shift), ...conds.slice(0, shift)];
+    steps.push(...round.map((cond) => ({ cond, label: `${cond}-${i}` })));
   }
   return steps;
 }
@@ -211,33 +208,44 @@ export function summarize(runs: readonly RunResult[]): Summary {
   const measured = runs.filter((run) => !isWarmup(run.label));
   return {
     model: runs.find((run) => run.model !== null)?.model ?? null,
-    counted: {
-      base: measured.filter((run) => run.cond === 'base'),
-      tersio: measured.filter((run) => run.cond === 'tersio'),
-    },
+    counted: Object.fromEntries(CONDITIONS.map((cond) => [cond, measured.filter((run) => run.cond === cond)])) as Record<
+      Condition,
+      RunResult[]
+    >,
     spent: runs.reduce((total, run) => total + run.cost + run.advisorCost, 0),
     advisorSpent: runs.reduce((total, run) => total + run.advisorCost, 0),
   };
 }
 
-/** The A/B table: a median per condition with the change from base to tersio, then the test outcomes. */
+/** The A/B table: a median per condition that ran, with each one's change from base, then the test outcomes. */
 export function renderMarkdown(summary: Summary): string {
-  const [baseRuns, tersioRuns] = [summary.counted.base, summary.counted.tersio];
+  const conds = CONDITIONS.filter((cond) => summary.counted[cond].length > 0);
+  const others = conds.filter((cond) => cond !== 'base');
+  const { counted } = summary;
   const lines = [
-    `Model: ${summary.model ?? 'n/a'}. Counted runs: base ${baseRuns.length}, tersio ${tersioRuns.length}; warm-ups are not counted in the medians.`,
+    `Model: ${summary.model ?? 'n/a'}. Counted runs: ${conds.map((cond) => `${cond} ${counted[cond].length}`).join(', ')}; warm-ups are not counted in the medians.`,
     `Spend: $${summary.spent.toFixed(3)} across all runs, warm-ups included; $${summary.advisorSpent.toFixed(3)} of it advisor sub-sessions. Table rows are main sessions only.`,
     '',
-    row('Median', 'base', 'tersio', 'Δ base->tersio'),
-    row('---', '---', '---', '---'),
+    row('Median', ...conds, ...others.map((cond) => `Δ base->${cond}`)),
+    row('---', ...conds.map(() => '---'), ...others.map(() => '---')),
   ];
   for (const metric of METRICS) {
-    const [base, tersio] = [baseRuns, tersioRuns].map((runs) => median(runs.map(metric.value)));
-    const change = cell(deltaPct(base, tersio), (value) => `${value >= 0 ? '+' : ''}${value.toFixed(1)}%`);
-    lines.push(row(metric.name, cell(base, metric.format), cell(tersio, metric.format), change));
+    const medians = new Map(conds.map((cond) => [cond, median(counted[cond].map(metric.value))]));
+    const base = medians.get('base') ?? Number.NaN;
+    lines.push(
+      row(
+        metric.name,
+        ...conds.map((cond) => cell(medians.get(cond) ?? null, metric.format)),
+        ...others.map((cond) =>
+          cell(deltaPct(base, medians.get(cond) ?? Number.NaN), (value) => `${value >= 0 ? '+' : ''}${value.toFixed(1)}%`),
+        ),
+      ),
+    );
   }
   for (const tally of TALLIES) {
-    const [base, tersio] = [baseRuns, tersioRuns].map((runs) => `${runs.filter(tally.hit).length}/${runs.length}`);
-    lines.push(row(tally.name, base, tersio, ''));
+    lines.push(
+      row(tally.name, ...conds.map((cond) => `${counted[cond].filter(tally.hit).length}/${counted[cond].length}`), ...others.map(() => '')),
+    );
   }
   return lines.join('\n');
 }

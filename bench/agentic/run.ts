@@ -6,14 +6,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { parseRecords, parseSession, planRuns, renderMarkdown, summarize } from './metrics.ts';
-import type { RunRecord, RunResult } from './metrics.ts';
+import { tersioSettingsFile } from '../../extensions/shared/plugin-settings.ts';
+import { CONDITIONS, parseRecords, parseSession, planRuns, renderMarkdown, summarize } from './metrics.ts';
+import type { Condition, RunRecord, RunResult } from './metrics.ts';
 
-const HELP = `bun bench/agentic/run.ts [--runs N] [--prompt TEXT] [--max-time 10m] [--out DIR] --yes
+const HELP = `bun bench/agentic/run.ts [--runs N] [--conditions base,tersio] [--prompt TEXT] [--max-time 10m] [--out DIR] --yes
 bun bench/agentic/run.ts --dry-run          print the plan, start nothing
 bun bench/agentic/run.ts --aggregate DIR    re-aggregate a finished run, no omp
 
-Host: omp only. base = omp --no-extensions with every MCP server except tersio; tersio = omp as installed. Both use your own agent dir and login.
+Host: omp only. base = omp --no-extensions with every MCP server except tersio; tersio = omp as installed.
+tersio-full / tersio-off = tersio with Caveman and Ponytail at full / off, through a TERSIO_HOME copy of your settings.
+All use your own agent dir and login.
 Each condition gets one discarded warm-up, then N measured runs, alternating order. Default task: fix the injected rtk-rewrite bug.`;
 
 const DEFAULT_PROMPT =
@@ -49,7 +52,7 @@ function prepareFixture(work: string): string {
   return fixture;
 }
 
-/** Every MCP server in the omp agent dir except Tersio's, for `--only-mcp`. A copied login would be refreshed twice and signed out. */
+/** Every MCP server in the omp agent dir except Tersio's, for `--only-mcp`. A copied agent.db was signed out in testing, so no login is copied. */
 function baseMcpServers(): string {
   const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.omp', 'agent');
   const file = path.join(agentDir, 'mcp.json');
@@ -81,14 +84,27 @@ function aggregate(out: string): string {
   return renderMarkdown(summarize(records.map((record) => readRun(record, path.join(out, record.label)))));
 }
 
-function runOne(cond: 'base' | 'tersio', label: string, ctx: { fixture: string; baseMcp: string; out: string; prompt: string; maxTime: string }): void {
+/** A Tersio home whose omp defaults run Caveman and Ponytail at `level`; everything else follows the live settings. */
+function tersioHomeAt(work: string, level: 'full' | 'off'): string {
+  const home = path.join(work, `tersio-home-${level}`);
+  mkdirSync(home, { recursive: true });
+  const live = JSON.parse(readFileSync(tersioSettingsFile(), 'utf8')) as Record<string, unknown>;
+  const modes = { cavemanDefault: level, ponytailDefault: level, comboDefault: 'off' };
+  const hosts = (live.hosts ?? {}) as Record<string, Record<string, unknown>>;
+  const settings = { ...live, ...modes, hosts: { ...hosts, omp: { ...hosts.omp, ...modes } } };
+  writeFileSync(path.join(home, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
+  return home;
+}
+
+function runOne(cond: Condition, label: string, ctx: { fixture: string; baseMcp: string; homes: Partial<Record<Condition, string>>; out: string; prompt: string; maxTime: string }): void {
   const dir = path.join(ctx.out, label);
   mkdirSync(dir, { recursive: true });
   must('git', ['restore', '--source=HEAD', '--worktree', '--', 'extensions', 'test'], ctx.fixture);
   must('git', ['clean', '-fdq', '--', 'extensions', 'test'], ctx.fixture);
   const args = ['-p', '--max-time', ctx.maxTime, '--session-dir', dir, ...(cond === 'base' ? ['--no-extensions', `--only-mcp=${ctx.baseMcp}`] : []), ctx.prompt];
   const started = Date.now();
-  const result = sh('omp', args, ctx.fixture);
+  const home = ctx.homes[cond];
+  const result = sh('omp', args, ctx.fixture, home ? { ...process.env, TERSIO_HOME: home } : process.env);
   writeFileSync(path.join(dir, 'stdout.txt'), result.stdout ?? '');
   writeFileSync(path.join(dir, 'stderr.txt'), result.stderr ?? '');
   const green = sh('bun', ['run', 'test', TARGET_TEST], ctx.fixture).status === 0;
@@ -102,6 +118,7 @@ function main(): void {
   const { values } = parseArgs({
     options: {
       runs: { type: 'string', default: '3' },
+      conditions: { type: 'string', default: 'base,tersio' },
       prompt: { type: 'string', default: DEFAULT_PROMPT },
       'max-time': { type: 'string', default: '10m' },
       out: { type: 'string' },
@@ -115,7 +132,12 @@ function main(): void {
   if (values.aggregate) return void console.log(aggregate(path.resolve(values.aggregate)));
   const runs = Number(values.runs);
   if (!Number.isInteger(runs) || runs < 1) throw new Error('--runs must be a positive integer');
-  const plan = planRuns(runs);
+  const conds = values.conditions.split(',').map((name) => {
+    const cond = CONDITIONS.find((known) => known === name.trim());
+    if (!cond) throw new Error(`--conditions: unknown "${name}"; known: ${CONDITIONS.join(', ')}`);
+    return cond;
+  });
+  const plan = planRuns(runs, conds);
   console.log(`Plan: ${plan.length} omp runs (${plan.map((step) => step.label).join(', ')}). Each spends real quota.`);
   if (values['dry-run']) return;
   if (!values.yes) throw new Error('Refusing to spend quota without --yes');
@@ -124,7 +146,10 @@ function main(): void {
   if (existsSync(path.join(out, 'results.jsonl'))) throw new Error(`${out} already holds results; pass a new --out`);
   mkdirSync(out, { recursive: true });
   mkdirSync(work, { recursive: true });
-  const ctx = { fixture: prepareFixture(work), baseMcp: baseMcpServers(), out, prompt: values.prompt, maxTime: values['max-time'] };
+  const homes: Partial<Record<Condition, string>> = {};
+  if (conds.includes('tersio-full')) homes['tersio-full'] = tersioHomeAt(work, 'full');
+  if (conds.includes('tersio-off')) homes['tersio-off'] = tersioHomeAt(work, 'off');
+  const ctx = { fixture: prepareFixture(work), baseMcp: baseMcpServers(), homes, out, prompt: values.prompt, maxTime: values['max-time'] };
   for (const step of plan) runOne(step.cond, step.label, ctx);
   const table = aggregate(out);
   writeFileSync(path.join(out, 'summary.md'), `${table}\n`);
