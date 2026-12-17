@@ -22,9 +22,11 @@ import {
     litellmGatewayWanted,
     readCodegraphDefault,
     readCodegraphSync,
+    readRtkDefault,
 } from '../extensions/shared/plugin-settings.ts';
 import {findRepoRoot} from '../extensions/codegraph/shared.ts';
 import {gatewayStatus, litellmGatewaySettings, validateGatewayConfig} from '../extensions/shared/litellm-runtime.ts';
+import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
 import type {DetectedHost} from './hosts.ts';
 import {
     detectHosts,
@@ -121,6 +123,75 @@ function reportHost(label: string, detail: string): void {
 // A missing optional tool keeps the old spelling; its detail names the manual install.
 function reportUnused(label: string, detail: string): void {
   console.log(`  —  ${label}: not installed ${detail}`);
+}
+
+const HEADROOM_SENTINEL = 'FATAL checkout failed order=8841';
+const LOOPBACK_HOSTS: Record<string, true> = { '127.0.0.1': true, localhost: true, '[::1]': true };
+
+/** BENCHMARK §9's payload: 200 log lines, one FATAL line that compression must keep. */
+function headroomEffectPayload(): string {
+  const lines = Array.from({ length: 200 }, (_, i) => {
+    const minute = String(i).padStart(2, '0');
+    const req = String(i).padStart(4, '0');
+    return (
+      `2026-11-03T10:${minute}:00Z INFO request_id=req-${req} user=u${i % 7} status=200 ` +
+      `latency_ms=${i % 120} path=/api/v1/items`
+    );
+  });
+  lines[67] = `2026-11-03T10:01:07Z ${HEADROOM_SENTINEL}`;
+  const content = `Keep the FATAL line.\n${lines.join('\n')}`;
+  return JSON.stringify({ model: 'gpt-4o', messages: [{ role: 'user', content }], config: {} });
+}
+
+type CompressAnswer = { before: number; after: number; messages: unknown[] };
+
+function compressAnswer(body: unknown): CompressAnswer | null {
+  if (typeof body !== 'object' || body === null) return null;
+  if (!('tokens_before' in body) || !('tokens_after' in body) || !('messages' in body)) return null;
+  const { tokens_before: before, tokens_after: after, messages } = body;
+  if (typeof before !== 'number' || typeof after !== 'number' || !Array.isArray(messages)) return null;
+  return { before, after, messages };
+}
+
+type HeadroomEffect = { kind: 'ok' | 'fail'; detail: string } | { kind: 'skip'; reason: string };
+
+/** Compresses the §9 payload on a loopback headroom proxy. Only a readable answer can fail; anything else skips. */
+async function headroomEffect(proxyUrl: string): Promise<HeadroomEffect> {
+  let target: URL;
+  try {
+    target = new URL('/v1/compress', proxyUrl);
+  } catch {
+    return { kind: 'skip', reason: `${proxyUrl} is not a URL` };
+  }
+  if (!Object.hasOwn(LOOPBACK_HOSTS, target.hostname))
+    return { kind: 'skip', reason: `${target.origin} is not loopback` };
+  let res: Response;
+  try {
+    res = await fetch(target, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: headroomEffectPayload(),
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    return { kind: 'skip', reason: `no answer from ${target.origin}` };
+  }
+  if (!res.ok) return { kind: 'skip', reason: `HTTP ${res.status} from ${target.pathname}` };
+  const answer = compressAnswer(await res.json().catch(() => null));
+  if (answer === null) return { kind: 'skip', reason: 'answer has no compress fields' };
+  const counts = `tokens ${answer.before}->${answer.after}`;
+  if (answer.after >= answer.before) return { kind: 'fail', detail: `${counts}, no drop` };
+  if (!JSON.stringify(answer.messages).includes(HEADROOM_SENTINEL))
+    return { kind: 'fail', detail: `${counts}, sentinel line lost` };
+  const saved = Math.round((1 - answer.after / answer.before) * 100);
+  return { kind: 'ok', detail: `${counts} (-${saved}%), sentinel kept` };
+}
+
+/** The legacy installer hook at `<omp>/extensions/rtk.ts`, when Tersio's rtk hook is on for omp: both rewrite bash. */
+function duplicateRtkHook(ompDir: string | null, rtkOn: boolean): string | null {
+  if (ompDir === null || !rtkOn) return null;
+  const legacy = path.join(ompDir, 'extensions', 'rtk.ts');
+  return existsSync(legacy) ? legacy : null;
 }
 
 // Session defaults come from tersio's store; naming the source keeps a harness from reading as a second default.
@@ -310,20 +381,21 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
 
   // Success rows stay quiet (no path echoes); failures print the expected path or fix so they stay actionable.
   const tally = { ok: 0, missing: 0, warn: 0 };
-  let manualWarnings = 0;
+  let manualRows = 0;
   const warnings: Array<{ label: string; detail: string }> = [];
-  function check(label: string, ok: boolean, detail = ''): void {
+  function check(label: string, ok: boolean, detail = '', manual = false): void {
     if (ok) {
       tally.ok++;
       console.log(`  ✅ ${label}: ok${detail ? ` ${detail}` : ''}`);
     } else {
       tally.missing++;
+      if (manual) manualRows++;
       console.log(`  ❌ ${label}: MISSING${detail ? ` ${detail}` : ''}`);
     }
   }
   function warnLine(label: string, detail: string, manual = false): void {
     tally.warn++;
-    if (manual) manualWarnings++;
+    if (manual) manualRows++;
     warnings.push({ label, detail });
   }
   function flushWarnings(): void {
@@ -469,10 +541,19 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const rtkUrl = process.env.TERSIO_RTK_URL || RTK_RELEASE_API;
   const rtkGap = await latestGap(rtkUrl, normalizeRtkVersion(rtkVersion ?? undefined), 'tag_name');
   if (rtkGap) console.log(`  —  RTK version: ${rtkGap} · update it with rtk's own installer`);
-  // Headroom is the user's own opt-in install, so only its binary is reported here.
+  // Tersio's rtk hook and the legacy installer hook both rewrite bash for omp.
+  const legacyRtk = duplicateRtkHook(ompDir, readRtkDefault('omp'));
+  if (legacyRtk !== null)
+    warnLine('rtk-duplicate-hook', `remove ${legacyRtk}: Tersio's rtk hook already rewrites bash`, true);
+  // Headroom is the user's own opt-in install; its binary and compression are checked here.
   const headroomVersion = headroomVersionRaw?.match(/version\s+(\S+)/)?.[1] ?? headroomVersionRaw ?? '';
-  if (headroomBin !== null) check('Headroom binary', true, headroomVersion);
-  else console.log('  —  Headroom: not installed · optional: pip install "headroom-ai[all]", then /headroom on');
+  if (headroomBin !== null) {
+    check('Headroom binary', true, headroomVersion);
+    // No fixer changes a compression result: a failure here is manual, not repairable.
+    const effect = await headroomEffect(headroomProxyUrl());
+    if (effect.kind === 'skip') console.log(`  —  headroom-effect: skipped: ${effect.reason}`);
+    else check('headroom-effect', effect.kind === 'ok', effect.detail, true);
+  } else console.log('  —  Headroom: not installed · optional: pip install "headroom-ai[all]", then /headroom on');
   // Who compresses a litellm model. Native models are never part of this decision.
   const litellmPolicy = effectiveLitellmCompression();
   // The probe phase already read config.yml, and it guards the profile the same way.
@@ -638,7 +719,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   console.log(`\n  Summary: ${total} checks — ✅ ${tally.ok} ok, ⚠️ ${tally.warn} warn, ❌ ${tally.missing} missing`);
 
   const scoped = !recheck && fix ? fixScope() : null;
-  const repairable = tally.missing + tally.warn - manualWarnings;
+  const repairable = tally.missing + tally.warn - manualRows;
   if (!recheck && (scoped !== null || (repairable > 0 && (fix || dryRun)))) {
     await runDoctorFix(tally, scoped);
   } else if (!recheck && repairable > 0) {
@@ -856,4 +937,4 @@ function statsIndexLag(): string | null {
 function section(name: string): void {
   console.log(`\n${name}`);
 }
-export { runDoctor };
+export { duplicateRtkHook, headroomEffect, runDoctor };

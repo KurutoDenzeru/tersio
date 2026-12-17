@@ -1,0 +1,77 @@
+import { afterEach, expect, test } from 'vitest';
+import { once } from 'node:events';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { duplicateRtkHook, headroomEffect } from '../../cli/doctor.ts';
+
+const SENTINEL = 'FATAL checkout failed order=8841';
+const servers: Server[] = [];
+const dirs: string[] = [];
+
+afterEach(() => {
+  for (const server of servers.splice(0)) server.close();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A loopback stand-in for headroom's /v1/compress that answers with `reply`. */
+async function proxy(status: number, reply: unknown): Promise<string> {
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(reply));
+    });
+  });
+  servers.push(server);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+}
+
+const answer = (before: number, after: number, text: string) => ({
+  tokens_before: before,
+  tokens_after: after,
+  messages: [{ role: 'user', content: text }],
+});
+
+test('headroom-effect passes when tokens drop and the sentinel line survives', async () => {
+  const url = await proxy(200, answer(1000, 300, `kept\n${SENTINEL}`));
+  const result = await headroomEffect(url);
+  expect(result.kind).toBe('ok');
+  expect(result).toMatchObject({ detail: expect.stringContaining('tokens 1000->300') });
+});
+
+test('headroom-effect fails when the proxy did not shrink the payload', async () => {
+  const url = await proxy(200, answer(1000, 1000, SENTINEL));
+  expect(await headroomEffect(url)).toMatchObject({ kind: 'fail', detail: expect.stringContaining('no drop') });
+});
+
+test('headroom-effect fails when compression dropped the sentinel line', async () => {
+  const url = await proxy(200, answer(1000, 300, 'summary only'));
+  expect(await headroomEffect(url)).toMatchObject({ kind: 'fail', detail: expect.stringContaining('sentinel') });
+});
+
+test('headroom-effect skips instead of failing when the proxy cannot be read', async () => {
+  expect((await headroomEffect(await proxy(403, { error: 'bridge' }))).kind).toBe('skip');
+  expect((await headroomEffect(await proxy(200, { unrelated: true }))).kind).toBe('skip');
+  expect((await headroomEffect('http://127.0.0.1:1/')).kind).toBe('skip');
+});
+
+test('headroom-effect never sends the payload beyond loopback', async () => {
+  expect(await headroomEffect('http://example.com/')).toMatchObject({ kind: 'skip', reason: expect.stringContaining('loopback') });
+});
+
+test('duplicate rtk hook is reported only when the legacy file exists and the Tersio hook is on', () => {
+  const omp = mkdtempSync(path.join(os.tmpdir(), 'tersio-dup-'));
+  dirs.push(omp);
+  expect(duplicateRtkHook(omp, true)).toBeNull();
+  mkdirSync(path.join(omp, 'extensions'));
+  const legacy = path.join(omp, 'extensions', 'rtk.ts');
+  writeFileSync(legacy, '// legacy', 'utf8');
+  expect(duplicateRtkHook(omp, true)).toBe(legacy);
+  expect(duplicateRtkHook(omp, false)).toBeNull();
+  expect(duplicateRtkHook(null, true)).toBeNull();
+});

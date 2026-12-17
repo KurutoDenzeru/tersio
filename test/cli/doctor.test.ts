@@ -26,6 +26,7 @@ const doctorEnv = (home: string, extra: Record<string, string> = {}): NodeJS.Pro
   const env = cliEnv(home, {
     TERSIO_PONYTAIL_URL: registryUrl(PONYTAIL_VERSION),
     TERSIO_RTK_URL: 'http://127.0.0.1:1/rtk',
+    TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:1/',
     ...extra,
   });
   for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR']) {
