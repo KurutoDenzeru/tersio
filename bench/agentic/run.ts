@@ -104,12 +104,12 @@ function tersioHomeFor(work: string, cond: Condition, changes: Record<string, st
   return home;
 }
 
-function runOne(cond: Condition, label: string, ctx: { fixture: string; baseMcp: string; homes: Partial<Record<Condition, string>>; out: string; prompt: string; maxTime: string }): void {
+function runOne(cond: Condition, label: string, ctx: { fixture: string; baseMcp: string; homes: Partial<Record<Condition, string>>; out: string; prompt: string; maxTime: string; model?: string }): void {
   const dir = path.join(ctx.out, label);
   mkdirSync(dir, { recursive: true });
   must('git', ['restore', '--source=HEAD', '--worktree', '--', 'extensions', 'test'], ctx.fixture);
   must('git', ['clean', '-fdq', '--', 'extensions', 'test'], ctx.fixture);
-  const args = ['-p', '--max-time', ctx.maxTime, '--session-dir', dir, ...(cond === 'base' ? ['--no-extensions', `--only-mcp=${ctx.baseMcp}`] : []), ctx.prompt];
+  const args = ['-p', '--max-time', ctx.maxTime, '--session-dir', dir, ...(ctx.model ? ['--model', ctx.model] : []), ...(cond === 'base' ? ['--no-extensions', `--only-mcp=${ctx.baseMcp}`] : []), ctx.prompt];
   const started = Date.now();
   const home = ctx.homes[cond];
   const result = sh('omp', args, ctx.fixture, home ? { ...process.env, TERSIO_HOME: home } : process.env);
@@ -129,6 +129,7 @@ function main(): void {
       conditions: { type: 'string', default: 'base,tersio' },
       prompt: { type: 'string', default: DEFAULT_PROMPT },
       'max-time': { type: 'string', default: '10m' },
+      model: { type: 'string' },
       out: { type: 'string' },
       aggregate: { type: 'string' },
       yes: { type: 'boolean', default: false },
@@ -159,7 +160,7 @@ function main(): void {
     const changes = CONDITION_DEFAULTS[cond];
     if (changes) homes[cond] = tersioHomeFor(work, cond, changes);
   }
-  const ctx = { fixture: prepareFixture(work), baseMcp: baseMcpServers(), homes, out, prompt: values.prompt, maxTime: values['max-time'] };
+  const ctx = { fixture: prepareFixture(work), baseMcp: baseMcpServers(), homes, out, prompt: values.prompt, maxTime: values['max-time'], model: values.model };
   for (const step of plan) runOne(step.cond, step.label, ctx);
   const table = aggregate(out);
   writeFileSync(path.join(out, 'summary.md'), `${table}\n`);
