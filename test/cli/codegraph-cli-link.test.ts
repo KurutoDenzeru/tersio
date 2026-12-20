@@ -93,7 +93,7 @@ describe('the CodeGraph CLI link', () => {
     });
   });
 
-  test.skipIf(process.platform === 'win32')("leaves a link into the upstream installer's bundles to that installer", async () => {
+  test.skipIf(process.platform === 'win32')('leaves a link into the upstream installer\'s bundles to that installer', async () => {
     await withHome(async (home) => {
       fakeBundle(home);
       mkdirSync(path.dirname(linkPath(home)), { recursive: true });

@@ -2,6 +2,15 @@ import {afterEach, expect, test, vi} from "vitest"
 import {act, cleanup, renderHook, waitFor} from "@testing-library/react"
 import {useFx, useSessionTrace} from "../src/lib/data"
 
+/** A promise settled from outside; Promise.withResolvers needs Node 22 and the package supports 20.12. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve: (value: T) => void = () => undefined
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
@@ -23,7 +32,7 @@ test("a browser with no saved currency opens in the server's default", async () 
 })
 
 test("a currency picked while storage is blocked is not overwritten by the server's default", async () => {
-  const settings = Promise.withResolvers<{ ok: boolean; json: () => Promise<unknown> }>()
+  const settings = deferred<{ ok: boolean; json: () => Promise<unknown> }>()
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string) =>
@@ -45,7 +54,7 @@ test("a currency picked while storage is blocked is not overwritten by the serve
 })
 
 test("a refused session read leaves no trace, so the page shows its empty state", async () => {
-  const answer = Promise.withResolvers<{ ok: boolean; status: number; json: () => Promise<unknown> }>()
+  const answer = deferred<{ ok: boolean; status: number; json: () => Promise<unknown> }>()
   const fetchMock = vi.fn(() => answer.promise)
   vi.stubGlobal("fetch", fetchMock)
   const { result } = renderHook(() => useSessionTrace("/gone/session.jsonl"))

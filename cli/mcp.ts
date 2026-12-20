@@ -601,6 +601,16 @@ type WireMessage = { jsonrpc?: string; id?: unknown; method?: unknown; params?: 
 /** A cancelling client names the request it gave up on; its tool call is aborted in place. */
 const inflight = new Map<string, AbortController>();
 
+/** JSON-RPC ids 1 and "1" name different requests, so the key keeps the id's type. */
+function inflightKey(id: unknown): string {
+  return `${typeof id}:${String(id)}`;
+}
+
+/** Drops the entry only while it still belongs to this call, so a later request reusing the id keeps its own. */
+function releaseInflight(key: string, controller: AbortController): void {
+  if (inflight.get(key) === controller) inflight.delete(key);
+}
+
 /** Read-only snapshots a client can pull without spending a tool call. */
 const RESOURCES = [
   {
@@ -636,14 +646,14 @@ export async function handleMessage(
   const { id, method, params } = message;
   if (method === 'notifications/cancelled') {
     const requestId = (params as { requestId?: unknown } | undefined)?.requestId;
-    if (requestId !== undefined && requestId !== null) inflight.get(String(requestId))?.abort();
+    if (requestId !== undefined && requestId !== null) inflight.get(inflightKey(requestId))?.abort();
     return;
   }
   // A notification carries no id and wants no answer.
   const reply = id !== undefined && id !== null;
-  const key = reply ? String(id) : '';
+  const key = reply ? inflightKey(id) : '';
   if (typeof method !== 'string' || method.startsWith('notifications/')) {
-    if (reply) inflight.delete(key);
+    if (reply) releaseInflight(key, controller);
     return;
   }
   if (reply) inflight.set(key, controller);
@@ -677,7 +687,7 @@ export async function handleMessage(
     const text = cancelled ? 'request cancelled' : (e as Error).message;
     if (reply) send({ jsonrpc: '2.0', id, error: { code, message: text } });
   } finally {
-    if (reply) inflight.delete(key);
+    if (reply) releaseInflight(key, controller);
   }
 }
 
@@ -704,12 +714,12 @@ export async function runMcpServer(input: NodeJS.ReadableStream = process.stdin)
     else if (message) {
       // Known to the cancel path from the moment it arrives, not only once its turn comes.
       const controller = new AbortController();
-      if (message.id !== undefined && message.id !== null) inflight.set(String(message.id), controller);
+      if (message.id !== undefined && message.id !== null) inflight.set(inflightKey(message.id), controller);
       queue = queue.then(() => handleMessage(message, mcpSend, controller));
     }
   });
   // A closed stream ends the server, but the answers already queued are still owed to the client.
   lines.on('close', () => void queue.then(() => process.exit(0)));
-  const { promise } = Promise.withResolvers<void>();
-  await promise;
+  // Runs until the stream closes and the exit above fires. Promise.withResolvers is Node 22; the package supports 20.12.
+  await new Promise<void>(() => undefined);
 }

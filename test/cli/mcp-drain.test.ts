@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream';
 
 import { runMcpServer } from '../../cli/mcp.ts';
 
-type Wire = { id?: number; result?: unknown; error?: { code: number } };
+type Wire = { id?: number | string; result?: unknown; error?: { code: number } };
 
 // The server answers on a real stdout, so each check swaps it for a collector and reads the wire.
 async function serve(lines: Array<string | Promise<string>>): Promise<Wire[]> {
@@ -113,6 +113,43 @@ describe('the MCP server lifecycle', () => {
       expect(answers.map((answer) => answer.id)).toEqual([1, 2]);
       expect(answers[1]?.error?.code).toBe(-32800);
       expect(reached, 'the cancelled call never reached the proxy').toBe(1);
+    } finally {
+      if (previous === undefined) delete process.env.TERSIO_HEADROOM_PROXY_URL;
+      else process.env.TERSIO_HEADROOM_PROXY_URL = previous;
+      server.closeAllConnections();
+      server.close();
+    }
+  }, 5_000);
+
+  test('ids 1 and "1" are different requests: a cancel names only the one with its type', async () => {
+    const reachedProxy: Array<() => void> = [];
+    const arrivals = [0, 1].map(() => new Promise<void>((resolve) => reachedProxy.push(resolve)));
+    let reached = 0;
+    const server = http.createServer(() => {
+      reachedProxy[reached]?.();
+      reached += 1;
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const previous = process.env.TERSIO_HEADROOM_PROXY_URL;
+    process.env.TERSIO_HEADROOM_PROXY_URL = `http://127.0.0.1:${port}/`;
+    const call = (id: string, hash: string) =>
+      `{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":{"name":"tersio_headroom","arguments":{"action":"retrieve","hash":"${hash}"}}}`;
+    try {
+      const answers = await serve([
+        call('1', 'numeric'),
+        call('"1"', 'textual'),
+        // The numeric call holds the queue; cancelling 1 must stop it, not the queued "1".
+        arrivals[0]!.then(() => '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}'),
+        // The text id's call only starts once the numeric one is gone, and only then can its own cancel land.
+        arrivals[1]!.then(() => '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"1"}}'),
+      ]);
+      expect(answers.map((answer) => answer.id)).toEqual([1, '1']);
+      // A running call that is aborted answers with its failed tool result, not a protocol error.
+      expect(JSON.stringify(answers[0])).toContain('Headroom retrieve failed for numeric');
+      expect(JSON.stringify(answers[1])).toContain('Headroom retrieve failed for textual');
+      expect(reached, 'the queued "1" ran once the numeric call was cancelled').toBe(2);
     } finally {
       if (previous === undefined) delete process.env.TERSIO_HEADROOM_PROXY_URL;
       else process.env.TERSIO_HEADROOM_PROXY_URL = previous;
