@@ -1,10 +1,8 @@
 // The in-session add-on updater behind /tersio update. Node built-ins only. rtk's binary is its own to update.
 
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,10 +16,7 @@ import {
   fetchJson,
   homeDir,
   httpsGet,
-  httpsDownload,
   sha256Hex,
-  findFile,
-  parseChecksum,
   normalizeRtkVersion,
   readTextIfExists,
   resolveRtkBinary,
@@ -69,22 +64,6 @@ export { adaptCavemanFull };
 // Host-neutral: this updater runs inside pi, OMP, and OpenCode alike.
 const RELOAD_MSG = 'Reminder: restart your agent (or reload extensions) for updates to take effect.';
 
-// Ponytail rides inside this extension tree, so its copy is a fixed path, not an upward walk.
-function ponytailLocal(): string | null {
-  const pkg = path.join(EXTENSION_DIR, '..', 'ponytail', 'package.json');
-  return fsSync.existsSync(pkg) ? pkg : null;
-}
-
-// A missing file is "not installed"; an unreadable one is a reportable fault.
-function parsePackageVersion(raw: string | null): string | null {
-  if (!raw) return null;
-  try {
-    return (JSON.parse(raw) as { version?: string }).version ?? null;
-  } catch {
-    throw new Error('ponytail package.json is not readable JSON');
-  }
-}
-
 function shortHash(text: string): string {
   return sha256Hex(text).slice(0, 16);
 }
@@ -94,20 +73,6 @@ interface AddonUpdaterCtx {
   ui?: {
     notify?: (message: string, level?: string) => void;
   };
-}
-
-interface AddonUpdaterPi {
-  setLabel?: (label: string) => void;
-  registerCommand?: (
-    name: string,
-    config: { description: string; handler: (args: string, ctx: AddonUpdaterCtx) => Promise<void> },
-  ) => void;
-  exec?: (
-    cmd: string,
-    args: string[],
-    opts?: { cwd?: string },
-  ) => Promise<{ stdout: string; stderr: string; code: number }>;
-  cwd?: string;
 }
 
 type NotifyLevel = 'info' | 'warning' | 'error';
@@ -121,110 +86,27 @@ function report(ctx: AddonUpdaterCtx | undefined, msg: string, level: NotifyLeve
   return msg;
 }
 
-export async function runAddonUpdate(
-  pi: { exec?: AddonUpdaterPi['exec'] },
-  ctx: AddonUpdaterCtx,
-  target: string,
-  dryRun = false,
-): Promise<string> {
+export async function runAddonUpdate(ctx: AddonUpdaterCtx, target: string, dryRun = false): Promise<string> {
   const results: string[] = [];
   const updaters: Record<string, () => Promise<string>> = {
-    ponytail: () => updatePonytail(pi, ctx, dryRun),
     rtk: () => updateRtk(ctx),
     caveman: () => updateCaveman(ctx, dryRun),
   };
   if (target === 'all') {
-    notify(
-      ctx,
-      `ai-addons update all${dryRun ? ' dry-run' : ''}: starting ponytail → rtk → caveman sequentially…`,
-      'info',
-    );
-    for (const name of ['ponytail', 'rtk', 'caveman']) results.push(await updaters[name]());
+    notify(ctx, `tersio update all${dryRun ? ' dry-run' : ''}: starting rtk → caveman sequentially…`, 'info');
+    for (const name of ['rtk', 'caveman']) results.push(await updaters[name]());
     if (!dryRun) results.push(RELOAD_MSG);
-    notify(ctx, `ai-addons update all ${dryRun ? 'dry-run ' : ''}complete.${dryRun ? '' : ` ${RELOAD_MSG}`}`, 'info');
+    notify(ctx, `tersio update all ${dryRun ? 'dry-run ' : ''}complete.${dryRun ? '' : ` ${RELOAD_MSG}`}`, 'info');
   } else if (Object.hasOwn(updaters, target)) {
     results.push(await updaters[target]());
   } else {
-    const m = 'Usage: /ai-addons update <ponytail|rtk|caveman|all> [--dry-run]';
+    const m = 'Usage: /tersio update <rtk|caveman|all> [--dry-run]';
     return report(ctx, m, 'warning');
   }
   const out = results.join('\n\n');
   // The per-file report names the release a body came from, so it reaches the user and not only the caller.
   if (out.trim()) notify(ctx, out, 'info');
   return out;
-}
-
-async function updatePonytail(pi: AddonUpdaterPi, ctx: AddonUpdaterCtx, dryRun = false): Promise<string> {
-  void pi;
-  const localPkg = ponytailLocal();
-  let localVer: string | null = null;
-  try {
-    localVer = localPkg ? parsePackageVersion(await readTextIfExists(localPkg)) : null;
-  } catch {
-    localVer = null;
-  }
-  if (!localPkg) return report(ctx, 'Ponytail: package.json not found; reinstall with `tersio update`.', 'warning');
-
-  let meta: { version?: string; dist?: { tarball?: string; shasum?: string } };
-  try {
-    meta = await fetchJson('https://registry.npmjs.org/@dietrichgebert/ponytail/latest');
-  } catch (e) {
-    return report(ctx, `Ponytail: cannot fetch npm metadata: ${(e as Error).message}`, 'warning');
-  }
-  const remoteVer = meta.version;
-  if (!remoteVer) return report(ctx, 'Ponytail: npm metadata has no version.', 'warning');
-  if (localVer === remoteVer) return report(ctx, `Ponytail up to date: local=${localVer} latest=${remoteVer}`, 'info');
-  if (!meta.dist?.tarball) return report(ctx, 'Ponytail: npm metadata has no tarball.', 'warning');
-
-  if (dryRun)
-    return report(
-      ctx,
-      `Ponytail dry-run: would install ${remoteVer} over ${localVer || '—'} at ${path.dirname(localPkg)}.`,
-      'info',
-    );
-
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'ponytail-update-'));
-  try {
-    const tarballPath = path.join(tmp, 'pkg.tgz');
-    notify(ctx, `Ponytail: downloading ${remoteVer}…`, 'info');
-    await httpsDownload(meta.dist.tarball, tarballPath);
-    if (meta.dist.shasum) {
-      const actual = createHash('sha1')
-        .update(await fs.readFile(tarballPath))
-        .digest('hex');
-      if (actual !== meta.dist.shasum)
-        return report(
-          ctx,
-          `Ponytail: sha1 mismatch; expected ${meta.dist.shasum.slice(0, 12)}…, got ${actual.slice(0, 12)}…; not installing`,
-          'error',
-        );
-    }
-    const extractDir = path.join(tmp, 'out');
-    await fs.mkdir(extractDir, { recursive: true });
-    execFileSync('tar', ['xzf', tarballPath, '-C', extractDir], { encoding: 'utf8', shell: false });
-    const newPkgJson = await findFile(extractDir, 'package.json');
-    if (!newPkgJson) return report(ctx, 'Ponytail: package.json not in tarball.', 'warning');
-    const newDir = path.dirname(newPkgJson);
-    const destDir = path.dirname(localPkg);
-    const backupDir = `${destDir}.bak`;
-    // fs.rename cannot cross filesystems (tmp vs home), so copy then verify.
-    await fs.rename(destDir, backupDir);
-    try {
-      await fs.cp(newDir, destDir, { recursive: true });
-      const written = parsePackageVersion(await readTextIfExists(path.join(destDir, 'package.json')));
-      if (written !== remoteVer) throw new Error(`installed version ${written} !== ${remoteVer}`);
-    } catch (e) {
-      await fs.rm(destDir, { recursive: true, force: true }).catch(() => {});
-      await fs.rename(backupDir, destDir).catch(() => {});
-      throw new Error(`${(e as Error).message}; restored backup`, { cause: e });
-    }
-    await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
-    return report(ctx, `Ponytail updated → ${remoteVer} at ${destDir}\n${RELOAD_MSG}`, 'info');
-  } catch (e) {
-    return report(ctx, `Ponytail update failed: ${(e as Error).message}`, 'warning');
-  } finally {
-    fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
-  }
 }
 
 /** rtk updates itself through its own installer; this reports whether one is waiting, and never touches the binary. */
@@ -314,5 +196,4 @@ async function updateCaveman(ctx: AddonUpdaterCtx, dryRun = false): Promise<stri
   return summary;
 }
 
-export { parseChecksum };
 export default function updaterExtension(): void {}

@@ -5,6 +5,7 @@
 - **`bun run bench:agentic`.** An omp A/B runner for the agentic surface in `docs/BENCHMARK.md`: base against Tersio on a clone with one injected bug, with medians and spend. `--conditions` adds arms with Caveman and Ponytail at `full` or `off`, or with Headroom off. It starts only with `--yes`.
 
 ### Changed
+- **`/tersio update` no longer replaces Ponytail.** Upstream now ships JavaScript only, and its tarball overwrote the TypeScript copy Tersio loads. Ponytail updates arrive with Tersio releases.
 - **Smaller prompt overhead.** The RTK guidance injected each turn is about 80% shorter (2,175 to 476 characters), and the MCP tool list is about 40% smaller (4,662 to 2,787 characters). `tersio_modes` now points to `tersio://settings` for the session-only Headroom note.
 
 ### Fixed

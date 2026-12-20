@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveRtkBinary } from '../shared/utils.ts';
-import { readRtkDefault } from '../shared/plugin-settings.ts';
+import { readRtkDefault, type HostScope } from '../shared/plugin-settings.ts';
 import { getSharedComboState, lastCustomValue, sessionEntries } from '../shared/session-state.ts';
 import { appendUsage } from '../shared/usage-ledger.ts';
-import { hasToolLifecycle, isPigHost, isPiHost } from '../shared/host.ts';
+import { hasToolLifecycle, hostIdOf, isPigHost, isPiHost } from '../shared/host.ts';
 import { RtkDeniedError, rewriteThroughRtk } from '../shared/rtk-rewrite.ts';
 import type { ExtensionApi, ExtensionCtx, SessionEntry, ToolResultEvent } from '../shared/types.ts';
 
@@ -43,11 +43,11 @@ function modeOf(value: unknown): boolean | null {
   return null;
 }
 
-/** True when rtk is on for the session: a persisted entry wins, then a live switch, then the configured default. */
-export function rtkActive(entries: SessionEntry[] | null | undefined): boolean {
+/** True when rtk is on for the session: a persisted entry wins, then a live switch, then this host's configured default. */
+export function rtkActive(entries: SessionEntry[] | null | undefined, host?: HostScope | null): boolean {
   const persisted = lastCustomValue(entries, 'rtk-mode', (data) => modeOf(data?.enabled));
   if (persisted !== null) return persisted;
-  return getSharedComboState().rtk === 'on' || readRtkDefault();
+  return getSharedComboState().rtk === 'on' || readRtkDefault(host);
 }
 
 /** The text in a result's content parts, or null when the parts are not plain text. */
@@ -112,6 +112,7 @@ interface BashCallEvent {
 export default function rtkFilterExtension(pi: ExtensionApi): void {
   const bin = resolveRtkBinary();
   const exec = pi.exec;
+  const host = hostIdOf(pi);
   // A host that drives its own tool hooks never fires these events, so a handler here would be dead weight.
   if (!hasToolLifecycle(pi)) return;
   // omp records the post-hook command in its transcript, so only pi leaves an audit row here: an omp row would double-count, and OpenCode never reaches this hook at all.
@@ -123,7 +124,7 @@ export default function rtkFilterExtension(pi: ExtensionApi): void {
     if (call.toolName !== 'bash' || !input) return;
     const command = input.command;
     if (typeof command !== 'string' || !command.trim() || command.startsWith('rtk ')) return;
-    if (!rtkActive(sessionEntries(ctx))) return;
+    if (!rtkActive(sessionEntries(ctx), host)) return;
     // A missing binary is a setup gap the user must fix, so it blocks; a failing rewrite never does.
     if (!bin) return { block: true, reason: 'rtk is not installed' };
     // The shared rewrite owns rtk's exit-code contract; this host only supplies its runner and the signal.
@@ -157,7 +158,7 @@ export default function rtkFilterExtension(pi: ExtensionApi): void {
     if (!filter || event?.isError) return;
     const text = filterableText(event?.content);
     if (text === null || text.length < MIN_FILTER_BYTES) return;
-    if (!rtkActive(sessionEntries(ctx))) return;
+    if (!rtkActive(sessionEntries(ctx), host)) return;
     const filtered = await filterThroughRtk(exec, { bin, filter, text, signal: ctx?.signal });
     if (!filtered) return;
     // Built-in grep and glob declare no output schema, so no structuredContent is lost.

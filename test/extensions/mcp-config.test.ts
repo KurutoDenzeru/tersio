@@ -7,13 +7,13 @@ import {
     ensureTersioMcp,
     removeTersioMcp,
     repointTersioMcp,
-    spliceTopLevelKey,
     tersioMcpConfigured,
     tersioMcpFile,
     tersioMcpMissingPath,
     tersioMcpStale,
     tersioMcpSupported,
 } from '../../extensions/shared/mcp-config.ts';
+import {spliceTopLevelKey} from '../../extensions/shared/jsonc-edit.ts';
 import {setOmpHostPaths} from '../../extensions/shared/utils.ts';
 import {withHome} from '../helpers/env.ts';
 

@@ -1,4 +1,4 @@
-import {mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {afterEach, beforeEach, expect, test} from 'vitest';
@@ -105,4 +105,12 @@ test('/combo status and bare /combo report modes while the footer stays hidden',
     expect(notices.at(-1)).toEqual({ message: expected, level: 'info' });
     expect(footer.get('tersio')).toBeUndefined();
   }
+});
+
+test('a settings file that does not parse is left as is and the save reports failure', () => {
+  const file = path.join(home, 'settings.json');
+  const broken = '{\n  "retentionDays": 7,\n}\n';
+  writeFileSync(file, broken, 'utf8');
+  expect(saveStatusVisible('omp', false)).toBe(false);
+  expect(readFileSync(file, 'utf8')).toBe(broken);
 });

@@ -639,45 +639,6 @@ export function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-export async function sha256File(filePath: string): Promise<string> {
-  const buf = await fs.readFile(filePath);
-  return createHash('sha256').update(buf).digest('hex');
-}
-
-export function parseChecksum(checksumsText: string, assetName: string): string | null {
-  const target = path.basename(assetName);
-  for (const line of checksumsText.split(/\r?\n/)) {
-    const m = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
-    if (m && path.basename(m[2]) === target) return m[1].toLowerCase();
-  }
-  return null;
-}
-
-export async function findFile(dir: string, name: string): Promise<string | null> {
-  try {
-    const ents = await fs.readdir(dir, { withFileTypes: true });
-    for (const e of ents) {
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        const found = await findFile(full, name);
-        if (found) return found;
-      } else if (e.isFile()) {
-        if (e.name === name) return full;
-        // Match rtk-* asset names (e.g. rtk-x86_64-unknown-linux-musl).
-        if (name === 'rtk' || name === 'rtk.exe') {
-          const base = e.name.toLowerCase();
-          if (!/\.(txt|md|json|sha256|sig|asc|pem|crt|license)$/i.test(base)) {
-            if (base === 'rtk' || base === 'rtk.exe' || /^rtk[-_.]/.test(base)) return full;
-          }
-        }
-      }
-    }
-  } catch {
-    /* ignore */
-  }
-  return null;
-}
-
 export async function readTextIfExists(p: string): Promise<string | null> {
   try {
     return await fs.readFile(p, 'utf8');

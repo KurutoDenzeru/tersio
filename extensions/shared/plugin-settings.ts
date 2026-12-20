@@ -1,6 +1,6 @@
-// One settings file for every host; parse failure yields {} with per-caller defaults.
+// One settings file for every host; parse failure reads as {} with per-caller defaults, and every write refuses it.
 
-import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {homeDir, tersioHome} from './utils.ts';
 
@@ -226,7 +226,11 @@ export function effectiveLitellmCompression(): LitellmCompression {
  * into this file. Matches `writePluginSettings`, which also reads the file only.
  */
 function fileOnlySettings(): Record<string, unknown> {
-  return readSettingsFile() ?? {};
+  const stored = readSettingsFile();
+  if (stored) return stored;
+  // Unparseable is not empty: re-serializing {} here would erase every key the user had.
+  if (existsSync(tersioSettingsFile())) throw new Error(`${tersioSettingsFile()} is not a JSON object; fix or delete it`);
+  return {};
 }
 
 /** One host's section as this file stores it, without the merged legacy fallback. */
@@ -236,11 +240,23 @@ function fileHostSection(stored: Record<string, unknown>, host: HostScope): Reco
   return section && typeof section === 'object' && !Array.isArray(section) ? (section as Record<string, unknown>) : {};
 }
 
+/** Whole-file replace through a sibling temp file, so a concurrent reader never sees a half-written store. */
+function writeSettingsFile(file: string, value: Record<string, unknown>): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+    renameSync(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
 /** Persist the policy for one host, or as the shared default when no host is named. */
 export function saveLitellmCompression(host: HostScope | null, value: LitellmCompression): boolean {
   const file = tersioSettingsFile();
   try {
-    mkdirSync(path.dirname(file), { recursive: true });
     const stored = fileOnlySettings();
     const next = host
       ? {
@@ -253,7 +269,7 @@ export function saveLitellmCompression(host: HostScope | null, value: LitellmCom
           },
         }
       : { ...stored, litellmCompression: value };
-    writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    writeSettingsFile(file, next);
     return true;
   } catch {
     return false;
@@ -275,8 +291,7 @@ export function saveLitellmGatewayEnabled(enabled: boolean): boolean {
 export function saveLitellmGatewaySetting(key: string, value: string | number | boolean): boolean {
   const file = tersioSettingsFile();
   try {
-    mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, `${JSON.stringify({ ...fileOnlySettings(), [key]: value }, null, 2)}\n`, 'utf8');
+    writeSettingsFile(file, { ...fileOnlySettings(), [key]: value });
     return true;
   } catch {
     return false;
@@ -308,7 +323,6 @@ export function readStatusVisible(host?: HostScope | null): boolean {
 export function saveStatusVisible(host: HostScope, visible: boolean): boolean {
   const file = tersioSettingsFile();
   try {
-    mkdirSync(path.dirname(file), { recursive: true });
     // The file's own values, never the merged store: a write must not snapshot legacy defaults.
     const stored = fileOnlySettings();
     const next = {
@@ -318,7 +332,7 @@ export function saveStatusVisible(host: HostScope, visible: boolean): boolean {
         [host]: { ...fileHostSection(stored, host), statusVisible: visible },
       },
     };
-    writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    writeSettingsFile(file, next);
     return true;
   } catch {
     return false;
@@ -352,7 +366,6 @@ export interface SavedModeState {
 export function saveModeState(host: HostScope, state: SavedModeState, writeHeadroom = false): boolean {
   const file = tersioSettingsFile();
   try {
-    mkdirSync(path.dirname(file), { recursive: true });
     // Same rule as the other writers: only this file's values are re-serialized.
     const stored = fileOnlySettings();
     const patch: Record<string, unknown> = {
@@ -374,7 +387,7 @@ export function saveModeState(host: HostScope, state: SavedModeState, writeHeadr
         [host]: { ...fileHostSection(stored, host), ...hostPatch },
       },
     };
-    writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    writeSettingsFile(file, next);
     return true;
   } catch {
     return false;
@@ -383,23 +396,25 @@ export function saveModeState(host: HostScope, state: SavedModeState, writeHeadr
 
 export function saveComboSetup(level: string, host?: HostScope | null): boolean {
   if (!(level in COMBO_MODE_DEFAULTS)) return false;
-  const file = tersioSettingsFile();
-  mkdirSync(path.dirname(file), { recursive: true });
   const patch = { comboDefault: level, ...COMBO_MODE_DEFAULTS[level as keyof typeof COMBO_MODE_DEFAULTS] };
-  // Only this file's values are re-serialized; the legacy store stays where it is.
-  const stored = fileOnlySettings();
-  // A host scope writes its own section, so this agent's preset never becomes every agent's.
-  const next = host
-    ? {
-        ...stored,
-        hosts: {
-          ...(stored.hosts as Record<string, unknown> | undefined),
-          [host]: { ...fileHostSection(stored, host), ...patch },
-        },
-      }
-    : { ...stored, ...patch };
-  writeFileSync(file, `${JSON.stringify({ ...next, comboSetupComplete: true }, null, 2)}\n`, 'utf8');
-  return true;
+  try {
+    // Only this file's values are re-serialized; the legacy store stays where it is.
+    const stored = fileOnlySettings();
+    // A host scope writes its own section, so this agent's preset never becomes every agent's.
+    const next = host
+      ? {
+          ...stored,
+          hosts: {
+            ...(stored.hosts as Record<string, unknown> | undefined),
+            [host]: { ...fileHostSection(stored, host), ...patch },
+          },
+        }
+      : { ...stored, ...patch };
+    writeSettingsFile(tersioSettingsFile(), { ...next, comboSetupComplete: true });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The agents that load the CodeGraph extension; one list for the CLI, the dashboard, MCP and the installer. */

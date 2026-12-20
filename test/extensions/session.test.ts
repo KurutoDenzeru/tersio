@@ -2302,6 +2302,17 @@ test('/tersio dashboard falls back to the shell command on failure', async () =>
   expect(h.notifications.join('\n')).toMatch(/tersio dashboard --open/);
 });
 
+// A command that cannot start must not read as a clean exit.
+test('opencode rtk_run reports a spawn failure as a non-zero exit', async () => {
+  await inHome(async () => {
+    resetSharedComboState();
+    const { ctx, tools } = fakeCtx(os.tmpdir());
+    await setup(ctx);
+    const out = await tools.get('rtk_run')!.execute({ args: ['tersio-no-such-command-4f2a'] });
+    expect(out.content).toBe('exited 1');
+  });
+});
+
 test('/tersio gain is no longer a dashboard alias', async () => {
   const h = tersioHarness();
   await h.command('gain', h.ctx);

@@ -19,7 +19,7 @@ import { resetSharedComboState, setSharedComboMode } from '../../extensions/shar
 import type { ExtensionApi, ExtensionCtx, SessionEntry, ToolResultEvent } from '../../extensions/shared/types.ts';
 import { readRtkGain, readRtkGainByVerb, rtkDbPath, rtkGainFailure } from '../../extensions/shared/rtk-gain.ts';
 import { wireRtk } from '../../cli/rtk-wiring.ts';
-import { findFile, resolveRtkBinary, shimCommand } from '../../extensions/shared/utils.ts';
+import { resolveRtkBinary, shimCommand } from '../../extensions/shared/utils.ts';
 import { sqliteExec } from '../../extensions/shared/sqlite.ts';
 import { fakeRtkBin, hasSqlite, withHome as inHome } from '../helpers/env.ts';
 
@@ -376,6 +376,19 @@ test('rtkActive prefers the session entry over the shared switch', () => {
   expect(rtkActive(undefined)).toBe(true);
   // This file now holds what were separate files, so a switch left on would decide for the tests below.
   resetSharedComboState();
+});
+
+test("rtkActive reads this host's default before the shared one", () => {
+  resetSharedComboState();
+  inHome((home) => {
+    mkdirSync(path.join(home, '.tersio'), { recursive: true });
+    writeFileSync(
+      path.join(home, '.tersio', 'settings.json'),
+      JSON.stringify({ rtkDefault: true, hosts: { omp: { rtkDefault: false } } }),
+    );
+    expect(rtkActive(undefined, 'omp'), 'the omp section turned rtk off').toBe(false);
+    expect(rtkActive(undefined, 'pi'), 'pi has no section, so the shared default stands').toBe(true);
+  });
 });
 
 test('filterableText decodes plain text parts and refuses everything else', () => {
@@ -886,7 +899,7 @@ test('rtk_run runs the command plainly while RTK is off', async () => {
   const r = await h.tool.execute('1', { args: ['ls'] }, undefined, undefined, h.ctx);
   expect(r.isError).toBe(false);
   expect(text(r)).toContain('plain out');
-  expect(cmds).toEqual([{ cmd: 'ls', args: ['ls'] }]);
+  expect(cmds).toEqual([{ cmd: 'ls', args: [] }]);
   expect(r.details?.condensed).toBe(false);
 });
 
@@ -1036,36 +1049,6 @@ test('rtk mode off with no shared state still runs the command plainly', async (
     expect(cmds, 'the command runs uncondensed, not through rtk').toEqual(['git']);
     resetSharedComboState();
   });
-});
-
-// ===== find-file.test.ts =====
-
-function fixture(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-find-'));
-  mkdirSync(path.join(dir, 'nested', 'deep'), { recursive: true });
-  writeFileSync(path.join(dir, 'nested', 'deep', 'rtk'), 'bin');
-  writeFileSync(path.join(dir, 'README.md'), 'docs');
-  return dir;
-}
-
-test('findFile locates a nested binary by exact name', async () => {
-  const dir = fixture();
-  try {
-    expect(await findFile(dir, 'rtk')).toBe(path.join(dir, 'nested', 'deep', 'rtk'));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('findFile skips doc files when matching rtk-like names', async () => {
-  const dir = fixture();
-  try {
-    expect(await findFile(dir, 'README.md')).toBe(path.join(dir, 'README.md'));
-    expect(await findFile(dir, 'missing')).toBe(null);
-    expect(await findFile('/nonexistent-tersio-dir', 'rtk')).toBe(null);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 // ===== timing.test.ts =====

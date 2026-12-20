@@ -119,7 +119,7 @@ export default function rtkSessionExtension(pi: ExtensionApi): void {
       });
       try {
         // A GUI-launched host may lack ~/.bun/bin on PATH, so prefer the resolved path. A `.cmd` shim cannot be spawned directly on Windows, so it runs through the shell.
-        const shim = shimCommand(bin ?? argv[0], argv);
+        const shim = bin === null ? shimCommand(argv[0], argv.slice(1)) : shimCommand(bin, argv);
         const result = await pi.exec(shim.cmd, shim.args, { signal, cwd });
         const text = [result.stdout, result.stderr].filter(Boolean).join('\n');
         return {

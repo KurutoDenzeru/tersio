@@ -31,8 +31,3 @@ export function formatModeLine(modes: ModeSnapshot): string {
     `${MODE_GLYPHS.codegraph} codegraph=${modes.codegraph}`,
   ].join(' · ');
 }
-
-// The message a desktop host sends after a mode change; the one-line ask keeps the assistant's reply short.
-export function buildModeNotice(label: string, modes: ModeSnapshot): string {
-  return `${label} — ${formatModeLine(modes)}. Confirm in one short line.`;
-}
