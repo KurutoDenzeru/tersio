@@ -1,65 +1,65 @@
 // Usage and report surface: the ledger, store, hosts, tokens, backups, currency, and agent stats.
-import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
-import {type ChildProcess, spawn, spawnSync} from 'node:child_process';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import fs, {
-    appendFileSync,
-    existsSync,
-    mkdirSync,
-    mkdtempSync,
-    readdirSync,
-    readFileSync,
-    rmSync,
-    utimesSync,
-    writeFileSync,
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
 } from 'node:fs';
-import {createRequire} from 'node:module';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {agentStats} from '../../extensions/shared/agent-snapshot.ts';
+import { fileURLToPath } from 'node:url';
+import { agentStats } from '../../extensions/shared/agent-snapshot.ts';
 
 import {
-    appendTrim2Stat,
-    appendUsage,
-    canonicalModelId,
-    clearRtkAdoptionCache,
-    co2Grams,
-    co2GramsFor,
-    ledgerPath,
-    priceFor,
-    readRtkAdoption,
-    readTrim2Stats,
-    readUsage,
-    sessionJsonlFiles,
-    usdCost,
+  appendTrim2Stat,
+  appendUsage,
+  canonicalModelId,
+  clearRtkAdoptionCache,
+  co2Grams,
+  co2GramsFor,
+  ledgerPath,
+  priceFor,
+  readRtkAdoption,
+  readTrim2Stats,
+  readUsage,
+  sessionJsonlFiles,
+  usdCost,
 } from '../../extensions/shared/usage-ledger.ts';
 import {
-    clearUsageDb,
-    maybeScheduledBackup,
-    readBackupSchedule,
-    reparseGuardReport,
-    syncUsageDb,
-    usageDbPath,
+  clearUsageDb,
+  maybeScheduledBackup,
+  readBackupSchedule,
+  reparseGuardReport,
+  syncUsageDb,
+  usageDbPath,
 } from '../../extensions/shared/usage-store.ts';
-import {errorSignature, readAgentStats, readSessionTrace} from '../../extensions/shared/agent-stats.ts';
-import {sqliteAvailable, sqliteExec, sqliteRead} from '../../extensions/shared/sqlite.ts';
+import { errorSignature, readAgentStats, readSessionTrace } from '../../extensions/shared/agent-stats.ts';
+import { sqliteAvailable, sqliteExec, sqliteRead } from '../../extensions/shared/sqlite.ts';
 import {
-    BACKUP_KEEP,
-    backupDir,
-    createDataBackup,
-    dataSources,
-    deleteDataBackup,
-    listDataBackups,
-    pruneBackups,
-    readSnapshotMember,
-    restoreDataBackup,
+  BACKUP_KEEP,
+  backupDir,
+  createDataBackup,
+  dataSources,
+  deleteDataBackup,
+  listDataBackups,
+  pruneBackups,
+  readSnapshotMember,
+  restoreDataBackup,
 } from '../../extensions/shared/snapshots.ts';
-import {resetCounts, resetStatistics} from '../../cli/reset.ts';
-import {convertUsd, formatCurrency, FX_SNAPSHOT_RATES} from '../../cli/currency.ts';
-import {offsetFrom} from '../../cli/dashboard.ts';
-import {FX_SNAPSHOT} from '../../dashboard/app/src/lib/format.ts';
-import {cliEnv, hasSqlite} from '../helpers/env.ts';
-import {sessionPath, writeQuotaDb, writeSessionFixture, writeUsageStore} from '../helpers/omp-fixture.ts';
+import { resetCounts, resetStatistics } from '../../cli/reset.ts';
+import { convertUsd, formatCurrency, FX_SNAPSHOT_RATES } from '../../cli/currency.ts';
+import { offsetFrom } from '../../cli/dashboard.ts';
+import { FX_SNAPSHOT } from '../../dashboard/app/src/lib/format.ts';
+import { cliEnv, hasSqlite } from '../helpers/env.ts';
+import { sessionPath, writeQuotaDb, writeSessionFixture, writeUsageStore } from '../helpers/omp-fixture.ts';
 
 /** One answer from usage.db, so a sync test asserts what the store holds. */
 function stored(sql: string): string {
@@ -1044,8 +1044,8 @@ test.skipIf(!hasSqlite())('v9 databases migrate in place without re-parsing tran
           `CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`,
           `CREATE TABLE files (path TEXT PRIMARY KEY, mtime REAL NOT NULL, size INTEGER NOT NULL);`,
           `CREATE TABLE messages (file TEXT NOT NULL, t REAL, model TEXT NOT NULL,` +
-            ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
-            ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT);`,
+          ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
+          ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT);`,
           `INSERT INTO files VALUES ('${file}',1,2);`,
           `INSERT INTO messages VALUES ('${file}',1,'m',10,1,NULL,0,0,NULL,'completed',NULL,NULL,'[]','pi');`,
           `INSERT INTO messages VALUES ('${file}',2,'m',20,2,NULL,0,0,NULL,'completed',NULL,NULL,'[]','pi');`,
@@ -1082,11 +1082,11 @@ test.skipIf(!hasSqlite())('v10 databases gain the id column without re-parsing',
           `CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`,
           `CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL);`,
           `CREATE TABLE messages (file_id INTEGER NOT NULL REFERENCES files(id), t REAL, model TEXT NOT NULL,` +
-            ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
-            ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT);`,
+          ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
+          ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT);`,
           `INSERT INTO files (path, mtime, size) VALUES ('${file}',1,2);`,
           `INSERT INTO messages (file_id, t, model, i, o, d, cr, cw, usd, st, code, note, tools, h)` +
-            ` VALUES (1,1,'m',10,1,NULL,0,0,NULL,'completed',NULL,NULL,'[]','pi');`,
+          ` VALUES (1,1,'m',10,1,NULL,0,0,NULL,'completed',NULL,NULL,'[]','pi');`,
           `INSERT INTO meta VALUES ('parser_version','10');`,
         ].join(''),
       );
@@ -1120,11 +1120,11 @@ test.skipIf(!hasSqlite())('v12 databases gain the ttft column and backfill it fr
           `CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`,
           `CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size REAL NOT NULL);`,
           `CREATE TABLE messages (file_id INTEGER NOT NULL REFERENCES files(id), t REAL, model TEXT NOT NULL,` +
-            ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
-            ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT);`,
+          ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
+          ` usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT);`,
           `INSERT INTO files (path, mtime, size) VALUES ('${file}',1,2);`,
           `INSERT INTO messages (file_id, t, model, i, o, d, cr, cw, usd, st, code, note, tools, h, a, id)` +
-            ` VALUES (1,1,'m',10,1,4000,0,0,NULL,'completed',NULL,NULL,'[]','pi','main','row-1');`,
+          ` VALUES (1,1,'m',10,1,4000,0,0,NULL,'completed',NULL,NULL,'[]','pi','main','row-1');`,
           `INSERT INTO meta VALUES ('parser_version','12');`,
         ].join(''),
       );
@@ -1147,7 +1147,7 @@ test.skipIf(!hasSqlite())('v12 databases gain the ttft column and backfill it fr
   }
 });
 
-test('usageDbPath migrates the legacy plugins copy into ~/.tersio', () => {
+test('usageDbPath migrates the legacy plugins copy into ~/.tersio', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-home-'));
   const prevHome = process.env.HOME;
   const prevProfile = process.env.USERPROFILE;
@@ -1159,7 +1159,10 @@ test('usageDbPath migrates the legacy plugins copy into ~/.tersio', () => {
     const legacy = path.join(home, '.omp', 'plugins', 'tersio-usage.db');
     mkdirSync(path.dirname(legacy), { recursive: true });
     writeFileSync(legacy, 'seed', 'utf8');
-    expect(usageDbPath()).toBe(path.join(home, '.tersio', 'usage.db'));
+    // Fresh modules on purpose: the move happens once per process, and earlier tests in this file already used the data home.
+    vi.resetModules();
+    const fresh = await import('../../extensions/shared/usage-store.ts');
+    expect(fresh.usageDbPath()).toBe(path.join(home, '.tersio', 'usage.db'));
     expect(existsSync(path.join(home, '.tersio', 'usage.db'))).toBe(true);
     expect(existsSync(legacy)).toBe(false);
   } finally {
@@ -1309,13 +1312,13 @@ test.skipIf(!hasSqlite())('Codex fallback migration keeps unknown costs unpriced
       sqliteExec(
         db,
         `CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);` +
-          `CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL);` +
-          `CREATE TABLE messages (file_id INTEGER NOT NULL REFERENCES files(id), t REAL, model TEXT NOT NULL, i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, tf REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL, usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT, tc TEXT, p TEXT, cwd TEXT);` +
-          `INSERT INTO meta VALUES ('parser_version','18');` +
-          `INSERT INTO files (path,mtime,size) VALUES (${quotedLegacyCodex},0,0),(${quotedLegacyHost},0,0);` +
-          `INSERT INTO messages (file_id,t,model,i,o,d,tf,cr,cw,usd,st,tools,h,a,id,tc,p,cwd) VALUES ` +
-          `(1,${Date.parse(at)},'fixture-unknown-model',1000,100,NULL,NULL,0,0,${fallback.usd},'completed','[]','codex','main','legacy-codex',NULL,'openai','/tmp/project'),` +
-          `(2,${Date.parse(next)},'fixture-reported-model',100,0,NULL,NULL,0,0,0.25,'completed','[]','omp','main','rotated-host-cost',NULL,NULL,'/tmp/project');`,
+        `CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL);` +
+        `CREATE TABLE messages (file_id INTEGER NOT NULL REFERENCES files(id), t REAL, model TEXT NOT NULL, i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, tf REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL, usd REAL, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT, tc TEXT, p TEXT, cwd TEXT);` +
+        `INSERT INTO meta VALUES ('parser_version','18');` +
+        `INSERT INTO files (path,mtime,size) VALUES (${quotedLegacyCodex},0,0),(${quotedLegacyHost},0,0);` +
+        `INSERT INTO messages (file_id,t,model,i,o,d,tf,cr,cw,usd,st,tools,h,a,id,tc,p,cwd) VALUES ` +
+        `(1,${Date.parse(at)},'fixture-unknown-model',1000,100,NULL,NULL,0,0,${fallback.usd},'completed','[]','codex','main','legacy-codex',NULL,'openai','/tmp/project'),` +
+        `(2,${Date.parse(next)},'fixture-reported-model',100,0,NULL,NULL,0,0,0.25,'completed','[]','omp','main','rotated-host-cost',NULL,NULL,'/tmp/project');`,
       );
 
       expect(syncUsageDb()).toBe(true);
@@ -2850,7 +2853,7 @@ test.skipIf(!hasSqlite())('a legacy reset watermark migrates into the redirected
     state.readState();
     expect(store.usageDbPath()).toBe(redirected);
     expect(sqliteRead(redirected, "SELECT v FROM meta WHERE k = 'reset_at';").trim()).toBe('1700000000000');
-    expect(existsSync(path.join(dir, 'usage.db')), 'the default store is untouched').toBe(false);
+    expect(existsSync(path.join(dir, 'reset.json')), 'the legacy file is gone once the watermark is stored').toBe(false);
   } finally {
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });

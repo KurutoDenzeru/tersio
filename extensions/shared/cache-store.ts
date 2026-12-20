@@ -1,9 +1,9 @@
 // Machine caches live inside the usage ledger, beside the data they describe, so the data home keeps its loose files for user config and human reports.
-import {mkdirSync} from 'node:fs';
-import {createRequire} from 'node:module';
+import { mkdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import {tersioDataPath} from './utils.ts';
-import {sqliteAvailable, sqliteExec, sqliteRead} from './sqlite.ts';
+import { tersioDataPath } from './utils.ts';
+import { sqliteAvailable, sqliteExec, sqliteRead } from './sqlite.ts';
 
 /** zlib costs about 8MB of resident memory on bun, so a process that never caches never pays for it. */
 let zlibModule: typeof import('node:zlib') | null = null;
@@ -18,11 +18,14 @@ const memory = new Map<string, Map<string, string>>();
 /** Tables created this process; a read must not take a write lock just to re-assert its own schema. */
 const ready = new Set<string>();
 
-/** The ledger file the cache rows, the reset watermark and the usage rows live in; `usageDbPath` is this same path. */
+/** The file the cache rows and the durable state (saved routes included) live in. It never follows `TERSIO_USAGE_DB`: a redirect must not strand them. */
 export function dbFile(): string {
-  const override = process.env.TERSIO_USAGE_DB;
-  if (override) return override;
   return tersioDataPath('usage.db', 'tersio-usage.db');
+}
+
+/** The usage ledger the usage rows and the reset watermark live in: `TERSIO_USAGE_DB` when set, else `dbFile`. */
+export function usageLedgerFile(): string {
+  return process.env.TERSIO_USAGE_DB || dbFile();
 }
 
 /** The fallback map for this data home, so one HOME's cache never answers for another's. */
@@ -58,7 +61,7 @@ function ensure(file: string): boolean {
   if (!sqliteAvailable()) return false;
   try {
     // A fresh machine has no data home yet; SQLite will not create the folder.
-    mkdirSync(path.dirname(file), {recursive: true});
+    mkdirSync(path.dirname(file), { recursive: true });
     sqliteExec(
       file,
       'CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);',

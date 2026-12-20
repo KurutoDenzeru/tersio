@@ -130,8 +130,8 @@ test('the single state row an older build wrote splits into one row per key', as
     expect(state.readState()).toEqual({ updateSkip: '9.9.9', diag: { ok: true }, updateSnoozeUntil: 7 });
   });
 });
-// A redirected usage store (TERSIO_USAGE_DB) is where the usage views read the watermark and where cache rows live.
-test('a redirected usage store receives the cache rows and the legacy reset watermark', async () => {
+// A redirected usage store (TERSIO_USAGE_DB) is where the usage views read the watermark; cache rows and state stay in the default file.
+test('a redirected usage store receives the legacy reset watermark, the state stays put', async () => {
   await withHome(async (dir) => {
     vi.resetModules();
     const redirected = path.join(dir, 'elsewhere', 'redirected.db');
@@ -141,13 +141,14 @@ test('a redirected usage store receives the cache rows and the legacy reset wate
       const store = await import('../../extensions/shared/cache-store.ts');
       const state = await import('../../extensions/shared/state.ts');
       const { sqliteRead } = await import('../../extensions/shared/sqlite.ts');
-      expect(store.dbFile()).toBe(redirected);
+      expect(store.usageLedgerFile()).toBe(redirected);
+      expect(store.dbFile()).toBe(path.join(dir, 'usage.db'));
       state.readState();
       expect(sqliteRead(redirected, "SELECT v FROM meta WHERE k = 'reset_at';").trim()).toBe('1700000000000');
-      expect(existsSync(path.join(dir, 'usage.db')), 'the default store is not created').toBe(false);
       expect(existsSync(path.join(dir, 'reset.json'))).toBe(false);
-      store.cachePut('redirected.key', 'v');
-      expect(sqliteRead(redirected, "SELECT count(*) FROM cache WHERE key = 'redirected.key';").trim()).toBe('1');
+      store.cachePut('state.kept', 'v');
+      expect(sqliteRead(path.join(dir, 'usage.db'), "SELECT count(*) FROM cache WHERE key = 'state.kept';").trim()).toBe('1');
+      expect(sqliteRead(redirected, "SELECT name FROM sqlite_master WHERE name = 'cache';").trim(), 'the redirect holds no cache table').toBe('');
     } finally {
       vi.unstubAllEnvs();
     }

@@ -34,14 +34,14 @@ import {
   usdCost,
   walkJsonl,
 } from './usage-ledger.ts';
-import { dbFile } from './cache-store.ts';
+import { usageLedgerFile } from './cache-store.ts';
 import { createDataBackup, newestDataBackup, readSnapshotMember, restoreSnapshotMember } from './snapshots.ts';
 import { MODEL_ALIASES } from './pricing.ts';
 import { readRetentionDays, tersioSettingsFile } from './plugin-settings.ts';
 import { codexModelIdentity, looksLikeCodexTranscript, parseCodexTranscript } from './codex-transcript.ts';
 
 export function usageDbPath(): string {
-  return dbFile();
+  return usageLedgerFile();
 }
 
 function esc(v: string): string {
@@ -107,13 +107,13 @@ function pragmas(db: string): void {
   sqliteExecNoTransaction(
     db,
     'PRAGMA journal_mode=WAL;' +
-      'PRAGMA synchronous=NORMAL;' +
-      'PRAGMA wal_autocheckpoint=256;' +
-      'PRAGMA cache_size=-8000;' +
-      'PRAGMA temp_store=MEMORY;' +
-      'PRAGMA mmap_size=268435456;' +
-      // Cheap unless the planner's statistics are stale, and it keeps range queries on the right index.
-      'PRAGMA optimize;',
+    'PRAGMA synchronous=NORMAL;' +
+    'PRAGMA wal_autocheckpoint=256;' +
+    'PRAGMA cache_size=-8000;' +
+    'PRAGMA temp_store=MEMORY;' +
+    'PRAGMA mmap_size=268435456;' +
+    // Cheap unless the planner's statistics are stale, and it keeps range queries on the right index.
+    'PRAGMA optimize;',
   );
 }
 
@@ -200,14 +200,14 @@ function migrateInPlace(db: string, preCount: number): boolean {
     run(
       db,
       `CREATE TABLE files_new (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL);` +
-        `INSERT INTO files_new (path, mtime, size) SELECT path, mtime, size FROM files;` +
-        `CREATE TABLE messages_new (file_id INTEGER NOT NULL REFERENCES files_new(id), t REAL, model TEXT NOT NULL,` +
-        ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, tf REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
-        ` usd REAL, usd_estimated INTEGER NOT NULL DEFAULT 0, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT, tc TEXT, cwd TEXT);` +
-        `INSERT INTO messages_new (file_id, ${cols}) SELECT (SELECT id FROM files_new WHERE files_new.path = messages.file), ${cols} FROM messages;` +
-        `DROP TABLE messages;DROP TABLE files;` +
-        `ALTER TABLE files_new RENAME TO files;ALTER TABLE messages_new RENAME TO messages;` +
-        `CREATE INDEX idx_messages_file ON messages(file_id);`,
+      `INSERT INTO files_new (path, mtime, size) SELECT path, mtime, size FROM files;` +
+      `CREATE TABLE messages_new (file_id INTEGER NOT NULL REFERENCES files_new(id), t REAL, model TEXT NOT NULL,` +
+      ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, tf REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
+      ` usd REAL, usd_estimated INTEGER NOT NULL DEFAULT 0, st TEXT NOT NULL, code REAL, note TEXT, tools TEXT NOT NULL DEFAULT '[]', h TEXT, a TEXT, id TEXT, tc TEXT, cwd TEXT);` +
+      `INSERT INTO messages_new (file_id, ${cols}) SELECT (SELECT id FROM files_new WHERE files_new.path = messages.file), ${cols} FROM messages;` +
+      `DROP TABLE messages;DROP TABLE files;` +
+      `ALTER TABLE files_new RENAME TO files;ALTER TABLE messages_new RENAME TO messages;` +
+      `CREATE INDEX idx_messages_file ON messages(file_id);`,
     );
   } catch {
     return false;
@@ -482,8 +482,8 @@ function ensureSchema(db: string, forceWipe: boolean): void {
     run(
       db,
       `DROP TABLE IF EXISTS messages;DROP TABLE IF EXISTS files;` +
-        SCHEMA_SQL +
-        `INSERT OR REPLACE INTO meta (k,v) VALUES ('parser_version','${PARSER_VERSION}');`,
+      SCHEMA_SQL +
+      `INSERT OR REPLACE INTO meta (k,v) VALUES ('parser_version','${PARSER_VERSION}');`,
     );
     return;
   }
@@ -917,7 +917,7 @@ export function syncUsageDb(): boolean {
     if (
       !push(
         `INSERT INTO files (path, mtime, size) VALUES (${esc(file)},0,${entry.size})` +
-          ` ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime,size=excluded.size;`,
+        ` ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime,size=excluded.size;`,
       )
     )
       return false;
@@ -943,9 +943,9 @@ export function syncUsageDb(): boolean {
       if (
         !push(
           `INSERT INTO files (path, mtime, size) VALUES (${esc(key)},${row.created},0)` +
-            ` ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime;` +
-            `DELETE FROM messages WHERE file_id=(SELECT id FROM files WHERE path=${esc(key)});` +
-            insertSql(key, opencodeStoredRow(parsed, 'opencode', row.id, opencodeToolNames(row.row, row.tools))),
+          ` ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime;` +
+          `DELETE FROM messages WHERE file_id=(SELECT id FROM files WHERE path=${esc(key)});` +
+          insertSql(key, opencodeStoredRow(parsed, 'opencode', row.id, opencodeToolNames(row.row, row.tools))),
         )
       )
         return false;

@@ -1,7 +1,7 @@
 // State rows in the usage ledger, one per key: update check, rtk heads, and the doctor report. Each key migrates from its old file.
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { cacheDelete, cacheGet, cacheKeys, cachePut, cachePutIfAbsent, dbFile } from './cache-store.ts';
+import { cacheDelete, cacheGet, cacheKeys, cachePut, cachePutIfAbsent, usageLedgerFile } from './cache-store.ts';
 import { sqliteExec } from './sqlite.ts';
 import { tersioHome } from './utils.ts';
 
@@ -68,13 +68,13 @@ function putKeys(patch: Record<string, unknown>): boolean {
 function moveReset(value: unknown): boolean {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return true;
   try {
-    const db = dbFile();
+    const db = usageLedgerFile();
     mkdirSync(path.dirname(db), { recursive: true });
     sqliteExec(
       db,
       `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);` +
-        `INSERT INTO meta (k, v) VALUES ('reset_at', ${Math.floor(value)})` +
-        ` ON CONFLICT(k) DO UPDATE SET v = MAX(CAST(v AS INTEGER), CAST(excluded.v AS INTEGER));`,
+      `INSERT INTO meta (k, v) VALUES ('reset_at', ${Math.floor(value)})` +
+      ` ON CONFLICT(k) DO UPDATE SET v = MAX(CAST(v AS INTEGER), CAST(excluded.v AS INTEGER));`,
     );
     return true;
   } catch {
