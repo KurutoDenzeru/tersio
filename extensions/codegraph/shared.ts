@@ -38,6 +38,16 @@ interface UpstreamCodeGraphClass {
   open(projectRoot: string): Promise<UpstreamCodeGraph>;
 }
 
+/** The folder Tersio itself installs CodeGraph bundles into: the only one whose links Tersio may replace. */
+export function tersioBundleRoot(): string {
+  return path.join(tersioHome(), 'codegraph', 'bundles');
+}
+
+/** The folders a CodeGraph bundle is resolved from: Tersio's own install, then the upstream installer's. */
+export function codegraphBundleRoots(): string[] {
+  return [tersioBundleRoot(), path.join(homeDir(), '.codegraph', 'bundles')];
+}
+
 /**
  * Locate the CodeGraph bundle library.
  */
@@ -47,10 +57,8 @@ export function resolveCodeGraphLibrary(): string | null {
   if (custom && custom.endsWith(path.join('lib', 'dist', 'index.js')) && fs.existsSync(custom)) return custom;
 
   const target = `${process.platform}-${process.arch}`;
-  const bundled = [
-    newestBundledLibrary(path.join(tersioHome(), 'codegraph', 'bundles'), target),
-    newestBundledLibrary(path.join(homeDir(), '.codegraph', 'bundles'), target),
-  ]
+  const bundled = codegraphBundleRoots()
+    .map((root) => newestBundledLibrary(root, target))
     .filter((lib): lib is string => lib !== null)
     .toSorted((a, b) =>
       compareVersions(

@@ -20,7 +20,14 @@ import type {HostScope} from '../shared/plugin-settings.ts';
 import {readHeadroomDefault, readLitellmCompression, saveModeState} from '../shared/plugin-settings.ts';
 import {isRecord, resolveHeadroomBinary, setOmpHostPaths} from '../shared/utils.ts';
 import type {SessionGateway} from '../shared/headroom-session-gateway.ts';
-import {startSessionGateway} from '../shared/headroom-session-gateway.ts';
+import {
+  acquireSessionGateway,
+  closeSessionDashboard,
+  holdCodexWebsocketGuard,
+  openSessionDashboard,
+  releaseCodexWebsocketGuard,
+  releaseSessionGateway,
+} from '../shared/headroom-gateway-pool.ts';
 import type {HeadroomUpstreams} from '../shared/headroom-proxy.ts';
 import {
     headroomHostGateway,
@@ -41,8 +48,6 @@ import {
 import {
     ensureHeadroomRuntime,
     liveHeadroomUpstreams,
-    releaseHeadroomLease,
-    touchHeadroomLease,
 } from '../shared/headroom-runtime.ts';
 import type {ExtensionApi, ExtensionCtx, InputEvent, SessionEntry, SystemPromptEvent} from '../shared/types.ts';
 
@@ -131,15 +136,17 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
   let lastRepairedModel = '';
   // A gateway host gets a session-only Headroom child; provider ownership remains untouched.
   let sessionGateway: SessionGateway | null = null;
+  // This session's share of the pooled gateway: the child's hold count and the dashboard's users are kept per holder.
+  const poolHolder = {};
   let sessionGatewayStarting: Promise<{ ok: boolean; detail: string }> | undefined;
-  let previousCodexWebsocket: { at: string | undefined } | null = null;
   let sessionContext: ExtensionCtx | undefined;
 
+  function closeDashboardForSession(): Promise<void> {
+    return sessionGateway ? closeSessionDashboard(sessionGateway, poolHolder) : Promise.resolve();
+  }
+
   function restoreCodexWebsocket(): void {
-    if (!previousCodexWebsocket) return;
-    if (previousCodexWebsocket.at === undefined) delete process.env.PI_CODEX_WEBSOCKET;
-    else process.env.PI_CODEX_WEBSOCKET = previousCodexWebsocket.at;
-    previousCodexWebsocket = null;
+    releaseCodexWebsocketGuard(poolHolder);
   }
 
   // A leftover route would double-route the session, so it blocks the start on any gateway host.
@@ -153,7 +160,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
 
   async function ensureSessionGateway(): Promise<{ ok: boolean; detail: string }> {
     if (sessionGateway && sessionGateway.alive?.() === false) {
-      await sessionGateway.close().catch(() => {});
+      await releaseSessionGateway(sessionGateway, poolHolder).catch(() => { });
       sessionGateway = null;
     }
     if (sessionGatewayStarting) return sessionGatewayStarting;
@@ -168,10 +175,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     } catch {
       return { ok: false, detail: 'existing OMP routes could not be inspected; refusing to start the session gateway' };
     }
-    if (previousCodexWebsocket === null) {
-      previousCodexWebsocket = { at: process.env.PI_CODEX_WEBSOCKET };
-      process.env.PI_CODEX_WEBSOCKET = '0';
-    }
+    holdCodexWebsocketGuard(poolHolder);
     const bin = resolveHeadroomBinary();
     if (!bin) {
       restoreCodexWebsocket();
@@ -183,23 +187,13 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     sessionGatewayStarting = (async () => {
       try {
         if (!sessionGateway) {
-          const started = await startSessionGateway({
-            bin,
-            dashboardPort: headroomProxyPort(),
-            dashboardYieldPort: ompDashboardPort(headroomProxyPort()),
-            onDashboardMoved: (url) => {
-              warnRoute(
-                `Headroom dashboard moved to ${url} so the shared proxy on ${headroomProxyUrl()} can start.`,
-                sessionContext,
-              );
+          const started = await acquireSessionGateway(
+            {
+              bin,
+              dashboardPort: ompDashboardPort(headroomProxyPort()),
             },
-            onDashboardWarning: (detail) => {
-              warnRoute(
-                `Headroom: ${detail}. Start from another terminal or set TERSIO_OMP_HEADROOM_DASHBOARD_PORT.`,
-                sessionContext,
-              );
-            },
-          });
+            poolHolder,
+          );
           if (!started.ok || !started.gateway) {
             restoreCodexWebsocket();
             return { ok: false, detail: started.detail };
@@ -207,7 +201,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
           if (started.warning) warnRoute(started.warning, sessionContext);
           sessionGateway = started.gateway;
         } else {
-          const warning = await sessionGateway.openDashboard?.();
+          const warning = await openSessionDashboard(sessionGateway, poolHolder);
           if (warning) warnRoute(warning, sessionContext);
         }
         return { ok: true, detail: `private session compression (Headroom child ${sessionGateway.childPid})` };
@@ -216,7 +210,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
         sessionGateway = null;
         if (gateway) {
           try {
-            await gateway.close();
+            await releaseSessionGateway(gateway, poolHolder);
           } catch {
             /* preserve the startup error */
           }
@@ -240,7 +234,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
           warnRoute(`Headroom: ${ready.detail}; requests are not compressed.`, ctx);
       });
     if (gatewayHost && normalized === 'off') {
-      void sessionGateway?.closeDashboard?.();
+      void closeDashboardForSession();
       restoreCodexWebsocket();
     }
     currentMode = normalized;
@@ -252,9 +246,6 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     return true;
   }
 
-  // One agent process holds one lease. A session that dies without a shutdown stops refreshing it,
-  // so the proxy is not held forever by a process that is gone.
-  const sessionId = String(process.pid);
   let routeWarning = '';
   function warnRoute(message: string, ctx?: ExtensionCtx, force = false): void {
     if (!force && routeWarning === message) return;
@@ -276,7 +267,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
       void ensureSessionGateway().then((ready) => {
         if (ready.ok && getSharedComboState().headroom === 'on') currentMode = 'on';
         else if (ready.ok) {
-          void sessionGateway?.closeDashboard?.();
+          void closeDashboardForSession();
         } else if (getSharedComboState().headroom === 'on') setSharedComboMode('headroom', DEFAULT_MODE);
       });
       return;
@@ -284,7 +275,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     if (mode) {
       currentMode = mode;
       if (gatewayHost && mode === 'off') {
-        void sessionGateway?.closeDashboard?.();
+        void closeDashboardForSession();
         restoreCodexWebsocket();
       }
     }
@@ -367,7 +358,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     currentMode =
       persisted || (alreadyChosen ? currentMode : normalizeMode('headroom', readHeadroomDefault(host))) || DEFAULT_MODE;
     if (gatewayHost && currentMode !== 'on') {
-      void sessionGateway?.closeDashboard?.();
+      void closeDashboardForSession();
       restoreCodexWebsocket();
     }
     announceStatus(ctx);
@@ -397,8 +388,6 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     const bin = resolveHeadroomBinary();
     if (!bin) return;
 
-    // The claim is written first, so a stop from another session sees this one and leaves the proxy up.
-    touchHeadroomLease(sessionId);
     // Preserve routed providers' per-dialect upstreams across proxy restarts and machine reboots.
     runtimeStarting = ensureHeadroomRuntime(bin, upstreams).then(
       (result) => {
@@ -517,12 +506,6 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     if (litellmSkip) return;
     if (!routed) return;
     try {
-      const conflict = headroomRestartConflict(host, {}, liveHeadroomUpstreams());
-      if (conflict) {
-        warnRoute(conflict, ctx);
-        return;
-      }
-      touchHeadroomLease(sessionId);
       const bin = resolveHeadroomBinary();
       const ready = bin
         ? await ensureHeadroomRuntime(bin)
@@ -533,28 +516,19 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     }
   });
 
-  // Model endpoints remain routed across agent exits, so quitting releases only this session's claim.
-  // A reload keeps the same claim because the process relaunches and uses it again.
-  pi.on('session_shutdown', async (event) => {
-    if (gatewayHost) {
-      if (sessionGatewayStarting) await sessionGatewayStarting;
-      const gateway = sessionGateway;
-      sessionGateway = null;
-      if (gateway) await gateway.close();
-      restoreCodexWebsocket();
-      return;
-    }
-    const reason = (event as { reason?: unknown } | undefined)?.reason;
-    if (reason === 'reload' || reason === 'new' || reason === 'resume' || reason === 'fork') return;
-    await releaseHeadroomLease(sessionId).catch(() => {
-      /* a lease that cannot be removed must not interrupt agent shutdown */
-    });
+  // Model endpoints remain routed across agent exits; only a gateway host has a session child to release.
+  pi.on('session_shutdown', async () => {
+    if (!gatewayHost) return;
+    if (sessionGatewayStarting) await sessionGatewayStarting;
+    const gateway = sessionGateway;
+    sessionGateway = null;
+    if (gateway) await releaseSessionGateway(gateway, poolHolder);
+    restoreCodexWebsocket();
   });
 
   if (gatewayHost && normalizeMode('headroom', readHeadroomDefault(host)) === 'on') {
     currentMode = 'on';
-    previousCodexWebsocket = { at: process.env.PI_CODEX_WEBSOCKET };
-    process.env.PI_CODEX_WEBSOCKET = '0';
+    holdCodexWebsocketGuard(poolHolder);
   }
 
   pi.on<SystemPromptEvent>('before_agent_start', async (event: SystemPromptEvent, ctx?: ExtensionCtx) => {

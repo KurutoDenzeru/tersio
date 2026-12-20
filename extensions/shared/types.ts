@@ -128,7 +128,7 @@ export interface ExtensionApi {
   }>;
   cwd?: string;
   zod?: { z: unknown };
-  hostId?: 'pi' | 'omp' | 'opencode';
+  hostId?: 'pi' | 'omp' | 'opencode' | 'pig';
   setModel?: (model: AgentModel) => Promise<boolean>;
   getThinkingLevel?: () => string | undefined;
   setThinkingLevel?: (level: string) => Promise<void> | void;

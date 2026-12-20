@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {expect, test, vi} from 'vitest';
 
 import {resolveHostBinary, withResolvers} from '../../extensions/shared/utils.ts';
-import {fakeExecutable} from '../helpers/env.ts';
+import {cliEnv, fakeExecutable} from '../helpers/env.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const installer = path.join(root, 'dist', 'tersio.js');
@@ -27,7 +27,7 @@ function sourceCli(): { runtime: string; entry: string } {
 
 function serverEnv(home: string): NodeJS.ProcessEnv {
   return {
-    ...process.env,
+    ...cliEnv(home),
     HOME: home,
     USERPROFILE: home,
     XDG_CONFIG_HOME: path.join(home, '.config'),
@@ -46,7 +46,6 @@ function serverEnv(home: string): NodeJS.ProcessEnv {
     TERSIO_PRICES_OVERRIDE_FILE: path.join(home, 'no-prices-override.json'),
     TERSIO_NO_WATCH: '1',
     TERSIO_WARM: '0',
-    TERSIO_RESET_FILE: path.join(home, 'reset.json'),
   };
 }
 
@@ -315,6 +314,35 @@ test('dashboard saves CodeGraph defaults only for hosts that load its extension'
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('saving the sync target with a blank passphrase keeps the saved one', async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-sync-passphrase-'));
+  const syncFile = path.join(home, '.tersio', 'sync.json');
+  try {
+    const { child, url } = await startDashboard(home, serverEnv(home), Boolean(bunRuntime()));
+    try {
+      const save = (passphrase: string) =>
+        fetch(`${url}/api/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'github',
+            passphrase,
+            target: { repository: 'me/backups', branch: 'main', folder: '', token: 'ghp_test' },
+          }),
+        });
+      expect((await save('first secret')).status).toBe(200);
+      expect((await save('')).status).toBe(200);
+      expect(JSON.parse(readFileSync(syncFile, 'utf8')).passphrase).toBe('first secret');
+      expect((await save('second secret')).status).toBe(200);
+      expect(JSON.parse(readFileSync(syncFile, 'utf8')).passphrase).toBe('second secret');
+    } finally {
+      await stopDashboard(child);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 25_000);
 
 type McpScenario = 'dashboard' | 'plain' | 'unavailable';
 

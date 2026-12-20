@@ -16,6 +16,7 @@ import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {agentStats} from '../../extensions/shared/agent-snapshot.ts';
 
 import {
     appendTrim2Stat,
@@ -24,26 +25,18 @@ import {
     clearRtkAdoptionCache,
     co2Grams,
     co2GramsFor,
-    displayModelId,
-    foldModelsByLabel,
-    importSessionTokens,
-    ingestSessionRow,
     ledgerPath,
-    markReset,
-    newSessionAccum,
     priceFor,
-    readResetWatermark,
     readRtkAdoption,
     readTrim2Stats,
     readUsage,
-    RECENT_LIMIT,
+    sessionJsonlFiles,
     usdCost,
 } from '../../extensions/shared/usage-ledger.ts';
 import {
     clearUsageDb,
     maybeScheduledBackup,
     readBackupSchedule,
-    readUsageDb,
     reparseGuardReport,
     syncUsageDb,
     usageDbPath,
@@ -65,8 +58,13 @@ import {resetCounts, resetStatistics} from '../../cli/reset.ts';
 import {convertUsd, formatCurrency, FX_SNAPSHOT_RATES} from '../../cli/currency.ts';
 import {offsetFrom} from '../../cli/dashboard.ts';
 import {FX_SNAPSHOT} from '../../dashboard/app/src/lib/format.ts';
-import {hasSqlite} from '../helpers/env.ts';
+import {cliEnv, hasSqlite} from '../helpers/env.ts';
 import {sessionPath, writeQuotaDb, writeSessionFixture, writeUsageStore} from '../helpers/omp-fixture.ts';
+
+/** One answer from usage.db, so a sync test asserts what the store holds. */
+function stored(sql: string): string {
+  return sqliteRead(usageDbPath(), sql).trim();
+}
 
 // Shared by the currency CLI tests and the dashboard currency server test.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -82,11 +80,10 @@ const SOURCE_ENV: ReadonlyArray<[string, string]> = [
 
 function sandbox(): { dir: string; cleanup: () => void } {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-backups-'));
-  const keys = ['TERSIO_USAGE_DB', 'TERSIO_USAGE_FILE', 'TERSIO_RESET_FILE', 'TERSIO_HOME', 'TERSIO_SESSIONS_DIR', ...SOURCE_ENV.map(([key]) => key)] as const;
+  const keys = ['TERSIO_USAGE_DB', 'TERSIO_USAGE_FILE', 'TERSIO_HOME', 'TERSIO_SESSIONS_DIR', ...SOURCE_ENV.map(([key]) => key)] as const;
   const prev = new Map<string, string | undefined>(keys.map((key) => [key, process.env[key]]));
   process.env.TERSIO_USAGE_DB = path.join(dir, 'usage.db');
   process.env.TERSIO_USAGE_FILE = path.join(dir, 'usage.jsonl');
-  process.env.TERSIO_RESET_FILE = path.join(dir, 'reset.json');
   process.env.TERSIO_SESSIONS_DIR = path.join(dir, 'sessions');
   // Without this the schedule tests read the real ~/.tersio/settings.json.
   process.env.TERSIO_HOME = dir;
@@ -104,15 +101,12 @@ function sandbox(): { dir: string; cleanup: () => void } {
   };
 }
 
-test('a reset clears the ledger and writes the watermark the views read', () => {
+test('a reset clears the ledger and the Trim-2 stats', () => {
   const box = sandbox();
   const prevFile = process.env.TERSIO_USAGE_FILE;
-  const prevReset = process.env.TERSIO_RESET_FILE;
   try {
     const ledger = path.join(box.dir, 'usage.jsonl');
-    const marker = path.join(box.dir, 'reset.json');
     process.env.TERSIO_USAGE_FILE = ledger;
-    process.env.TERSIO_RESET_FILE = marker;
     writeFileSync(ledger, '{"ts":1,"kind":"command","detail":"x"}\n{"ts":2,"kind":"toggle","detail":"y"}\n', 'utf8');
 
     expect(resetCounts().rows).toBe(2);
@@ -123,7 +117,6 @@ test('a reset clears the ledger and writes the watermark the views read', () => 
 
     expect(done.rows).toBe(2);
     expect(existsSync(ledger), 'the ledger is emptied, not left behind').toBe(false);
-    expect(readResetWatermark(), 'the watermark is what the views read').toBe(done.ts);
     expect(resetCounts().rows).toBe(0);
     expect(existsSync(trim2File)).toBe(false);
     expect(readTrim2Stats()).toEqual({
@@ -136,8 +129,6 @@ test('a reset clears the ledger and writes the watermark the views read', () => 
   } finally {
     if (prevFile === undefined) delete process.env.TERSIO_USAGE_FILE;
     else process.env.TERSIO_USAGE_FILE = prevFile;
-    if (prevReset === undefined) delete process.env.TERSIO_RESET_FILE;
-    else process.env.TERSIO_RESET_FILE = prevReset;
     box.cleanup();
   }
 });
@@ -159,7 +150,6 @@ test.each(['EPERM', 'EACCES'])('reset reports %s deleting Trim-2 without deletin
     expect(readFileSync(ledger, 'utf8')).toContain('"detail":"x"');
     expect(readFileSync(trim2, 'utf8')).toBe('pi 17\n');
     expect(readFileSync(process.env.TERSIO_USAGE_DB!, 'utf8')).toBe('current');
-    expect(existsSync(process.env.TERSIO_RESET_FILE!)).toBe(false);
   } finally {
     spy.mockRestore();
     box.cleanup();
@@ -170,9 +160,7 @@ test('reset succeeds when the Trim-2 ledger is absent', () => {
   const box = sandbox();
   try {
     expect(existsSync(`${process.env.TERSIO_USAGE_FILE!}.trim2`)).toBe(false);
-    const done = resetStatistics();
-    expect(done.rows).toBe(0);
-    expect(readResetWatermark()).toBe(done.ts);
+    expect(resetStatistics().rows).toBe(0);
   } finally {
     box.cleanup();
   }
@@ -201,14 +189,82 @@ test.skipIf(!hasSqlite())('a restore puts a readable snapshot back over the live
       'utf8',
     );
     expect(syncUsageDb()).toBe(true);
-    expect(readUsageDb()?.tokens.messages).toBe(1);
+    expect(stored('SELECT count(*) FROM messages;')).toBe('1');
     // What the dashboard's "Backup now" does, over a db that already has rows.
     const made = createDataBackup();
     expect(clearUsageDb()).toBe(1);
-    expect(readUsageDb()?.tokens.messages ?? 0).toBe(0);
+    // The dashboard's reader over this store: a reset hides the rows it holds.
+    process.env.TERSIO_AGENT_STATS_DB = usageDbPath();
+    expect(readAgentStats('all', 'summary').overall.requests).toBe(0);
     // The snapshot predates the reset marker, so restoring it brings the rows back into view.
     expect(restoreDataBackup(made.name)).toBe(true);
-    expect(readUsageDb()?.tokens.messages).toBe(1);
+    expect(readAgentStats('all', 'summary').overall.requests).toBe(1);
+  } finally {
+    cleanup();
+  }
+});
+
+// A built snapshot is reused while the store is unchanged, so the due sync has to run before that lookup or new
+// transcript rows never reach a report.
+test.skipIf(!hasSqlite())('a cached snapshot never hides rows a due sync imports', () => {
+  const { cleanup } = sandbox();
+  try {
+    rmSync(usageDbPath(), { force: true });
+    mkdirSync(process.env.TERSIO_SESSIONS_DIR!, { recursive: true });
+    const row = (id: string, ms: number): string =>
+      JSON.stringify({
+        timestamp: new Date(ms).toISOString(),
+        type: 'message',
+        id,
+        message: { role: 'assistant', model: 'm', usage: { input: 10, output: 1 } },
+      });
+    process.env.TERSIO_AGENT_STATS_DB = usageDbPath();
+    const start = Date.UTC(2026, 8, 1, 10);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(start);
+      writeFileSync(path.join(process.env.TERSIO_SESSIONS_DIR!, 'a.jsonl'), `${row('a', start)}\n`, 'utf8');
+      expect(agentStats('all', 'summary').overall.requests).toBe(1);
+      writeFileSync(path.join(process.env.TERSIO_SESSIONS_DIR!, 'b.jsonl'), `${row('b', start + 1000)}\n`, 'utf8');
+      // Past the 60 s sync throttle and the 30 s memo, inside the cache's own age limit.
+      vi.setSystemTime(start + 90_000);
+      expect(agentStats('all', 'summary').overall.requests).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+// The files row took the transcript's real mtime in the first chunk: a sync cut off before the last chunk left that
+// mtime beside part of the rows, and every later sync skipped the file as unchanged.
+test.skipIf(!hasSqlite())('a sync that fails partway through a file re-reads that file next time', () => {
+  const { cleanup } = sandbox();
+  try {
+    rmSync(usageDbPath(), { force: true });
+    mkdirSync(process.env.TERSIO_SESSIONS_DIR!, { recursive: true });
+    const row = (id: string, ms: number): string =>
+      JSON.stringify({
+        timestamp: new Date(ms).toISOString(),
+        type: 'message',
+        id,
+        message: { role: 'assistant', model: 'm', usage: { input: 10, output: 1 } },
+      });
+    // A first sync with a changed file writes the backfill markers, so the next sync does not re-read everything anyway.
+    writeFileSync(path.join(process.env.TERSIO_SESSIONS_DIR!, 'a.jsonl'), `${row('a', Date.UTC(2026, 7, 1))}\n`, 'utf8');
+    expect(syncUsageDb()).toBe(true);
+    sqliteExec(
+      usageDbPath(),
+      "CREATE TRIGGER boom BEFORE INSERT ON messages WHEN NEW.id = 'm999' BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+    );
+    // Enough rows to span several 100KB chunks, so the failing row sits in the last one.
+    const lines = Array.from({ length: 1000 }, (_, i) => row(`m${i}`, Date.UTC(2026, 8, 1) + i * 1000));
+    writeFileSync(path.join(process.env.TERSIO_SESSIONS_DIR!, 's.jsonl'), `${lines.join('\n')}\n`, 'utf8');
+    expect(syncUsageDb(), 'the last chunk fails').toBe(false);
+    sqliteExec(usageDbPath(), 'DROP TRIGGER boom;');
+    expect(syncUsageDb()).toBe(true);
+    expect(sqliteRead(usageDbPath(), 'SELECT count(*) FROM messages;').trim()).toBe('1001');
   } finally {
     cleanup();
   }
@@ -340,38 +396,22 @@ test('daily takes a snapshot after a day; weekly and monthly leave a two-day-old
 
 // --- usage-hosts: one mirror over every agent Tersio reads, omp and pi plus both OpenCode shapes. ---
 
-/** Pure ingest needs no disk, only the absence of a reset marker. */
-function withNoReset(fn: () => void): void {
-  const prev = process.env.TERSIO_RESET_FILE;
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-reset-'));
-  process.env.TERSIO_RESET_FILE = path.join(dir, 'reset.json');
-  try {
-    fn();
-  } finally {
-    if (prev === undefined) delete process.env.TERSIO_RESET_FILE;
-    else process.env.TERSIO_RESET_FILE = prev;
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 const HOME_KEYS = [
   'HOME',
   'USERPROFILE',
   'TERSIO_USAGE_DB',
   'TERSIO_OPENCODE_DIR',
   'TERSIO_OPENCODE_DB',
-  'TERSIO_RESET_FILE',
   'TERSIO_SESSIONS_DIR',
 ] as const;
 
-/** A fixture home: HOME picks the transcript dirs and reset watermark the override vars point at. */
+/** A fixture home: HOME picks the transcript dirs the override vars point at. */
 function withHome(dir: string, fn: () => void): void {
   const prev = new Map<string, string | undefined>(HOME_KEYS.map((key) => [key, process.env[key]]));
   process.env.HOME = dir;
   process.env.USERPROFILE = dir;
   delete process.env.TERSIO_SESSIONS_DIR;
   process.env.TERSIO_USAGE_DB = path.join(dir, 'usage.db');
-  process.env.TERSIO_RESET_FILE = path.join(dir, 'reset.json');
   process.env.TERSIO_OPENCODE_DIR = path.join(dir, 'opencode', 'message');
   process.env.TERSIO_OPENCODE_DB = path.join(dir, 'opencode', 'opencode.db');
   try {
@@ -469,21 +509,19 @@ test.skipIf(!hasSqlite())('the store records every agent Tersio can read', () =>
       process.env.TERSIO_PRICES_FILE = path.join(dir, 'missing-prices.json');
       process.env.TERSIO_PRICES_OVERRIDE_FILE = path.join(dir, 'missing-prices.local.json');
       expect(syncUsageDb()).toBe(true);
-      const stored = readUsageDb();
-      expect(stored, 'sync wrote a store').not.toBeNull();
-      // byHost is model -> host, so each host shows up as a second-level key.
-      const byHost = stored!.tokens.byHost;
-      expect(stored!.tokens.byHost['claude-opus-4']?.omp?.output).toBe(50);
-      expect(stored!.tokens.byHost['gpt-5']?.pi?.output).toBe(5);
+      // Output per model and host, so each host shows up apart.
+      const byHost = new Map(
+        stored('SELECT model, h, SUM(o) FROM messages GROUP BY model, h;')
+          .split('\n')
+          .map((line) => line.split('\t'))
+          .map(([model, host, output]) => [`${model} ${host}`, Number(output)]),
+      );
+      expect(byHost.get('claude-opus-4 omp')).toBe(50);
+      expect(byHost.get('gpt-5 pi')).toBe(5);
       // OpenCode reports under both on-disk shapes, the JSON tree and the v2 sqlite rows.
-      const ocModels = Object.keys(byHost)
-        .filter((model) => model.startsWith('opencode/'))
-        .toSorted();
-      expect(ocModels).toEqual(['opencode/deepseek/deepseek-v4.1-flash', 'opencode/kimi/kimi-k2.5']);
-      expect(byHost['opencode/deepseek/deepseek-v4.1-flash']?.opencode?.output).toBe(20);
-      expect(byHost['opencode/kimi/kimi-k2.5']?.opencode?.output).toBe(25);
-      const names = new Set(Object.values(byHost).flatMap((hosts) => Object.keys(hosts)));
-      expect([...names].toSorted()).toEqual(['omp', 'opencode', 'pi']);
+      expect(byHost.get('opencode/deepseek/deepseek-v4.1-flash opencode')).toBe(20);
+      expect(byHost.get('opencode/kimi/kimi-k2.5 opencode')).toBe(25);
+      expect(stored('SELECT DISTINCT h FROM messages ORDER BY h;')).toBe('omp\nopencode\npi');
       process.env.TERSIO_AGENT_STATS_DB = process.env.TERSIO_USAGE_DB!;
       const stats = readAgentStats('all', 'requests');
       expect(stats.overall.unpricedRequests).toBe(3);
@@ -568,7 +606,7 @@ test.skipIf(!hasSqlite())(
         expect(sqliteRead(db, 'SELECT COUNT(*) FROM messages WHERE usd=0;').trim()).toBe('1');
         expect(sqliteRead(db, "SELECT usd_estimated FROM messages WHERE id='known';").trim()).toBe('1');
         expect(sqliteRead(db, "SELECT usd_estimated FROM messages WHERE id='zero';").trim()).toBe('0');
-        expect(readUsageDb()?.tokens.costMeasured).toBe(0);
+        expect(Number(stored('SELECT TOTAL(usd) FROM messages WHERE usd_estimated = 0;'))).toBe(0);
       });
     } finally {
       for (const [key, value] of previous) {
@@ -726,35 +764,6 @@ test.skipIf(!hasSqlite())('a tool call keeps its argument and result sizes and i
   }
 });
 
-test('the recent list stays bounded when the store holds far more', () => {
-  // Ingest is pure, so this runs without sqlite3 and without touching the disk.
-  withNoReset(() => {
-    const accum = newSessionAccum();
-    const floor = 1_000_000;
-    for (let i = 0; i < RECENT_LIMIT * 4; i += 1) {
-      ingestSessionRow(accum, 'claude-opus-4', { input: 1, output: 1 }, floor + i);
-    }
-    expect(accum.recent).toHaveLength(RECENT_LIMIT);
-    // The newest rows are the ones kept, and the oldest held row is the floor of the window.
-    expect(accum.recent.at(-1)!.t).toBe(floor + RECENT_LIMIT * 4 - 1);
-    expect(accum.recentFloor).toBe(floor + RECENT_LIMIT * 3);
-    // The aggregate still counts every row, bounded or not.
-    expect(accum.messages).toBe(RECENT_LIMIT * 4);
-  });
-});
-
-test('an older row never displaces a newer one once the list is full', () => {
-  withNoReset(() => {
-    const accum = newSessionAccum();
-    for (let i = 0; i < RECENT_LIMIT; i += 1)
-      ingestSessionRow(accum, 'claude-opus-4', { input: 1, output: 1 }, 2_000_000 + i);
-    ingestSessionRow(accum, 'claude-opus-4', { input: 1, output: 1 }, 1);
-    expect(accum.recent).toHaveLength(RECENT_LIMIT);
-    expect(accum.recentFloor).toBe(2_000_000);
-    expect(accum.recent.at(-1)!.t).toBe(2_000_000 + RECENT_LIMIT - 1);
-  });
-});
-
 // OpenCode records the first token in `time.streamed`, which is the only latency the page can show for it.
 test.skipIf(!hasSqlite())('OpenCode first-token latency reaches the store', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-ttft-'));
@@ -778,47 +787,18 @@ test.skipIf(!hasSqlite())('OpenCode first-token latency reaches the store', () =
 
     withHome(dir, () => {
       expect(syncUsageDb()).toBe(true);
-      const row = readUsageDb()!.tokens.recent.find((r) => r.m.startsWith('opencode/deepseek/'));
-      expect(row, 'the OpenCode row reached the store').toBeDefined();
-      expect(row!.tf, 'first-token latency is the streamed gap, not the whole duration').toBe(1200);
-      expect(row!.d, 'duration stays its own measure').toBe(4000);
+      const [tf, d] = stored("SELECT tf, d FROM messages WHERE model LIKE 'opencode/deepseek/%';").split('\t').map(Number);
+      expect(tf, 'first-token latency is the streamed gap, not the whole duration').toBe(1200);
+      expect(d, 'duration stays its own measure').toBe(4000);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-// pi writes no `ttft`; omp does. Ingest must carry whichever the host recorded, and null when neither did.
-test('ingest carries first-token latency only when the host recorded one', () => {
-  withNoReset(() => {
-    const accum = newSessionAccum();
-    const base = 3_000_000;
-    ingestSessionRow(
-      accum,
-      'claude-opus-4',
-      { input: 1, output: 1 },
-      base,
-      5000,
-      undefined,
-      undefined,
-      'omp',
-      'a',
-      'main',
-      1234,
-    );
-    ingestSessionRow(accum, 'gpt-5', { input: 1, output: 1 }, base + 1, 6000, undefined, undefined, 'pi', 'b', 'main');
-    const byId = new Map(accum.recent.map((r) => [r.id, r]));
-    expect(byId.get('a')!.tf, 'a recorded latency is kept').toBe(1234);
-    expect(byId.get('a')!.d, 'duration stays separate from latency').toBe(5000);
-    expect(byId.get('b')!.tf, 'an absent latency stays null, never zero').toBeUndefined();
-  });
-});
-
 // --- usage-ledger ---------------------------------------------------------
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tersio-ledger-'));
 process.env.TERSIO_USAGE_FILE = path.join(dir, 'usage.jsonl');
-// Keep the host's real reset watermark (if any) out of these tests.
-process.env.TERSIO_RESET_FILE = path.join(dir, 'reset.json');
 test('ledger starts empty when the file is missing', () => {
   expect(ledgerPath()).toBe(process.env.TERSIO_USAGE_FILE);
   expect(readUsage()).toEqual([]);
@@ -852,63 +832,6 @@ test('clearUsageLedger removes the file and returns rows cleared', async () => {
   expect(clearUsageLedger()).toBe(0);
 });
 
-test('reset watermark defaults to 0, writes and reads back', async () => {
-  const {
-    resetMarkerPath,
-    readResetWatermark: readWatermark,
-    markReset: writeWatermark,
-  } = await import('../../extensions/shared/usage-ledger.ts');
-  expect(fs.existsSync(resetMarkerPath())).toBe(false);
-  expect(readWatermark()).toBe(0);
-  const ts = writeWatermark();
-  expect(readWatermark()).toBe(ts);
-  expect(fs.readFileSync(resetMarkerPath(), 'utf8')).toMatch(/"ts":\d+/);
-});
-
-test('session stats honor the reset watermark without touching transcripts', async () => {
-  const mod = await import('../../extensions/shared/usage-ledger.ts');
-  const sessions = path.join(dir, 'sessions');
-  fs.mkdirSync(sessions, { recursive: true });
-  const now = Date.now();
-  const row = (iso: string) =>
-    JSON.stringify({
-      timestamp: iso,
-      message: { role: 'assistant', model: 'm-test', usage: { input: 100, output: 10 }, content: [] },
-    }) + '\n';
-  fs.writeFileSync(
-    path.join(sessions, 's.jsonl'),
-    [
-      row(new Date(now - 60_000).toISOString()), // before watermark
-      row(new Date(now + 60_000).toISOString()), // after watermark
-      JSON.stringify({ message: { role: 'assistant', model: 'm-test', usage: { input: 500, output: 5 } } }), // no timestamp
-    ].join('\n'),
-    'utf8',
-  );
-  const prevSessions = process.env.TERSIO_SESSIONS_DIR;
-  const prevReset = process.env.TERSIO_RESET_FILE;
-  process.env.TERSIO_SESSIONS_DIR = sessions;
-  try {
-    process.env.TERSIO_RESET_FILE = path.join(dir, 'no-marker.json');
-    const unfiltered = mod.importSessionTokens();
-    expect(unfiltered.messages).toBe(3);
-    expect(unfiltered.totals.input).toBe(700);
-
-    process.env.TERSIO_RESET_FILE = path.join(dir, 'stats-reset.json');
-    mod.markReset(now);
-    const filtered = mod.importSessionTokens();
-    expect(filtered.messages, 'only post-watermark rows count').toBe(1);
-    expect(filtered.totals.input).toBe(100);
-    expect(filtered.totals.output).toBe(10);
-    // The host-owned transcript file is untouched.
-    expect(fs.existsSync(path.join(sessions, 's.jsonl'))).toBe(true);
-  } finally {
-    if (prevSessions === undefined) delete process.env.TERSIO_SESSIONS_DIR;
-    else process.env.TERSIO_SESSIONS_DIR = prevSessions;
-    if (prevReset === undefined) delete process.env.TERSIO_RESET_FILE;
-    else process.env.TERSIO_RESET_FILE = prevReset;
-  }
-});
-
 // --- usage-store ----------------------------------------------------------
 function withEnv(dir: string, fn: () => void): void {
   const env: Record<string, string> = {
@@ -916,7 +839,6 @@ function withEnv(dir: string, fn: () => void): void {
     TERSIO_USAGE_DB: path.join(dir, 'usage.db'),
     TERSIO_USAGE_FILE: path.join(dir, 'usage.jsonl'),
     TERSIO_SESSIONS_DIR: path.join(dir, 'sessions'),
-    TERSIO_RESET_FILE: path.join(dir, 'reset.json'),
   };
   for (const [key, name] of SOURCE_ENV) env[key] = path.join(dir, name);
   const prev = new Map(Object.keys(env).map((key) => [key, process.env[key]]));
@@ -944,17 +866,6 @@ function seedSessions(dir: string): void {
   );
 }
 
-test('missing usage db reads null without throwing', () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-usage-db-'));
-  try {
-    withEnv(dir, () => {
-      expect(readUsageDb()).toBe(null);
-    });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test.skipIf(!hasSqlite())('usage-store fixtures isolate retention and snapshot sources', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-usage-isolation-'));
   const home = path.join(dir, 'home');
@@ -974,7 +885,7 @@ test.skipIf(!hasSqlite())('usage-store fixtures isolate retention and snapshot s
       writeFileSync(path.join(process.env.TERSIO_SESSIONS_DIR!, 's.jsonl'), `${JSON.stringify(row)}\n`, 'utf8');
       expect(syncUsageDb()).toBe(true);
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(1);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('1');
       expect(
         dataSources()
           .map((source) => source.source)
@@ -986,7 +897,7 @@ test.skipIf(!hasSqlite())('usage-store fixtures isolate retention and snapshot s
       );
       writeFileSync(path.join(fixture, 'settings.json'), '{"retentionDays":7}', 'utf8');
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(0);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('0');
     });
     expect(process.env.TERSIO_HOME).toBe(home);
     expect(existsSync(path.join(home, 'backups'))).toBe(false);
@@ -1006,26 +917,13 @@ test.skipIf(!hasSqlite())('sync persists folded model rows and reads them back',
       seedSessions(dir);
       expect(usageDbPath()).toBe(process.env.TERSIO_USAGE_DB);
       expect(syncUsageDb()).toBe(true);
-      const stored = readUsageDb();
-      expect(stored).toBeTruthy();
-      expect(Object.keys(stored.tokens.byModel)).toEqual(['deepseek-v4.1-flash']);
-      expect(stored.tokens.byModel['deepseek-v4.1-flash']).toEqual({
-        input: 300,
-        output: 30,
-        cacheRead: 50,
-        cacheWrite: 0,
-      });
-      expect(stored.tokens.messages).toBe(2);
-      expect(stored.tokens.recent.length).toBe(2);
-      expect(stored.tokens.byTool).toEqual({ read: 1 });
-      expect(stored.syncedAt > 0).toBeTruthy();
+      expect(stored('SELECT model, SUM(i), SUM(o), SUM(cr), SUM(cw), count(*) FROM messages GROUP BY model;')).toBe(
+        'deepseek-v4.1-flash\t300\t30\t50\t0\t2',
+      );
+      expect(stored("SELECT tools FROM messages WHERE tools <> '[]';")).toBe('["read"]');
+      expect(Number(stored("SELECT v FROM meta WHERE k = 'last_sync';"))).toBeGreaterThan(0);
       // Second sync is a no-op (mtime+size ledger matches).
       expect(syncUsageDb()).toBe(true);
-      // Reset watermark filters the stored view without touching the file.
-      markReset(Date.parse('2026-09-01T10:30:00.000Z'));
-      const filtered = readUsageDb();
-      expect(filtered?.tokens.messages).toBe(1);
-      expect(existsSync(process.env.TERSIO_USAGE_DB!)).toBe(true);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1038,12 +936,10 @@ test.skipIf(!hasSqlite())('sync keeps rows for deleted transcripts', () => {
     withEnv(dir, () => {
       seedSessions(dir);
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(2);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('2');
       rmSync(path.join(dir, 'sessions', 's.jsonl'));
       expect(syncUsageDb()).toBe(true);
-      const stored = readUsageDb();
-      expect(stored?.tokens.messages).toBe(2);
-      expect(Object.keys(stored?.tokens.byModel ?? {})).toEqual(['deepseek-v4.1-flash']);
+      expect(stored('SELECT model, count(*) FROM messages GROUP BY model;')).toBe('deepseek-v4.1-flash\t2');
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1066,17 +962,17 @@ test.skipIf(!hasSqlite())('migration guard restores the backup when transcripts 
         );
       }
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(6);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('6');
       sqliteExec(process.env.TERSIO_USAGE_DB!, "UPDATE meta SET v='__old__' WHERE k='parser_version';");
       rmSync(path.join(dir, 'sessions', 'a.jsonl'));
       rmSync(path.join(dir, 'sessions', 'b.jsonl'));
       // Nothing is wiped, so nothing needs restoring: the rows for the vanished transcripts stay.
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(6);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('6');
       expect(reparseGuardReport()).toBe(null);
       process.env.TERSIO_FORCE_REPARSE = '1';
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(2);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('2');
       expect(sqliteRead(process.env.TERSIO_USAGE_DB!, 'PRAGMA freelist_count;').trim()).toBe('0');
     });
   } finally {
@@ -1103,14 +999,14 @@ test.skipIf(!hasSqlite())('a store from a newer tersio keeps its rows instead of
         );
       }
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(6);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('6');
       const backupsBefore = listDataBackups().length;
       // A newer tersio wrote the store; this build cannot migrate it forward.
       sqliteExec(db, "UPDATE meta SET v='99' WHERE k='parser_version';");
       rmSync(path.join(dir, 'sessions', 'a.jsonl'));
       rmSync(path.join(dir, 'sessions', 'b.jsonl'));
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(6);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('6');
       expect(reparseGuardReport()).toMatch(/written by a newer tersio/);
       // No backup was taken and none was restored: the wipe path never ran.
       expect(listDataBackups().length).toBe(backupsBefore);
@@ -1118,7 +1014,7 @@ test.skipIf(!hasSqlite())('a store from a newer tersio keeps its rows instead of
       // The force switch still accepts the loss on demand.
       process.env.TERSIO_FORCE_REPARSE = '1';
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(2);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('2');
     });
   } finally {
     if (prevForce === undefined) delete process.env.TERSIO_FORCE_REPARSE;
@@ -1158,7 +1054,7 @@ test.skipIf(!hasSqlite())('v9 databases migrate in place without re-parsing tran
       );
       rmSync(file);
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(2);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('2');
       expect(reparseGuardReport()).toBe(null);
       const schema = sqliteRead(db, "SELECT sql FROM sqlite_master WHERE name='messages';");
       expect(schema).toMatch(/file_id/);
@@ -1196,7 +1092,7 @@ test.skipIf(!hasSqlite())('v10 databases gain the id column without re-parsing',
       );
       rmSync(file);
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(1);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('1');
       const cols = sqliteRead(db, 'PRAGMA table_info(messages);');
       expect(cols).toMatch(/\tid\t/);
       expect(reparseGuardReport()).toBe(null);
@@ -1240,18 +1136,18 @@ test.skipIf(!hasSqlite())('v12 databases gain the ttft column and backfill it fr
       const latencies = sqliteRead(db, 'SELECT CAST(tf AS INTEGER) FROM messages;').trim();
       expect(latencies).toBe('900');
       // No row is lost and the guard never trips: the ALTER moves nothing.
-      expect(readUsageDb()?.tokens.messages).toBe(1);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('1');
       expect(reparseGuardReport()).toBe(null);
       // The marker closes the window, so the next sync does not re-read the transcript again.
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(1);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('1');
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('usageDbPath migrates the legacy plugins copy into ~/.tersio', () => {
+test('usageDbPath migrates the legacy plugins copy into ~/.tersio', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-home-'));
   const prevHome = process.env.HOME;
   const prevProfile = process.env.USERPROFILE;
@@ -1263,7 +1159,10 @@ test('usageDbPath migrates the legacy plugins copy into ~/.tersio', () => {
     const legacy = path.join(home, '.omp', 'plugins', 'tersio-usage.db');
     mkdirSync(path.dirname(legacy), { recursive: true });
     writeFileSync(legacy, 'seed', 'utf8');
-    expect(usageDbPath()).toBe(path.join(home, '.tersio', 'usage.db'));
+    // Fresh modules on purpose: the move happens once per process, and earlier tests in this file already used the data home.
+    vi.resetModules();
+    const fresh = await import('../../extensions/shared/usage-store.ts');
+    expect(fresh.usageDbPath()).toBe(path.join(home, '.tersio', 'usage.db'));
     expect(existsSync(path.join(home, '.tersio', 'usage.db'))).toBe(true);
     expect(existsSync(legacy)).toBe(false);
   } finally {
@@ -1308,10 +1207,10 @@ test.skipIf(!hasSqlite())('clearUsageDb hides the rows and keeps the store file'
     withEnv(dir, () => {
       seedSessions(dir);
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBeGreaterThan(0);
+      expect(Number(stored('SELECT count(*) FROM messages;'))).toBeGreaterThan(0);
       expect(clearUsageDb()).toBe(1);
       expect(existsSync(process.env.TERSIO_USAGE_DB!), 'the rows are kept, so the file stays').toBe(true);
-      expect(readUsageDb()?.tokens.messages ?? 0).toBe(0);
+      expect(readAgentStats('all', 'summary').overall.requests, 'the dashboard no longer counts them').toBe(0);
       const kept = sqliteRead(process.env.TERSIO_USAGE_DB!, 'SELECT COUNT(*) FROM messages;');
       expect(Number(kept.trim())).toBeGreaterThan(0);
     });
@@ -1335,7 +1234,7 @@ test.skipIf(!hasSqlite())('a parser bump keeps rows whose transcript rotated awa
       expect(syncUsageDb()).toBe(true);
       const after = Number(sqliteRead(process.env.TERSIO_USAGE_DB!, 'SELECT COUNT(*) FROM messages;').trim());
       expect(after, 'rotation is not a reason to lose history').toBe(before);
-      expect(readUsageDb()?.tokens.messages).toBeGreaterThan(0);
+      expect(Number(stored('SELECT count(*) FROM messages;'))).toBeGreaterThan(0);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1440,7 +1339,7 @@ test.skipIf(!hasSqlite())('Codex fallback migration keeps unknown costs unpriced
       expect(requests.get('priced-codex')?.unpriced).toBe(false);
       expect(requests.get('legacy-codex')?.unpriced).toBe(true);
       expect(requests.get('rotated-host-cost')?.costUsd).toBe(0.25);
-      expect(readUsageDb()?.tokens.costMeasured).toBeCloseTo(0.25, 12);
+      expect(Number(stored('SELECT TOTAL(usd) FROM messages WHERE usd_estimated = 0;'))).toBeCloseTo(0.25, 12);
     });
   } finally {
     for (const [key, value] of previous) {
@@ -1451,9 +1350,7 @@ test.skipIf(!hasSqlite())('Codex fallback migration keeps unknown costs unpriced
   }
 });
 
-// --- usage-tokens: fixture rows use 2026-09-01 timestamps; keep the host reset watermark out. ---
-process.env.TERSIO_RESET_FILE = path.join(os.tmpdir(), 'tersio-tests-no-reset-marker.json');
-if (existsSync(process.env.TERSIO_RESET_FILE)) rmSync(process.env.TERSIO_RESET_FILE);
+// --- usage-tokens: fixture rows use 2026-09-01 timestamps. ---
 
 function fixtureDir(): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-sessions-'));
@@ -1472,54 +1369,20 @@ function fixtureDir(): string {
   return dir;
 }
 
-test('importer aggregates assistant usage by model and day, skips the rest', () => {
+test.skipIf(!hasSqlite())('sync stores each assistant row and skips the rest', () => {
   const dir = fixtureDir();
-  const prev = process.env.TERSIO_SESSIONS_DIR;
-  process.env.TERSIO_SESSIONS_DIR = dir;
   try {
-    const s = importSessionTokens();
-    expect(s.byModel['claude-sonnet-5']).toEqual({ input: 1000, output: 200, cacheRead: 500, cacheWrite: 125 });
-    expect(s.byDay['2026-09-01']).toEqual({ input: 1000, output: 200, cacheRead: 500, cacheWrite: 125 });
-    expect(s.byDay['2026-09-02']).toEqual({ input: 100, output: 10, cacheRead: 0, cacheWrite: 0 });
-    expect(s.byDayModel['2026-09-01']).toEqual({ 'claude-sonnet-5': 1825 });
-    expect(s.byDayModel['2026-09-02']).toEqual({ 'mystery-model-9': 110 });
-    expect(s.byModelMessages).toEqual({ 'claude-sonnet-5': 1, 'mystery-model-9': 1 });
-    expect(s.recent).toEqual([
-      {
-        m: 'mystery-model-9',
-        i: 100,
-        o: 10,
-        t: Date.parse('2026-09-02T10:01:00.000Z'),
-        d: undefined,
-        h: 'pi',
-        cr: 0,
-        cw: 0,
-        usd: undefined,
-        st: 'completed',
-        code: undefined,
-        note: undefined,
-        id: 'b',
-      },
-      {
-        m: 'claude-sonnet-5',
-        i: 1000,
-        o: 200,
-        t: Date.parse('2026-09-01T10:01:00.000Z'),
-        d: 4200,
-        h: 'pi',
-        cr: 500,
-        cw: 125,
-        usd: 0.012,
-        st: 'completed',
-        code: undefined,
-        note: undefined,
-        id: 'a',
-      },
-    ]);
-    expect(s.costMeasured).toBe(0.012);
+    withEnv(dir, () => {
+      process.env.TERSIO_SESSIONS_DIR = dir;
+      expect(syncUsageDb()).toBe(true);
+      expect(stored('SELECT id, model, i, o, cr, cw, CAST(t AS INTEGER), d, usd, usd_estimated, st, h FROM messages ORDER BY t;')).toBe(
+        [
+          `a\tclaude-sonnet-5\t1000\t200\t500\t125\t${Date.parse('2026-09-01T10:01:00.000Z')}\t4200\t0.012\t0\tcompleted\tpi`,
+          `b\tmystery-model-9\t100\t10\t0\t0\t${Date.parse('2026-09-02T10:01:00.000Z')}\t\t\t0\tcompleted\tpi`,
+        ].join('\n'),
+      );
+    });
   } finally {
-    if (prev === undefined) delete process.env.TERSIO_SESSIONS_DIR;
-    else process.env.TERSIO_SESSIONS_DIR = prev;
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -1726,10 +1589,11 @@ test("adoption reads pi's message-shape bash calls and never double-counts", () 
   }
 });
 
-test('carries measured cost and run status through to recent rows', () => {
+test.skipIf(!hasSqlite())('carries measured cost and run status through to stored rows', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-status-'));
+  mkdirSync(path.join(dir, 'sessions'));
   writeFileSync(
-    path.join(dir, 's.jsonl'),
+    path.join(dir, 'sessions', 's.jsonl'),
     [
       // Real OMP shape: usage.cost is an object with a total; failed runs carry the HTTP errorStatus.
       '{"type":"message","id":"a","timestamp":"2026-09-03T10:00:00.000Z","message":{"role":"assistant","model":"glm-5.3-flash","stopReason":"error","errorStatus":404,"errorMessage":"404 model not found\\nsecond line","usage":{"input":10,"output":2,"cacheRead":0,"cacheWrite":0,"cost":{"input":0.0001,"output":0.0002,"total":0.0003}}}}',
@@ -1738,27 +1602,19 @@ test('carries measured cost and run status through to recent rows', () => {
     ].join('\n') + '\n',
     'utf8',
   );
-  const prev = process.env.TERSIO_SESSIONS_DIR;
-  process.env.TERSIO_SESSIONS_DIR = dir;
   try {
-    const s = importSessionTokens();
-    expect(s.recent.length).toBe(3);
-    const [c, b, a] = s.recent; // newest first
-    expect([a.st, a.code, a.note], 'error keeps its status and first line only').toEqual([
-      'error',
-      404,
-      '404 model not found',
-    ]);
-    expect(a.usd, 'object-shaped usage.cost is read, not skipped').toBe(0.0003);
-    expect([b.st, b.note]).toEqual(['aborted', 'Interrupted by user']);
-    expect(b.usd).toBe(0.000187);
-    expect(c.st, 'toolUse is an ordinary completed turn').toBe('completed');
-    expect(c.usd, 'a recorded zero is a measurement, not a missing value').toBe(0);
-    // The old check required a numeric usage.cost, so object costs never accumulated.
-    expect(Math.abs(s.costMeasured - (0.0003 + 0.000187)) < 1e-12, `costMeasured was ${s.costMeasured}`).toBeTruthy();
+    withEnv(dir, () => {
+      expect(syncUsageDb()).toBe(true);
+      // Real OMP failures keep their HTTP status and only the first line; a recorded zero is a measurement.
+      expect(stored('SELECT id, st, code, note, usd, usd_estimated FROM messages ORDER BY id;')).toBe(
+        [
+          'a\terror\t404\t404 model not found\t0.0003\t0',
+          'b\taborted\t\tInterrupted by user\t0.000187\t0',
+          'c\tcompleted\t\t\t0\t0',
+        ].join('\n'),
+      );
+    });
   } finally {
-    if (prev === undefined) delete process.env.TERSIO_SESSIONS_DIR;
-    else process.env.TERSIO_SESSIONS_DIR = prev;
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -1778,159 +1634,12 @@ test('usdCost flags unpriced models with priced=false', () => {
   }
 });
 
-// One model key answers for every host: a price belongs to the model, not the agent that ran it.
-test('two hosts spelling one model share a single priced key', () => {
-  // A feed of its own: a live-cache tier is machine state, so the assertion would pass or fail by host.
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-hostkey-'));
-  const prevPrices = process.env.TERSIO_PRICES_FILE;
-  process.env.TERSIO_PRICES_FILE = path.join(dir, 'prices.json');
-  writeFileSync(
-    process.env.TERSIO_PRICES_FILE,
-    JSON.stringify({
-      fetchedAt: Date.now(),
-      exact: { 'sail/deepseek-ai/DeepSeek-V4.1-Flash': [0.15, 0.6, 0.003, 0.375] },
-    }),
-    'utf8',
-  );
-  try {
-    const accum = newSessionAccum();
-    const stamp = 1_800_000_000_000; // past both windows; the watermark is out of these tests.
-    for (const [host, model, input] of [
-      ['omp', 'deepseek/deepseek-v4.1-flash', 1000],
-      ['pi', 'deepseek/deepseek-v4.1-flash', 2000],
-    ] as Array<[string, string, number]>) {
-      ingestSessionRow(
-        accum,
-        model,
-        { input, output: 0, cacheRead: 0, cacheWrite: 0 },
-        stamp,
-        undefined,
-        undefined,
-        undefined,
-        host,
-      );
-    }
-    ingestSessionRow(
-      accum,
-      'opencode/opencode/longcat-2.5-preview',
-      { input: 10, output: 1, cacheRead: 0, cacheWrite: 0 },
-      stamp,
-      undefined,
-      undefined,
-      undefined,
-      'opencode',
-    );
-
-    const keys = Object.keys(accum.byModel).toSorted();
-    // Three rows across three hosts fold to two models, not three: the model is the key.
-    expect(keys).toEqual(['deepseek/deepseek-v4.1-flash', 'opencode/opencode/longcat-2.5-preview']);
-    expect(accum.byModel['deepseek/deepseek-v4.1-flash'].input).toBe(3000);
-    // The per-host split survives the fold, so a report can still attribute tokens to an agent.
-    expect(Object.keys(accum.byHost['deepseek/deepseek-v4.1-flash'] ?? {}).toSorted()).toEqual(['omp', 'pi']);
-    // And one key is one price resolution, so the same model is never counted twice as a guess.
-    expect(keys.map((k) => priceFor(k).tier)).toEqual(['tail', 'default']);
-  } finally {
-    if (prevPrices === undefined) delete process.env.TERSIO_PRICES_FILE;
-    else process.env.TERSIO_PRICES_FILE = prevPrices;
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('a host-reported cost outranks the rate card, including when it is zero', () => {
-  const accum = newSessionAccum();
-  const stamp = 1_800_000_000_000;
-  const usage = { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0 };
-  // A free gateway reports the whole zero object, which is an explicit price, not an absent one.
-  ingestSessionRow(
-    accum,
-    'space-bunny',
-    { ...usage, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-    stamp,
-    undefined,
-    undefined,
-    undefined,
-    'omp',
-  );
-  // A priced model reports its own figure, which beats the $2 Sonnet default by five times.
-  ingestSessionRow(
-    accum,
-    'kilo/stepfun/step-5-preview',
-    { ...usage, cost: { total: 69.08 } },
-    stamp,
-    undefined,
-    undefined,
-    undefined,
-    'omp',
-  );
-  // A model with no reported cost stays an estimate.
-  ingestSessionRow(accum, 'nope-9', usage, stamp, undefined, undefined, undefined, 'omp');
-
-  expect(accum.byModelMeasured['space-bunny']).toBe(0);
-  expect(accum.byModelMeasured['kilo/stepfun/step-5-preview']).toBe(69.08);
-  expect(accum.byModelMeasured['nope-9']).toBeUndefined();
-
-  const free = usdCost(accum.byModel['space-bunny'], 'space-bunny', accum.byModelMeasured['space-bunny']);
-  expect(free.usd).toBe(0);
-  expect(free.tier).toBe('measured');
-  expect(free.priced).toBe(true);
-
-  const priced = usdCost(
-    accum.byModel['kilo/stepfun/step-5-preview'],
-    'kilo/stepfun/step-5-preview',
-    accum.byModelMeasured['kilo/stepfun/step-5-preview'],
-  );
-  expect(priced.usd).toBe(69.08);
-  expect(priced.tier).toBe('measured');
-
-  const guess = usdCost(accum.byModel['nope-9'], 'nope-9', accum.byModelMeasured['nope-9']);
-  expect(guess.tier).toBe('default');
-  expect(guess.priced).toBe(false);
-});
-
-test('a partly measured model falls back to the rate card rather than zero', () => {
-  const accum = newSessionAccum();
-  const stamp = 1_800_000_000_000;
-  ingestSessionRow(
-    accum,
-    'half-priced',
-    { input: 1000, output: 0, cacheRead: 0, cacheWrite: 0, cost: 1 },
-    stamp,
-    undefined,
-    undefined,
-    undefined,
-    'omp',
-  );
-  ingestSessionRow(
-    accum,
-    'half-priced',
-    { input: 1000, output: 0, cacheRead: 0, cacheWrite: 0 },
-    stamp,
-    undefined,
-    undefined,
-    undefined,
-    'omp',
-  );
-
-  expect(accum.byModelMessages['half-priced']).toBe(2);
-  expect(accum.byModelCostMessages['half-priced']).toBe(1);
-  // Not covered, so the caller must pass undefined and price the whole model from the card.
-  const covered = (accum.byModelCostMessages['half-priced'] ?? 0) >= accum.byModelMessages['half-priced']!;
-  expect(covered).toBe(false);
-  expect(
-    usdCost(accum.byModel['half-priced'], 'half-priced', covered ? accum.byModelMeasured['half-priced'] : undefined)
-      .tier,
-  ).toBe('default');
-});
-
 test('co2Grams defaults to the gpt-4o served figure', () => {
   expect(co2Grams(5000)).toBe(co2GramsFor('gpt-4o', 5000));
 });
-test('opencode rows carry the msg file id and transcript rows carry row ids', () => {
+test.skipIf(!hasSqlite())('an OpenCode row keeps its message file name as its id', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-ids-'));
-  const prevSessions = process.env.TERSIO_SESSIONS_DIR;
   const prevOc = process.env.TERSIO_OPENCODE_DIR;
-  process.env.TERSIO_SESSIONS_DIR = path.join(dir, 'no-sessions');
-  process.env.TERSIO_OPENCODE_DIR = path.join(dir, 'oc');
   try {
     mkdirSync(path.join(dir, 'oc', 'ses_abc'), { recursive: true });
     writeFileSync(
@@ -1944,90 +1653,30 @@ test('opencode rows carry the msg file id and transcript rows carry row ids', ()
       }),
       'utf8',
     );
-    mkdirSync(path.join(dir, 'no-sessions'), { recursive: true });
-    const s = importSessionTokens();
-    expect(s.recent).toHaveLength(1);
-    expect(s.recent[0].id).toBe('msg_xyz');
+    withEnv(dir, () => {
+      process.env.TERSIO_OPENCODE_DIR = path.join(dir, 'oc');
+      expect(syncUsageDb()).toBe(true);
+      expect(stored('SELECT id FROM messages;')).toBe('msg_xyz');
+    });
   } finally {
-    if (prevSessions === undefined) delete process.env.TERSIO_SESSIONS_DIR;
-    else process.env.TERSIO_SESSIONS_DIR = prevSessions;
     if (prevOc === undefined) delete process.env.TERSIO_OPENCODE_DIR;
     else process.env.TERSIO_OPENCODE_DIR = prevOc;
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('gateway variants of one model fold into a single labeled row', () => {
-  const folded = foldModelsByLabel(
-    {
-      'opencode/openai/gpt-5.2-codex': { input: 100, output: 10, cacheRead: 1000, cacheWrite: 0 },
-      'opencode/github-copilot/gpt-5.2-codex': { input: 50, output: 5, cacheRead: 500, cacheWrite: 0 },
-      'meta/muse-spark-1.3-contributor': { input: 7, output: 1, cacheRead: 0, cacheWrite: 0 },
-    },
-    {
-      'opencode/openai/gpt-5.2-codex': 4,
-      'opencode/github-copilot/gpt-5.2-codex': 2,
-      'meta/muse-spark-1.3-contributor': 1,
-    },
-  );
-  expect(Object.keys(folded.byModel).toSorted()).toEqual([
-    'Meta - Muse-Spark-1.3-Contributor',
-    'OpenAI - GPT-5.2-Codex',
-  ]);
-  expect(folded.byModel['OpenAI - GPT-5.2-Codex']).toEqual({ input: 150, output: 15, cacheRead: 1500, cacheWrite: 0 });
-  expect(folded.byModelMessages['OpenAI - GPT-5.2-Codex']).toBe(6);
-  expect(folded.byModelMessages['Meta - Muse-Spark-1.3-Contributor']).toBe(1);
-});
-
 test('free suffix and case variants fold into one model row', () => {
   expect(canonicalModelId('DeepSeek-V4.1-Flash')).toBe(canonicalModelId('deepseek-v4.1-flash:free'));
   expect(canonicalModelId('muse-spark-1.3-contributor-free')).toBe('muse-spark-1.3-contributor');
-  expect(displayModelId('deepseek-v4.1-flash')).toBe('Deepseek-V4.1-Flash');
-  expect(displayModelId('deepseek-v4.1-flash:free')).toBe('Deepseek-V4.1-Flash');
-  expect(displayModelId('meta/muse-spark-1.3-contributor')).toBe('Meta - Muse-Spark-1.3-Contributor');
-  expect(displayModelId('codex/openai')).toBe('OpenAI');
-  // Gateway prefixes never shadow the model author, and GLM folds like Claude and DeepSeek do.
-  expect(displayModelId('codex/openai/zcode/glm-5.3-flash')).toBe('Z.ai - GLM - 5.3-Flash');
-  expect(displayModelId('codex/openai/commandcode/deepseek/deepseek-v4.1-flash')).toBe('Deepseek-V4.1-Flash');
-  expect(displayModelId('auto/beam')).toBe('Beam');
-  expect(displayModelId('cline/reflection/beam')).toBe('Beam');
-  expect(displayModelId('gemma4:31b')).toBe('Google - Gemma4-31B');
-  expect(displayModelId('opencode/Github-Copilot/grok-code-fast-1')).toBe('xAI - Grok-Code-Fast-1');
-  expect(displayModelId('Swe-1-6-Slow')).toBe('Cognition - SWE-1-6-Slow');
-  expect(displayModelId('opencode/nvidia/minimaxai/minimax-m2.7')).toBe('Minimax-M2.7');
-  expect(displayModelId('opencode/nvidia/google/gemma-4-31b-it')).toBe('Google - Gemma-4-31B-IT');
-  expect(displayModelId('opencode/kilo/stealth/space-bunny-alpha')).toBe('Stealth - Space-Bunny');
-  expect(displayModelId('Anthropic - Claude - Haiku-4.5')).toBe('Anthropic - Claude - Haiku-4.5');
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-modelfold-'));
-  writeFileSync(
-    path.join(dir, 's.jsonl'),
-    [
-      '{"timestamp":"2026-09-01T10:00:00.000Z","message":{"role":"assistant","model":"deepseek-v4.1-flash:free","usage":{"input":100,"output":10}}}',
-      '{"timestamp":"2026-09-01T10:01:00.000Z","message":{"role":"assistant","model":"DeepSeek-V4.1-Flash","usage":{"input":200,"output":20}}}',
-    ].join('\n') + '\n',
-    'utf8',
-  );
-  const prev = process.env.TERSIO_SESSIONS_DIR;
-  process.env.TERSIO_SESSIONS_DIR = dir;
-  try {
-    const s = importSessionTokens();
-    expect(Object.keys(s.byModel)).toEqual(['deepseek-v4.1-flash']);
-    expect(s.byModel['deepseek-v4.1-flash']).toEqual({ input: 300, output: 30, cacheRead: 0, cacheWrite: 0 });
-  } finally {
-    if (prev === undefined) delete process.env.TERSIO_SESSIONS_DIR;
-    else process.env.TERSIO_SESSIONS_DIR = prev;
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
-// Regression: the importer walked only the first session dir, hiding a host.
-test("importer walks both hosts' session directories", () => {
+// Regression: the walk read only the first session dir, hiding a host.
+test("the transcript walk covers both hosts' session directories", () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-both-hosts-'));
   const prevHome = process.env.HOME;
   const prevPiAgent = process.env.PI_CODING_AGENT_DIR;
   const prevPiFlag = process.env.PI_CODING_AGENT;
   const prevSessions = process.env.TERSIO_SESSIONS_DIR;
-  const prevReset = process.env.TERSIO_RESET_FILE;
   const row = (id: string, ts: string, model: string, input: number): string =>
     `{"type":"message","id":"${id}","timestamp":"${ts}","message":{"role":"assistant","model":"${model}","usage":{"input":${input},"output":10,"cacheRead":0,"cacheWrite":0}}}`;
   try {
@@ -2047,20 +1696,18 @@ test("importer walks both hosts' session directories", () => {
     delete process.env.TERSIO_SESSIONS_DIR;
     process.env.PI_CODING_AGENT = 'true';
     process.env.PI_CODING_AGENT_DIR = path.join(home, '.pi', 'agent');
-    process.env.TERSIO_RESET_FILE = path.join(home, 'no-reset.json');
     clearRtkAdoptionCache();
 
-    const s = importSessionTokens();
-    expect(Object.keys(s.byModel).toSorted()).toEqual(['omp-model', 'pi-model']);
-    expect(s.byModel['omp-model'].input).toBe(200);
-    expect(s.byModel['pi-model'].input).toBe(400);
+    expect(sessionJsonlFiles().map((file) => path.relative(home, file)).toSorted()).toEqual([
+      path.join('.omp', 'agent', 'sessions', 'branch', 's.jsonl'),
+      path.join('.pi', 'agent', 'sessions', 'branch', 's.jsonl'),
+    ]);
   } finally {
     for (const [key, value] of [
       ['HOME', prevHome],
       ['PI_CODING_AGENT_DIR', prevPiAgent],
       ['PI_CODING_AGENT', prevPiFlag],
       ['TERSIO_SESSIONS_DIR', prevSessions],
-      ['TERSIO_RESET_FILE', prevReset],
     ] as const) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -2069,6 +1716,37 @@ test("importer walks both hosts' session directories", () => {
   }
 });
 
+test('the session cap applies per folder, so a busy host cannot starve the others', () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-cap-'));
+  const keys = ['HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'TERSIO_SESSIONS_DIR', 'PI_CODING_AGENT_DIR'] as const;
+  const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    const codex = path.join(home, 'codex', 'sessions');
+    const claude = path.join(home, 'claude', 'projects');
+    mkdirSync(codex, { recursive: true });
+    mkdirSync(claude, { recursive: true });
+    for (let i = 0; i < 5; i++) writeFileSync(path.join(codex, `rollout-${i}.jsonl`), '', 'utf8');
+    writeFileSync(path.join(claude, 'a.jsonl'), '', 'utf8');
+    writeFileSync(path.join(claude, 'b.jsonl'), '', 'utf8');
+    process.env.HOME = home;
+    process.env.CODEX_HOME = path.join(home, 'codex');
+    process.env.CLAUDE_CONFIG_DIR = path.join(home, 'claude');
+    process.env.PI_CODING_AGENT_DIR = path.join(home, '.pi', 'agent');
+    delete process.env.TERSIO_SESSIONS_DIR;
+
+    const files = sessionJsonlFiles(3);
+    expect(files.filter((f) => f.startsWith(codex))).toHaveLength(3);
+    expect(files.filter((f) => f.startsWith(claude))).toHaveLength(2);
+  } finally {
+    for (const k of keys) {
+      if (prev[k] === undefined) delete process.env[k];
+      else process.env[k] = prev[k];
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// --- data-backups: snapshots hold user files, so each test runs against a fake home. ---
 // --- data-backups: snapshots hold user files, so each test runs against a fake home. ---
 let dataBackupsDir = '';
 let previous: Record<string, string | undefined> = {};
@@ -2077,7 +1755,6 @@ let previous: Record<string, string | undefined> = {};
 const SOURCE_FILES: ReadonlyArray<[string, string]> = [
   ['TERSIO_USAGE_DB', 'usage.db'],
   ['TERSIO_USAGE_FILE', 'usage.jsonl'],
-  ['TERSIO_RESET_FILE', 'reset.json'],
   ['TERSIO_AGENT_STATS_DB', 'stats.db'],
   ['TERSIO_AGENT_SESSIONS_DB', 'agent.db'],
   ['TERSIO_RTK_DB', 'rtk.db'],
@@ -2370,14 +2047,13 @@ describe('data backups', () => {
 // --- gain-currency: the server owns display currency, a new origin each run, so a pick POSTs. ---
 function serverEnv(home: string): NodeJS.ProcessEnv {
   return {
-    ...process.env,
+    ...cliEnv(home),
     HOME: home,
     USERPROFILE: home,
     TERSIO_USAGE_FILE: path.join(home, 'usage.jsonl'),
     TERSIO_SESSIONS_DIR: path.join(home, 'no-sessions'),
     TERSIO_RTK_DB: path.join(home, 'no-rtk.db'),
     TERSIO_USAGE_DB: path.join(home, 'no-usage.db'),
-    TERSIO_RESET_FILE: path.join(home, 'reset.json'),
   };
 }
 
@@ -2500,12 +2176,11 @@ test('dashboard --export bakes the requested currency into data.json', () => {
       encoding: 'utf8',
       cwd: root,
       env: {
-        ...process.env,
+        ...cliEnv(dir),
         TERSIO_USAGE_FILE: path.join(dir, 'usage.jsonl'),
         TERSIO_SESSIONS_DIR: path.join(dir, 'no-sessions'),
         TERSIO_RTK_DB: path.join(dir, 'no-rtk.db'),
         TERSIO_USAGE_DB: path.join(dir, 'no-usage.db'),
-        TERSIO_RESET_FILE: path.join(dir, 'reset.json'),
       },
     });
     expect(result.status, result.stderr).toBe(0);
@@ -3154,14 +2829,33 @@ describe('omp stats', () => {
   });
 });
 
-// This file holds what used to be ten files, and vitest isolated those by process: one section leaving TERSIO_* set, or a spawned CLI writing the reset watermark, would change what the next section reads. The snapshot keeps the file-scope defaults the sections above set.
+// This file holds what used to be ten files, and vitest isolated those by process: one section leaving TERSIO_* set would change what the next section reads. The snapshot keeps the file-scope defaults the sections above set.
 const ENV_SNAPSHOT: NodeJS.ProcessEnv = { ...process.env };
-const FIXTURE_RESET = process.env.TERSIO_RESET_FILE;
 beforeEach(() => {
   for (const key of Object.keys(process.env)) {
     if (!(key in ENV_SNAPSHOT)) delete process.env[key];
   }
   Object.assign(process.env, ENV_SNAPSHOT);
-  // The fixture rows are dated 2026-09, so a watermark written mid-run would filter every one of them.
-  if (FIXTURE_RESET !== undefined) rmSync(FIXTURE_RESET, { force: true });
+});
+
+// The loose reset.json an older build wrote must land in the store the usage views read, even when TERSIO_USAGE_DB redirects it.
+test.skipIf(!hasSqlite())('a legacy reset watermark migrates into the redirected usage store', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-usage-reset-'));
+  try {
+    // Fresh modules on purpose: the one-time migration flag lives at module level, so a static import would skip it.
+    vi.resetModules();
+    vi.stubEnv('TERSIO_HOME', dir);
+    const redirected = path.join(dir, 'elsewhere', 'usage.db');
+    vi.stubEnv('TERSIO_USAGE_DB', redirected);
+    writeFileSync(path.join(dir, 'reset.json'), JSON.stringify({ ts: 1_700_000_000_000 }), 'utf8');
+    const state = await import('../../extensions/shared/state.ts');
+    const store = await import('../../extensions/shared/usage-store.ts');
+    state.readState();
+    expect(store.usageDbPath()).toBe(redirected);
+    expect(sqliteRead(redirected, "SELECT v FROM meta WHERE k = 'reset_at';").trim()).toBe('1700000000000');
+    expect(existsSync(path.join(dir, 'reset.json')), 'the legacy file is gone once the watermark is stored').toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

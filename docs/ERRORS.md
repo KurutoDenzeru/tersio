@@ -64,6 +64,11 @@ Reviewed 2026-10-11. Each entry below is resolved in the repo, so its log entry 
 
 The entries below are editing and verification discipline. No test, lint rule, or config can pin them, because each one describes a choice made while writing the change rather than a state the repo ends in. They stay as written.
 
+## 2026-12-15 — New tests landed inside an existing test body
+**What happened:** while adding DSH delegation tests to `test/extensions/dsh-plugin.test.ts`, the insertion was anchored with `@@:after` on the opening line of an existing `test(...) => {`. The new blocks were written between the opening line and the old body, leaving the old statements orphaned after them and the file syntactically broken.
+**Root cause:** the anchor was chosen from the first line of the match instead of the end of the test, and the file was not exercised before the next edit.
+**Prevention rule:** to append a test to a file, anchor on the file's last lines or on the closing `});` of the previous test, never on its opening `test(...) => {` line; run the file once right after inserting.
+
 ## 2026-11-29 — Targeted tests missed a TypeScript build failure
 **What happened:** The embedded doctor repair passed its targeted tests but `bun run build` failed on two calls to the optional `process.disconnect` API.
 **Root cause:** The verification ran runtime tests without compiling the changed TypeScript.
@@ -604,3 +609,18 @@ The entries below are editing and verification discipline. No test, lint rule, o
 **What happened:** the reply promised "proxy already running → OMP dashboard on 8790", but the bridge only warned and left no dashboard, because the fallback listener did not exist and a proxy already up writes no claim. A second gap: the claim file held `pid:timestamp`, so any proxy start moved a bridge that held the port, whatever port it was actually starting on.
 **Root cause:** the scenario table was written from the intended design instead of from the branch that runs, and the claim format was chosen without asking which consumer must tell two ports apart.
 **Prevention rule:** describe behavior only from the code path that executes, and list the states around a shared resource (free, held by us, held by another) with the branch that handles each. When two processes share a key, put the key's discriminator in the record itself.
+
+## 2026-12-16 — Formatter rewrote untouched lines
+**What happened:** a formatter changed brace spacing, import spacing and indentation in files the delegation work only touched in a few places.
+**Root cause:** formatting was applied to whole files instead of only the modified lines.
+**Prevention rule:** before delivering, compare `git diff --stat` with `git diff -w --stat`; if they differ, remove the whitespace-only hunks.
+
+## 2026-12-17 — Two subagents looped for 72 minutes before I steered them
+**What happened:** `DoctorEffect` and `AgenticBench` re-read `cli/doctor.ts`, the `headroom-*.ts` files and `docs/BENCHMARK.md` after every compaction. One had 17 compactions and no edit in `cli/doctor.ts` at 72 minutes. I waited on them three times before sending a steer.
+**Root cause:** each brief bundled design, reading of several 30–80 KB files and implementation. After the first edit, `task.agentPrewalk` switched both agents from Sonnet to Haiku, whose window omp set to 100,000 tokens while `extendedContext` was off (1,000,000 with it on), so every ~100K of rereading compacted. I waited for a result instead of reading the progress `stage` line and the working tree.
+**Prevention rule:** brief an agent with exact files and line ranges and a reading cap, and split design from implementation. If `git status` shows no edit after 10 minutes, or the `stage` line repeats, steer or kill and finish the work inline.
+
+## 2026-12-18 — Benchmark results reported with the wrong condition label and without advisor cost
+**What happened:** I reported the `tersio` column of the Haiku runs (`out12`, `out13`) and the 6-run Sonnet long-task run (`out14`) as `ultra` (for example "`ultra` -17%"). I had already set Caveman and Ponytail to `off` in the live settings, and the `tersio` condition reads the live settings, so those columns measured `off`. I also quoted the table `cost` row as total cost, but it leaves out advisor sub-sessions (about 30% of a run; base→tersio is +17.9% without and +11.8% with the advisor in `out10`). I explained the cost drop as "mostly less output" and then as "cache write"; I had decomposed neither. In the audit I wrote "confirmed" for a finding a reviewer had reproduced and I had not run.
+**Root cause:** I changed the live Tersio settings between benchmark batches and kept the old condition names, without checking what each condition resolved to at run time. I read the `cost` row without checking what it summed. I presented a plausible mechanism as the cause with no token-level breakdown, and I copied a subagent's result into my report as my own check.
+**Prevention rule:** before a benchmark batch, print each condition's resolved Caveman, Ponytail and RTK levels, and do not edit the live settings until the batch ends (or use the fixed-level conditions). Report cost as `cost + advisorCost`. Call a cause of a cost change a hypothesis until the token counts and prices are split. Mark each audit claim "reviewer-reproduced" or "checked by me".

@@ -199,7 +199,7 @@ It is display-only — it never enters the model context, so it costs the sessio
 | `/headroom on\|off\|status` | [Headroom](https://github.com/headroomlabs-ai/headroom) compression. Opt-in; for OMP it compresses supported request payloads without replacing provider extensions. Tersio reads its savings and never installs it silently. |
 | `/codegraph on\|off\|status` | [CodeGraph](https://github.com/colbymchenry/codegraph) code search. On by default on OMP, pi, PiG, and OpenCode; the sync interval is shared across agents. |
 | `/tersio status [on\|off\|toggle]` | Active modes and combo level. `on`, `off`, or `toggle` shows or hides the footer status line and saves the choice for this agent. |
-| `/tersio update <ponytail\|rtk\|caveman\|all> [--dry-run]` | Update add-ons. |
+| `/tersio update <rtk\|caveman\|all> [--dry-run]` | Update add-ons. |
 | `/tersio dashboard` | Open the dashboard. |
 | `/tersio help` | This table. |
 
@@ -228,15 +228,15 @@ Active modes reassert after Ponytail's prompt block on every top-level turn, inc
 
 **Ponytail or Combo command missing on OMP:** confirm `~/.omp/plugins/package.json` lists `@krtclcdy/tersio`, then run `tersio install`, restart OMP, and check `tersio doctor`. A damaged tree is repaired by `tersio doctor --fix extensions`.
 
-**RTK missing:** rtk is part of Tersio, so `tersio install` runs rtk's own quick install for you — `curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/master/install.sh | sh` on macOS/Linux, `winget install rtk-ai.rtk` on Windows — then binds it, reading `~/.local/bin` even before your shell picks it up. If that install cannot run, it prints rtk's install page — [rtk-ai.app/docs/getting-started/installation](https://www.rtk-ai.app/docs/getting-started/installation/) — and finishes everything else.
+**RTK missing:** rtk is part of Tersio, so `tersio install` installs it when no binary is found — rtk's own install script from a pinned rtk release on macOS/Linux, `winget` on Windows — then binds it, reading `~/.local/bin` even before your shell picks it up. If that install cannot run, it prints rtk's install page — [rtk-ai.app/docs/getting-started/installation](https://www.rtk-ai.app/docs/getting-started/installation/) — and finishes everything else.
 
 **Headroom installed somewhere unusual:** point Tersio at the binary with `TERSIO_HEADROOM_BIN=/path/to/headroom`; the install and the routing both read it.
 
-**Headroom dashboard port taken:** the durable proxy owns `8787`. When an OMP session starts beside another agent, its dashboard moves to `TERSIO_OMP_HEADROOM_DASHBOARD_PORT` (default `8790`) and the warning names the URL. A proxy started outside Tersio cannot claim the port, so stop it or set `TERSIO_HEADROOM_PROXY_URL` to a free port for the agents you start.
+**Headroom dashboard port taken:** the durable proxy owns `8787`. An OMP session's Headroom dashboard never binds it: it always listens on `TERSIO_OMP_HEADROOM_DASHBOARD_PORT` (default `8790`). When that port is taken, for example by another OMP session, the session warns and runs without its own dashboard; compression is unaffected.
 
 **RTK savings and adoption:** the Gain numbers read rtk's own `history.db` (`%LOCALAPPDATA%\rtk` on Windows), so pi and OpenCode runs are already in them. The adoption row counts executed Bash calls from the omp and pi transcripts and OpenCode's v2 sqlite or pre-v2 JSON tree. The eligible list comes from `rtk rewrite`, cached per binary version. Native tool calls (`read`/`edit`/`eval`) and exact bytes bypass RTK.
 
-**RTK update available:** `tersio update`, `tersio doctor`, and the dashboard report the version rtk upstream ships. Tersio never installs it; update rtk with its own installer.
+**RTK update available:** `tersio update`, `tersio doctor`, and the dashboard report the version rtk upstream ships. Tersio installs rtk only when it is missing and never updates it; update rtk with its own installer.
 
 ## 🤝🏻 Contributing
 

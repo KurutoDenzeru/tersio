@@ -228,7 +228,7 @@ function fakeCodemode(crashOnCall = false, muteCalls = false) {
     killed: false,
     kill() {
       this.killed = true;
-      this.emit('exit', null, 'SIGTERM');
+      events.emit('exit', null, 'SIGTERM');
       return true;
     },
     stdin: new Writable({
@@ -289,7 +289,7 @@ test.skipIf(!binarySupported)('reuses verified running process, then verifies ag
   spawned.mockImplementation(() => {
     const proc = fakeCodemode();
     processes.push(proc);
-    return proc as unknown as ReturnType<Spawn>;
+    return proc as unknown as ReturnType<typeof Spawn>;
   });
   const { trimToolOutput, retrieveTrimmed } = await sidecar();
   const [trimmed, recovered] = await Promise.all([
@@ -327,7 +327,7 @@ test.skipIf(!binarySupported)('a process crash rejects the call and the next sta
   spawned.mockImplementation(() => {
     const proc = fakeCodemode(processes.length === 0);
     processes.push(proc);
-    return proc as unknown as ReturnType<Spawn>;
+    return proc as unknown as ReturnType<typeof Spawn>;
   });
   const { retrieveTrimmed } = await sidecar();
   expect(await retrieveTrimmed('handle')).toBeNull();
@@ -344,7 +344,7 @@ test.skipIf(!binarySupported)('times out a silent call, terminates the process, 
   spawned.mockImplementation(() => {
     const proc = fakeCodemode(false, processes.length === 0);
     processes.push(proc);
-    return proc as unknown as ReturnType<Spawn>;
+    return proc as unknown as ReturnType<typeof Spawn>;
   });
   const { retrieveTrimmed } = await sidecar();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -369,7 +369,7 @@ test.skipIf(!binarySupported)('rejects a pending call on stdin error without an 
   spawned.mockImplementation(() => {
     const proc = fakeCodemode(false, processes.length === 0);
     processes.push(proc);
-    return proc as unknown as ReturnType<Spawn>;
+    return proc as unknown as ReturnType<typeof Spawn>;
   });
   const { retrieveTrimmed } = await sidecar();
   const uncaught: unknown[] = [];
@@ -401,7 +401,7 @@ test('explicit binary override is used on startup and restart without hashing', 
   spawned.mockImplementation(() => {
     const proc = fakeCodemode();
     processes.push(proc);
-    return proc as unknown as ReturnType<Spawn>;
+    return proc as unknown as ReturnType<typeof Spawn>;
   });
   const { retrieveTrimmed } = await sidecar();
   expect(await retrieveTrimmed('handle')).toBe('recovered');

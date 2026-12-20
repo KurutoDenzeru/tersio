@@ -179,12 +179,21 @@ function hmac(key: Buffer | string, data: string): Buffer {
   return createHmac('sha256', key).update(data).digest();
 }
 
-/** Each path segment is encoded on its own, so the slashes stay and spaces become %20. */
+/** A URL path segment as its raw text; a malformed escape (a literal `%` the URL left alone) stays as typed. */
+function decodeSegment(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+}
+
+/** Each path segment is decoded from the URL's own encoding, then encoded once the S3 way, so the slashes stay and spaces stay %20. */
 function canonicalPath(pathname: string): string {
   return pathname
     .split('/')
     .map((part) =>
-      encodeURIComponent(part).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`),
+      encodeURIComponent(decodeSegment(part)).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`),
     )
     .join('/');
 }
@@ -254,10 +263,12 @@ function s3(config: S3Config): Remote {
   const prefix = `${config.prefix.trim().replace(/^\/+|\/+$/g, '') ? `${config.prefix.trim().replace(/^\/+|\/+$/g, '')}/` : ''}${FOLDER}/`;
   // An endpoint may carry its own base path (a gateway, MinIO behind a proxy); keep it instead of replacing the path.
   const basePath = endpoint.pathname.replace(/\/+$/, '');
-  const target = (key: string, query = ''): URL => {
+  /** The bucket itself when `key` is null (ListObjectsV2 is a bucket call), else one object under the prefix. */
+  const target = (key: string | null, query = ''): URL => {
     const url = new URL(endpoint.href);
     url.host = config.pathStyle ? endpoint.host : `${config.bucket}.${endpoint.host}`;
-    url.pathname = `${basePath}${config.pathStyle ? `/${config.bucket}` : ''}/${prefix}${key}`.replace(/\/{2,}/g, '/');
+    const bucketPath = `${basePath}${config.pathStyle ? `/${config.bucket}` : ''}`;
+    url.pathname = (key === null ? bucketPath || '/' : `${bucketPath}/${prefix}${key}`).replace(/\/{2,}/g, '/');
     url.search = query;
     return url;
   };
@@ -269,7 +280,7 @@ function s3(config: S3Config): Remote {
       // ListObjectsV2 answers one page of 1000 keys; a long-lived bucket needs the continuation loop.
       for (let page = 0; page < 10; page += 1) {
         const query = `list-type=2&prefix=${encodeURIComponent(prefix)}${token ? `&continuation-token=${encodeURIComponent(token)}` : ''}`;
-        const url = target('', query);
+        const url = target(null, query);
         const answer = await request(url, { headers: authorize('GET', url, Buffer.alloc(0), config, {}) });
         if (!answer.ok) throw fail('S3 listing', answer.status, await answer.text());
         const xml = await answer.text();

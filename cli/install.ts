@@ -35,6 +35,7 @@ import {
     pstackDefaultFlag,
     readPluginsPackage,
     rtkDefaultFlag,
+    shortError,
     verbose,
     writeIfChanged,
     yes,
@@ -72,6 +73,7 @@ import {
     resolveHostBinary,
     resolveRtkBinary,
     RTK_INSTALL_DOCS,
+    RTK_REPO,
     shimCommand,
 } from '../extensions/shared/utils.ts';
 import {patchState} from '../extensions/shared/state.ts';
@@ -105,6 +107,7 @@ import {
     PI_RTK_MANIFEST,
     PONYTAIL_BUNDLE_FILES,
     PONYTAIL_DIR,
+    dropSeparatePonytail,
     PONYTAIL_PKG,
     reapObsoleteTreeDirs,
     rootFiles,
@@ -176,39 +179,13 @@ function flushReport(): void {
 }
 
 async function stepPonytail(pluginsDir: string, options: InstallOptions): Promise<void> {
-  // Ponytail rides inside this package now. An older install carried it as its own dependency, which a host then listed as a second plugin, so drop that entry and its sibling copy.
+  // Ponytail rides inside this package now; an older install carried it as its own dependency, which a host listed as a second plugin.
   if (!options.quiet) reportLine('modes', '🧠 Ponytail — bundled in this plugin');
-  const pkgPath = path.join(pluginsDir, 'package.json');
-  const pkg = await readPluginsPackage(pkgPath);
-  let migrated = false;
-  if (PONYTAIL_PKG in pkg.dependencies) {
-    delete pkg.dependencies[PONYTAIL_PKG];
-    migrated = true;
+  if (await dropSeparatePonytail(pluginsDir, !!options.dryRun)) {
+    if (options.dryRun) {
+      if (verbose && !options.quiet) sayTagged(`  [dry-run] would drop ${PONYTAIL_PKG} and its separate copy`);
+    } else if (!options.quiet) console.log(`  [migrate] dropped ${PONYTAIL_PKG} (now bundled in tersio)`);
   }
-  const overrides: Record<string, string> =
-    typeof pkg.overrides === 'object' && pkg.overrides !== null ? { ...(pkg.overrides as Record<string, string>) } : {};
-  if (PONYTAIL_PKG in overrides) {
-    delete overrides[PONYTAIL_PKG];
-    if (Object.keys(overrides).length === 0) delete pkg.overrides;
-    else pkg.overrides = overrides;
-    migrated = true;
-  }
-  if (options.dryRun) {
-    if (migrated && verbose && !options.quiet) sayTagged(`  [dry-run] would drop ${PONYTAIL_PKG} from ${pkgPath}`);
-  } else if (migrated) {
-    await fs.writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
-    if (!options.quiet) console.log(`  [migrate] dropped ${PONYTAIL_PKG} (now bundled in tersio)`);
-  }
-
-  // A host discovers every package in node_modules, so the old sibling would still be listed.
-  const sibling = path.join(pluginsDir, 'node_modules', '@dietrichgebert', 'ponytail');
-  if (options.dryRun) {
-    if (existsSync(sibling) && verbose && !options.quiet) sayTagged(`  [dry-run] would remove ${sibling}`);
-  } else if (existsSync(sibling)) {
-    await fs.rm(sibling, { recursive: true, force: true });
-    if (!options.quiet) console.log('  [migrate] removed the separate ponytail package');
-  }
-
   await ensurePonytailConfigValue('defaultMode', 'off', options);
   // hideStatus=true keeps the upstream ponytail bar hidden; combo owns the bar.
   await ensurePonytailConfigValue('hideStatus', true, options);
@@ -242,9 +219,11 @@ async function stepSelfPlugin(pluginsDir: string, options: InstallOptions): Prom
   if (!options.quiet) reportLine('config', '🧩 Tersio — plugin registered');
   const pkgPath = path.join(pluginsDir, 'package.json');
   const pkg = await readPluginsPackage(pkgPath);
+  let migrated = false;
   for (const legacy of ['oh-my-pi-token-saver', 'tersio-omp']) {
     if (legacy in pkg.dependencies) {
       delete pkg.dependencies[legacy];
+      migrated = true;
       if (!options.dryRun && !options.quiet) sayTagged(`  [migrate] dropped legacy ${legacy} dependency`);
     }
   }
@@ -263,6 +242,7 @@ async function stepSelfPlugin(pluginsDir: string, options: InstallOptions): Prom
     const installed = parseJsonObject<{ version?: string }>(installedPkgRaw)?.version;
     if (installed === PACKAGE_VERSION && pkg.dependencies[PACKAGE_NAME] === PACKAGE_VERSION) {
       debug(`${PACKAGE_NAME} already installed at v${PACKAGE_VERSION}; skipping npm install`);
+      if (migrated) await fs.writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
       await syncOmpPluginLock(pluginsDir, PACKAGE_NAME, PACKAGE_VERSION);
       return true;
     }
@@ -304,10 +284,6 @@ async function stepSelfPlugin(pluginsDir: string, options: InstallOptions): Prom
   return true;
 }
 
-function shortError(e: unknown): string {
-  return ((e as Error & { stderr?: string }).stderr || (e as Error).message || '').trim().slice(0, 200);
-}
-
 const RETIRED_OMP_AGENT_DIRS = [
   'caveman-session',
   'rtk-session',
@@ -335,9 +311,11 @@ async function stepRetireAgentCopies(extDir: string, options: InstallOptions): P
   await reapObsoleteTreeDirs(extDir, options);
 }
 
-// The binary is machine-wide; hosts without a hook only rebind. `tersio update` still refreshes it.
+// The binary is machine-wide; hosts without a hook only rebind. rtk updates itself: Tersio installs it only when missing.
+/** rtk's installer at the commit tag v1.4.0 points to, never `master` and never a movable tag, so the script that runs is the one reviewed; it checks the binary's SHA-256 against the release checksums. */
+const RTK_INSTALLER_COMMIT = '53db0fe8254ac6589b4c7f8ff8e4d00b880a3a56';
 /** Upstream's own quick installs: the curl script for macOS/Linux, winget for Windows. */
-const RTK_INSTALL_SH = 'curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/master/install.sh | sh';
+const RTK_INSTALL_SH = `curl -fsSL https://raw.githubusercontent.com/${RTK_REPO}/${RTK_INSTALLER_COMMIT}/install.sh | sh`;
 const RTK_INSTALL_WINGET = [
   'install',
   '--id',
@@ -383,30 +361,7 @@ async function installRtk(options: InstallOptions): Promise<string | null> {
 
 async function stepRtk(options: InstallOptions, target: HostId = 'omp'): Promise<void> {
   let found = resolveRtkBinary();
-  if (applyUpdate && !dryRun && found) {
-    try {
-      const updated = await installRtk(options);
-      if (updated) {
-        found = updated;
-        sayTagged('  RTK — updated to the latest release');
-        // If a stale binary remains in ~/.bun/bin shadowing ~/.local/bin, clean it up only if the local binary is confirmed.
-        const bunBinRtk = path.join(homeDir(), '.bun', 'bin', IS_WINDOWS ? 'rtk.exe' : 'rtk');
-        const localBinRtk = path.join(homeDir(), '.local', 'bin', IS_WINDOWS ? 'rtk.exe' : 'rtk');
-        if (existsSync(localBinRtk) && bunBinRtk !== localBinRtk && existsSync(bunBinRtk)) {
-          try {
-            await fs.unlink(bunBinRtk);
-          } catch {
-            /* ignore if unable to unlink */
-          }
-        }
-        found = (existsSync(localBinRtk) ? localBinRtk : null) ?? resolveRtkBinary() ?? updated;
-      }
-    } catch (e) {
-      sayTagged(`  [warn] RTK update failed: ${shortError(e)} — update manually with: ${rtkInstallRoute().display}`);
-    }
-  } else if (!found && !options.dryRun) {
-    found = await installRtk(options);
-  }
+  if (!found && !options.dryRun) found = await installRtk(options);
   if (!found) {
     if (!options.quiet) {
       if (options.dryRun) console.log(`  [dry-run] would install rtk with: ${rtkInstallRoute().display}`);
@@ -1653,7 +1608,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
       await reapObsoleteTreeDirs(extDir, installOptions);
     });
   // Settings is a Configuration step, so it writes before the report flushes and its line stays in that band.
-  if (selfPlugin) await capture('settings', () => writeHostSettings(headroomEnabled));
+  await capture('settings', () => writeHostSettings(headroomEnabled));
   // The omp path returns through here, not finishHost, so it flushes the same report on its own.
   if (!quiet) flushReport();
 

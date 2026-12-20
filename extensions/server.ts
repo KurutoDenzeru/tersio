@@ -134,8 +134,9 @@ const plugin: Plugin.Plugin = {
       exec: (cmd, args, opts) =>
         new Promise((resolve) => {
           execFile(cmd, args, { signal: opts?.signal, cwd: opts?.cwd }, (error, stdout, stderr) => {
-            const code =
-              error && typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : 0;
+            const raw = (error as { code?: unknown } | null)?.code;
+            // A non-numeric code is a spawn failure (ENOENT, EACCES, abort, maxBuffer) and must not read as success.
+            const code = typeof raw === 'number' ? raw : error ? 1 : 0;
             resolve({
               stdout: stdout ?? '',
               stderr: stderr ?? '',
@@ -268,7 +269,7 @@ const plugin: Plugin.Plugin = {
           ? (event as { sessionID: string }).sessionID
           : activeSid;
       if (sid !== undefined) await ensureSession(sid);
-      if (!rtkActive(sid === undefined ? undefined : sessionEntriesOf(sid))) return;
+      if (!rtkActive(sid === undefined ? undefined : sessionEntriesOf(sid), 'opencode')) return;
       // The session's directory is where OpenCode's own rules live, so the hook judges the rewrite there.
       const cwd = existsSync(ctx.location.directory) ? ctx.location.directory : undefined;
       const rewritten = await rewriteCommand(input.command, cwd);
@@ -294,7 +295,7 @@ const plugin: Plugin.Plugin = {
         const text = filterableText(hook.result.content);
         if (text === null || text.length < MIN_FILTER_BYTES) return;
         // Read the mode from the payload's own session, not the last one to run a start hook.
-        if (!rtkActive(sid === undefined ? undefined : sessionEntriesOf(sid))) return;
+        if (!rtkActive(sid === undefined ? undefined : sessionEntriesOf(sid), 'opencode')) return;
         const bin = resolveRtkBinary();
         if (!bin) return;
         const filtered = await filterThroughRtk(execRtk, { bin, filter, text });

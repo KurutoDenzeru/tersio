@@ -1,3 +1,47 @@
+## Unreleased
+
+### Added
+- **`tersio doctor` proves Headroom compresses.** A new `headroom-effect` row sends a fixed log payload through the local proxy and fails if tokens do not drop or the FATAL line is lost. It is skipped, never failed, when Headroom is off or the proxy cannot answer. A `rtk-duplicate-hook` warning names the old `~/.omp/agent/extensions/rtk.ts` when it runs beside Tersio's own RTK hook.
+- **`bun run bench:agentic`.** An omp A/B runner for the agentic surface in `docs/BENCHMARK.md`: base against Tersio on a clone with one injected bug, with medians and spend. `--conditions` adds arms with Caveman and Ponytail at `full` or `off`, or with Headroom off. It starts only with `--yes`.
+
+### Changed
+- **OMP's Headroom dashboard always listens on `8790`** (or `TERSIO_OMP_HEADROOM_DASHBOARD_PORT`), never on the proxy port `8787`, so starting the shared proxy no longer moves it.
+- **`/tersio update` no longer replaces Ponytail.** Upstream now ships JavaScript only, and its tarball overwrote the TypeScript copy Tersio loads. Ponytail updates arrive with Tersio releases.
+- **Smaller prompt overhead.** The RTK guidance injected each turn is about 80% shorter (2,175 to 476 characters), and the MCP tool list is about 40% smaller (4,662 to 2,787 characters). `tersio_modes` now points to `tersio://settings` for the session-only Headroom note.
+
+### Fixed
+- **Windows: tersio update works for a bun install, and the Codex hook no longer crashes** when `tersio` is an npm `.cmd` shim.
+- **`tersio update --host` no longer re-runs rtk's install script.** rtk updates itself; Tersio installs it only when missing, from the installer at a release tag instead of `master`.
+- **`tersio update` fails when the global install fails.** It used to print "Done" and exit 0; it now exits 1 before refreshing any agent, so the dashboard and `doctor --fix cli` report the failure.
+- **`tersio uninstall` shows everything it removes.** The OMP preview lists `extensions/rtk.ts`, and the menu no longer offers an "RTK binary" choice that removed nothing.
+- **Session defaults are saved even when the OMP plugin install fails** and the add-ons fall back to the agent folder.
+- **`tersio update` keeps your own `codegraph` command.** It replaces `~/.local/bin/codegraph` only when the link points into a CodeGraph bundle folder.
+- **`tersio doctor --fix headroom` no longer mistakes OMP's own Headroom children for a stranger.** A pid list left at `~/.tersio/headroom-session-children` by a pre-release build kept every session child unregistered, so the proxy start refused with "a headroom proxy is already running on another port". The next OMP session replaces that file, and a Headroom child whose OMP process has died is stopped.
+- **Headroom no longer flattens tool descriptions.** Its compressor collapses every run of whitespace in a tool description, newlines included, which squashed the multi-line syntax of omp's `edit` tool; the model then wrote malformed edits (7 failed first edits in 6 runs, against 0 with Headroom off) and spent a turn retrying. The session gateway now returns the tool schemas exactly as sent. Messages are still compressed.
+- **One Headroom child per OMP process.** A subagent used to start its own Headroom proxy (about 500 MB) and a second dashboard listener on the fallback port. Sessions in one process now share a single child, and the last one to leave closes it.
+- **A failing `rtk rewrite` no longer blocks your command.** A timeout, crash or unexpected exit code leaves the bash command as typed. Only rtk's explicit deny (exit 2) blocks, and a missing rtk binary still does.
+- **The dashboard no longer crashes or leaks files.** A malformed `%` in the session `file` parameter answers 404 instead of throwing. The session and entry routes read only files inside the agent session folders; any other path gets 403, symlinks included. A missing session file is now a 404. `/health` reports the `TERSIO_HOME` you set.
+- **Old plugin dependencies are really dropped.** `tersio install` removed `tersio-omp` and `oh-my-pi-token-saver` from the plugin's `package.json` only in memory when the version was already current; it now saves the change.
+- **Usage sync sees every agent.** The 2,000-file cap on session logs applies per folder, so a busy omp folder no longer hides Codex and Claude sessions.
+- **`tersio upstream --md` reports a write failure** and exits 1 instead of printing a report path that was never written.
+- **Usage reports pick up new transcripts again.** A cached snapshot no longer hides rows from a due sync, and cached time ranges expire after five minutes.
+- **A state migration no longer loses keys.** The old `state` row or file is removed only after every key is stored, and an older reset timestamp moves into the usage store instead of being dropped.
+- **A transcript that cannot be read no longer erases the rows already stored for it.**
+- **Concurrent OMP sessions share one Headroom child more safely:** a dead child gets one replacement, a new child waits for the old one to finish closing, and one session turning its dashboard off no longer closes it for the others.
+- **Headroom children left by a dead OMP session are waited for, then force-killed after a grace period,** before a new child starts, including when the port is fixed. A reused owner pid (Linux) is no longer taken for the session, and a child that cannot be identified keeps its registry entry.
+- **A failed route write rolls back the failing endpoint too,** and a refused route record no longer lingers in memory.
+- **`doctor --fix headroom` treats a config it cannot read as routed.** The `headroom-effect` probe requires a reported transform. When Headroom is on and its proxy answers, each doctor run adds one entry to Headroom's request log; the probe is skipped without Headroom or when the proxy cannot answer.
+- **Headroom no longer force-kills the wrong process or drops another session's route.** A stale OMP Headroom child is force-stopped only if its pid still has the start time recorded at registration, a failed route save restores only its own host's entry, and sibling OMP sessions share the Codex websocket guard so one leaving doesn't re-enable it for the others.
+- **A legacy reset timestamp now migrates into the usage store `TERSIO_USAGE_DB` points at,** and a migration that could not write is retried instead of dropped for the session.
+- **MCP cancel reaches queued calls.** A cancel for a tool call still waiting behind another one now stops it before it starts.
+- **Dashboard currency follows the latest pick.** `/settings` reports the currency most recently saved from the picker, and a pick made while browser storage is blocked is no longer overwritten by the server default.
+- **`tersio update` fails when the CodeGraph runtime update fails.** It no longer reports success after a CodeGraph error.
+- **`tersio update` keeps a `codegraph` link made by the upstream installer.** It replaces `~/.local/bin/codegraph` only when the link points into Tersio's own bundle folder, including when `TERSIO_HOME` is relative.
+- **Dashboard traces under `$DSH_HOME` open.** Session transcripts under a relocated DeepSeek Harness home are now allowed.
+- **Saving the sync target keeps your passphrase.** A blank passphrase field used to erase the saved one, so the next backup failed and earlier backups could not be opened without retyping it. Blank now keeps it, like the other secrets.
+- **MCP cancel works.** Cancelling a slow `tersio_codegraph` or `tersio_headroom` call now stops it at once instead of waiting until it finished. A cancel names only the request with the same id type: `1` and `"1"` are different requests.
+- **Dashboard `/export` links no longer hang**; they open the dashboard. `/health` runs each tool's `--version` once, so it answers about half a second faster with Headroom installed.
+
 ## v2.25.30
 
 ### Added

@@ -2,14 +2,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { sqliteExec, sqliteRead } from './sqlite.ts';
+import { sqliteExec, sqliteExecNoTransaction, sqliteRead } from './sqlite.ts';
 import type {
   OpencodeClassification,
   OpencodeDbRow,
   OpencodeMessage,
   RunStatus,
   SessionLineRow,
-  SessionTokens,
   ToolFact,
 } from './usage-ledger.ts';
 import {
@@ -24,35 +23,25 @@ import {
   dshSessionFiles,
   durOf,
   hostOfSessionFile,
-  ingestSessionRow,
   messageRowId,
-  newSessionAccum,
   OPENCODE_DB_OVERLAP_MS,
   opencodeDbPath,
   opencodeSessionsDir,
   opencodeToolNames,
   readOpencodeDbRows,
   readSessionText,
-  RECENT_LIMIT,
-  sessionsDirs,
+  sessionJsonlFiles,
   usdCost,
   walkJsonl,
 } from './usage-ledger.ts';
-import { tersioDataPath } from './utils.ts';
+import { usageLedgerFile } from './cache-store.ts';
 import { createDataBackup, newestDataBackup, readSnapshotMember, restoreSnapshotMember } from './snapshots.ts';
 import { MODEL_ALIASES } from './pricing.ts';
 import { readRetentionDays, tersioSettingsFile } from './plugin-settings.ts';
 import { codexModelIdentity, looksLikeCodexTranscript, parseCodexTranscript } from './codex-transcript.ts';
 
 export function usageDbPath(): string {
-  const override = process.env.TERSIO_USAGE_DB;
-  if (override) return override;
-  return tersioDataPath('usage.db', 'tersio-usage.db');
-}
-
-export interface StoredUsage {
-  tokens: SessionTokens;
-  syncedAt: number;
+  return usageLedgerFile();
 }
 
 function esc(v: string): string {
@@ -71,7 +60,7 @@ function nullStr(v: string | undefined): string {
   return v === undefined ? 'NULL' : esc(v);
 }
 
-// A failed INSERT stops before COMMIT, so it leaves no DELETEs behind.
+// One transaction per call: a failed INSERT rolls back the DELETEs before it.
 function run(db: string, sql: string): void {
   sqliteExec(db, sql);
 }
@@ -115,7 +104,7 @@ const SCHEMA_SQL =
 
 /** WAL + a checkpoint: the write path avoids an fsync per commit, and usage.db alone holds every row. */
 function pragmas(db: string): void {
-  run(
+  sqliteExecNoTransaction(
     db,
     'PRAGMA journal_mode=WAL;' +
       'PRAGMA synchronous=NORMAL;' +
@@ -210,8 +199,7 @@ function migrateInPlace(db: string, preCount: number): boolean {
   try {
     run(
       db,
-      `BEGIN;` +
-        `CREATE TABLE files_new (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL);` +
+      `CREATE TABLE files_new (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL);` +
         `INSERT INTO files_new (path, mtime, size) SELECT path, mtime, size FROM files;` +
         `CREATE TABLE messages_new (file_id INTEGER NOT NULL REFERENCES files_new(id), t REAL, model TEXT NOT NULL,` +
         ` i INTEGER NOT NULL, o INTEGER NOT NULL, d REAL, tf REAL, cr INTEGER NOT NULL, cw INTEGER NOT NULL,` +
@@ -219,8 +207,7 @@ function migrateInPlace(db: string, preCount: number): boolean {
         `INSERT INTO messages_new (file_id, ${cols}) SELECT (SELECT id FROM files_new WHERE files_new.path = messages.file), ${cols} FROM messages;` +
         `DROP TABLE messages;DROP TABLE files;` +
         `ALTER TABLE files_new RENAME TO files;ALTER TABLE messages_new RENAME TO messages;` +
-        `CREATE INDEX idx_messages_file ON messages(file_id);` +
-        `COMMIT;`,
+        `CREATE INDEX idx_messages_file ON messages(file_id);`,
     );
   } catch {
     return false;
@@ -318,7 +305,7 @@ function backfillUsdEstimates(db: string): void {
   let statementBytes = 0;
   const flush = (): void => {
     if (!statements.length) return;
-    run(db, `BEGIN;${statements.join('')}COMMIT;`);
+    run(db, statements.join(''));
     statements.length = 0;
     statementBytes = 0;
   };
@@ -519,7 +506,7 @@ function ensureSchema(db: string, forceWipe: boolean): void {
     if (stored !== null && canMigrateInPlace(db) && migrateInPlace(db, countMessages(db))) {
       run(db, `INSERT OR REPLACE INTO meta (k,v) VALUES ('parser_version','${PARSER_VERSION}');`);
       try {
-        run(db, `VACUUM;`);
+        sqliteExecNoTransaction(db, `VACUUM;`);
       } catch {
         /* best-effort */
       }
@@ -863,10 +850,9 @@ export function syncUsageDb(): boolean {
   } catch {
     return false;
   }
-  const files: string[] = [];
+  const files = sessionJsonlFiles();
   const ocFiles: string[] = [];
   try {
-    for (const dir of sessionsDirs()) walkJsonl(dir, files, 2000);
     // DeepSeek Harness keeps zstd transcripts under its own tree, not the pi/omp JSONL dirs.
     if (process.env.TERSIO_SESSIONS_DIR === undefined) files.push(...dshSessionFiles());
     // OpenCode stores one JSON document per message, not JSONL.
@@ -910,7 +896,7 @@ export function syncUsageDb(): boolean {
   const flush = (): boolean => {
     if (!chunks.length) return true;
     try {
-      run(db, `BEGIN;${chunks.join('')}COMMIT;`);
+      run(db, chunks.join(''));
     } catch {
       return false;
     }
@@ -925,13 +911,13 @@ export function syncUsageDb(): boolean {
     if (chunkBytes < 100_000) return true;
     return flush();
   };
+  // mtime 0 until the file's last row is written: a sync cut off between chunks re-reads the file next time.
   for (const file of changed) {
     const entry = current[file];
     if (
       !push(
-        `INSERT INTO files (path, mtime, size) VALUES (${esc(file)},${entry.mtime},${entry.size})` +
-          ` ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime,size=excluded.size;` +
-          `DELETE FROM messages WHERE file_id=(SELECT id FROM files WHERE path=${esc(file)});`,
+        `INSERT INTO files (path, mtime, size) VALUES (${esc(file)},0,${entry.size})` +
+          ` ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime,size=excluded.size;`,
       )
     )
       return false;
@@ -940,10 +926,14 @@ export function syncUsageDb(): boolean {
     for (const file of changed) {
       // zstd transcripts are decompressed here; a plain JSONL reads as its own bytes.
       const text = readSessionText(file);
-      if (text === null) continue;
-      for (const r of parseFile(text, hostOfSessionFile(file), file, agentOfSessionText(text))) {
-        if (!push(insertSql(file, r))) return false;
+      // An unreadable transcript keeps the rows it already has; it is retried when the file changes again.
+      if (text !== null) {
+        if (!push(`DELETE FROM messages WHERE file_id=(SELECT id FROM files WHERE path=${esc(file)});`)) return false;
+        for (const r of parseFile(text, hostOfSessionFile(file), file, agentOfSessionText(text))) {
+          if (!push(insertSql(file, r))) return false;
+        }
       }
+      if (!push(`UPDATE files SET mtime=${current[file].mtime} WHERE path=${esc(file)};`)) return false;
     }
     for (const row of ocDbRows) {
       const parsed = classifyOpencodeMessage(row.row);
@@ -990,117 +980,18 @@ export function syncUsageDb(): boolean {
   // Reclaim the migration's DELETE storm so the file stays small.
   if (migrated) {
     try {
-      run(db, `VACUUM;`);
+      sqliteExecNoTransaction(db, `VACUUM;`);
     } catch {
       /* best-effort */
     }
   }
   // Fold the WAL back into the main file. Snapshots read through the WAL themselves, so this only keeps the ledger's own directory small.
   try {
-    run(db, `PRAGMA wal_checkpoint(TRUNCATE);`);
+    sqliteExecNoTransaction(db, `PRAGMA wal_checkpoint(TRUNCATE);`);
   } catch {
     /* best-effort */
   }
   return true;
-}
-
-export function readUsageDb(): StoredUsage | null {
-  const db = usageDbPath();
-  try {
-    if (!fs.existsSync(db)) return null;
-  } catch {
-    return null;
-  }
-  let rows: string[][];
-  // A reset marks a timestamp; the rows it hides stay in the table for a later restore.
-  let resetAt = 0;
-  try {
-    const marked = query(db, `SELECT v FROM meta WHERE k='reset_at';`);
-    if (marked.length) resetAt = Number(marked[0][0]) || 0;
-  } catch {
-    /* a store with no meta row yet */
-  }
-  try {
-    // The wide `tools` column is read as one string and skipped in JS; a pre-agent store is read without it.
-    const names = query(db, `PRAGMA table_info(messages);`).map((r) => r[1]);
-    const agentCol = names.includes('a') ? 'a' : "''";
-    // A store predating first-token latency has no `tf` column; read NULL so the row still loads.
-    const tfCol = names.includes('tf') ? 'tf' : 'NULL';
-    const usdEstimatedCol = names.includes('usd_estimated') ? 'usd_estimated' : '0';
-    rows = query(
-      db,
-      `SELECT t, model, i, o, d, cr, cw, usd, ${usdEstimatedCol}, st, code, note, tools, h, ${agentCol}, id, ${tfCol} FROM messages${resetAt > 0 ? ` WHERE t IS NULL OR t >= ${resetAt}` : ''};`,
-    );
-  } catch {
-    return null;
-  }
-  const accum = newSessionAccum();
-  for (const [t, model, i, o, d, cr, cw, usd, usdEstimated, st, code, note, tools, h, a, id, tf] of rows) {
-    const ts = t === '' ? undefined : Number(t);
-    let toolNames: string[] = [];
-    if (tools && tools !== '[]' && tools !== '') {
-      try {
-        const parsed: unknown = JSON.parse(tools);
-        if (Array.isArray(parsed)) toolNames = parsed.filter((x): x is string => typeof x === 'string');
-      } catch {
-        /* keep empty */
-      }
-    }
-    const usage: Record<string, unknown> = {
-      input: Number(i) || 0,
-      output: Number(o) || 0,
-      cacheRead: Number(cr) || 0,
-      cacheWrite: Number(cw) || 0,
-    };
-    if (usd !== '' && usdEstimated !== '1') {
-      const measured = Number(usd);
-      if (Number.isFinite(measured)) usage.cost = measured;
-    }
-    ingestSessionRow(
-      accum,
-      model || 'unknown',
-      usage,
-      Number.isFinite(ts) ? (ts as number) : undefined,
-      d === '' ? undefined : Number(d),
-      {
-        st: st === 'error' || st === 'aborted' ? st : 'completed',
-        code: code === '' ? undefined : Number(code),
-        note: note === '' ? undefined : note,
-      },
-      toolNames,
-      h === '' ? undefined : h,
-      id === '' || id === undefined ? undefined : id,
-      a === '' ? undefined : a,
-      tf === undefined || tf === '' ? undefined : Number(tf),
-    );
-  }
-  accum.recent.sort((a, b) => b.t - a.t);
-  let syncedAt = 0;
-  try {
-    const meta = query(db, `SELECT v FROM meta WHERE k='last_sync';`);
-    if (meta.length) syncedAt = Number(meta[0][0]) || 0;
-  } catch {
-    /* keep 0 */
-  }
-  return {
-    tokens: {
-      messages: accum.messages,
-      totals: accum.totals,
-      byModel: accum.byModel,
-      byDay: accum.byDay,
-      byDayModel: accum.byDayModel,
-      byTool: accum.byTool,
-      byModelMessages: accum.byModelMessages,
-      byHost: accum.byHost,
-      byAgent: accum.byAgent,
-      byAgentMessages: accum.byAgentMessages,
-      byModelMeasured: accum.byModelMeasured,
-      byModelCostMessages: accum.byModelCostMessages,
-      costMeasured: accum.costMeasured,
-      recent: accum.recent.slice(0, RECENT_LIMIT),
-    },
-    syncedAt,
-  };
 }
 
 // Reset hides the rows instead of deleting them, so a reset is never a data loss. TERSIO_RESET_PURGE=1

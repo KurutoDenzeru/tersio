@@ -1,6 +1,6 @@
 // One poll of the server's update view, shared by the prompt toast and the About pane.
 import { useCallback, useEffect, useRef, useState } from "react"
-import { fetchUpdate, postUpdateApply, postUpdateCheck, postUpdatePrefs } from "./data"
+import { fetchUpdate, isFileExport, postUpdateApply, postUpdateCheck, postUpdatePrefs } from "./data"
 import type { UpdateSchedule, UpdateView } from "./data"
 import { useActionToast, useDismissToast, useToast } from "@/components/toaster"
 
@@ -27,6 +27,10 @@ export function useUpdate(): UpdateFeed {
   const latest = useRef<UpdateView | null>(null)
   // Only entering `applying` raises the progress notice, so hiding it sticks for that run.
   const lastStatus = useRef<string | null>(null)
+  // A failed read counts a miss, which still re-arms the poll; without it one failed read would end polling.
+  const [misses, setMisses] = useState(0)
+  // The release whose prompt the X closed; it stays closed for this page.
+  const hiddenVersion = useRef<string | null>(null)
 
   const adopt = useCallback((next: UpdateView | null) => {
     if (!next) return
@@ -63,18 +67,24 @@ export function useUpdate(): UpdateFeed {
 
   // One read per period, re-armed on every view. An action that flips the status therefore pulls the next read forward, instead of the page waiting out a rest cadence armed before the action.
   useEffect(() => {
+    // A static export has no server to ask.
+    if (isFileExport()) return
     let alive = true
-    const period = view === null || view.status !== "idle" ? QUICK_MS : POLL_MS
+    const period = misses === 0 && (view === null || view.status !== "idle") ? QUICK_MS : POLL_MS
     const timer = window.setTimeout(() => {
       void fetchUpdate().then((next) => {
-        if (alive) adopt(next)
+        if (!alive) return
+        if (next) {
+          adopt(next)
+          setMisses(0)
+        } else setMisses((n) => n + 1)
       })
     }, period)
     return () => {
       alive = false
       window.clearTimeout(timer)
     }
-  }, [view, adopt])
+  }, [view, misses, adopt])
 
   // A backgrounded tab throttles timers, so catching up on sight beats waiting one out.
   useEffect(() => {
@@ -115,10 +125,11 @@ export function useUpdate(): UpdateFeed {
       }
     }
 
-    if (view.prompt && view.latest) {
+    if (view.prompt && view.latest && hiddenVersion.current !== view.latest) {
+      const version = view.latest
       pushAction({
         id: "update-available",
-        title: `Tersio ${view.latest} is available`,
+        title: `Tersio ${version} is available`,
         desc: `You run ${view.current}.`,
         icon: "download",
         actions: [
@@ -126,6 +137,9 @@ export function useUpdate(): UpdateFeed {
           { label: "Remind me later", onClick: snooze },
           { label: "Skip this version", onClick: skip },
         ],
+        onDismiss: () => {
+          hiddenVersion.current = version
+        },
       })
     } else {
       dismiss("update-available")

@@ -1,5 +1,5 @@
-import { expect, test, vi } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { afterAll, expect, test } from 'vitest';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -10,113 +10,20 @@ import { installerManager } from '../../cli/update.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
-// Keep updater tests offline and deterministic: report the bundled copy as latest.
-vi.mock('../../extensions/shared/utils.ts', async (importOriginal) => {
-  const original = await importOriginal<Record<string, unknown>>();
-  return {
-    ...original,
-    fetchJson: async (url: string) => {
-      if (String(url).includes('ponytail')) {
-        const bundled = JSON.parse(readFileSync(path.join(root, 'extensions', 'ponytail', 'package.json'), 'utf8')) as {
-          version?: string;
-        };
-        return { version: bundled.version, dist: { tarball: '', shasum: '' } };
-      }
-      return (original.fetchJson as (u: string) => Promise<unknown>)(url);
-    },
-  };
-});
-const updaterPath = path.join(root, 'extensions', 'shared', 'updater.ts');
-const updaterUrl = new URL('file:///' + updaterPath.replace(/\\/g, '/'));
-
-const { parseChecksum, runAddonUpdate } = await import(updaterUrl.href);
-
-const HOME = os.homedir();
-const PLUGINS_DIR = path.join(HOME, '.omp', 'plugins');
-
-type ExecMock = (
-  cmd: string,
-  args: string[],
-  opts: { cwd: string },
-) => Promise<{ stdout: string; stderr: string; code: number }>;
-
-interface FakeCtx {
-  cwd: string;
-  ui: { notify(message: string): void };
-}
-
-const createFakeCtx = (): FakeCtx & { shown: string[] } => {
-  const shown: string[] = [];
-  return {
-    cwd: PLUGINS_DIR,
-    ui: {
-      notify: (msg: string) => {
-        shown.push(String(msg));
-      },
-    },
-    shown,
-  };
-};
-
-test('parseChecksum returns lowercase 64-char hash for standard line with optional * and nested filename', () => {
-  const checksums = `
-a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2  *ponytail-1.2.3.tgz
-deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef  some/nested/ponytail-1.2.3.tgz
-`;
-  const hash = parseChecksum(checksums, 'ponytail-1.2.3.tgz');
-  expect(hash).toBe('a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2');
-});
-
-test('parseChecksum accepts a checksum line without a star', () => {
-  const checksums = `a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2  ponytail-1.2.3.tgz\n`;
-  const hash = parseChecksum(checksums, 'ponytail-1.2.3.tgz');
-  expect(hash).toBe('a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2');
-});
-
-test('parseChecksum matches a nested filename by basename', () => {
-  const checksums = `deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef  some/nested/ponytail-1.2.3.tgz\n`;
-  const hash = parseChecksum(checksums, 'ponytail-1.2.3.tgz');
-  expect(hash).toBe('deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef');
-});
-
-test('parseChecksum normalizes uppercase hash to lowercase', () => {
-  const checksums = `DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF  ponytail-1.2.3.tgz\n`;
-  const hash = parseChecksum(checksums, 'ponytail-1.2.3.tgz');
-  expect(hash).toBe('deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef');
-});
-
-test('parseChecksum returns null for malformed content and different asset', () => {
-  const malformed = 'not a valid checksum line\n';
-  expect(parseChecksum(malformed, 'ponytail-1.2.3.tgz')).toBe(null);
-
-  const mismatched = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2  other-package-1.0.0.tgz\n';
-  expect(parseChecksum(mismatched, 'ponytail-1.2.3.tgz')).toBe(null);
-});
-
 /** A registry that cannot answer, so the target falls back to `@latest` with nothing on the wire. */
 const deadRegistry = { TERSIO_UPDATE_URL: 'http://127.0.0.1:1/latest' };
 /** A release feed that cannot answer, so the registry alone decides the version. */
 const deadReleases = { TERSIO_RELEASES_URL: 'http://127.0.0.1:1/releases/latest' };
 
-test('a ponytail update reports the bundled copy without touching npm', async () => {
-  const execCalls: { cmd: string; args: string[]; opts: { cwd: string } }[] = [];
-  const execMock: ExecMock = async (cmd, args, opts) => {
-    execCalls.push({ cmd, args, opts });
-    return { stdout: 'updated', stderr: '', code: 0 };
-  };
-
-  const fakeCtx = createFakeCtx();
-  await runAddonUpdate({ exec: execMock }, fakeCtx, 'ponytail');
-
-  expect(execCalls.length, 'bundled ponytail must not shell out to npm').toBe(0);
-  const shown = fakeCtx.shown.join('\n');
-  expect(shown).toMatch(/up to date|cannot fetch npm metadata/i);
-  expect(shown).not.toMatch(/Ponytail update failed: tar could not/);
-});
-test('a ponytail update without host exec still avoids npm', async () => {
-  const fakeCtx = createFakeCtx();
-  await runAddonUpdate({}, fakeCtx, 'ponytail');
-  expect(fakeCtx.shown.join('\n')).toMatch(/up to date|cannot fetch npm metadata/i);
+/** A fresh home per spawn: the CLI writes update state, settings and CodeGraph consent under it. */
+const homes: string[] = [];
+function sandbox(): string {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-update-home-'));
+  homes.push(home);
+  return home;
+}
+afterAll(() => {
+  for (const home of homes) rmSync(home, { recursive: true, force: true });
 });
 
 // A file:// URL, not a path: `import()` of `D:/...` reports protocol 'd:' on Windows.
@@ -251,7 +158,7 @@ test('update refreshes the globally installed CLI before delegating', () => {
       cwd: root,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...cliEnv(sandbox()),
         ...deadPricesEnv(),
         // A newer release is what makes the plan stale, which is what this test is about.
         TERSIO_UPDATE_URL: registryUrl('99.0.0'),
@@ -288,7 +195,7 @@ test('update dry-run previews the global CLI refresh without running npm -g', ()
       cwd: root,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...cliEnv(sandbox()),
         ...deadRegistry,
         ...deadReleases,
         PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}`,
@@ -379,7 +286,7 @@ test('update installs the CLI and leaves the agents alone', () => {
       cwd: root,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...cliEnv(sandbox()),
         ...deadRegistry,
         ...deadReleases,
         PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}`,
@@ -422,12 +329,11 @@ test('update aborts before the global install when the payload fails its smoke c
       cwd: root,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...cliEnv(home),
         ...deadPricesEnv(),
         TERSIO_UPDATE_URL: registryUrl('9.9.9'),
         ...deadReleases,
         PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}`,
-        HOME: home,
       },
       timeout: 15000,
     });
@@ -436,6 +342,39 @@ test('update aborts before the global install when the payload fails its smoke c
     expect(result.stderr).toMatch(/failed its smoke check/);
     expect(result.stdout).not.toMatch(/fake-npm install -g/);
     expect(result.stdout).not.toMatch(/fake-npm exec/);
+  } finally {
+    rmSync(fakeBin, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a failed global install fails the update instead of reporting done', () => {
+  const fakeBin = mkdtempSync(path.join(os.tmpdir(), 'omp-update-global-fail-'));
+  const npm = path.join(fakeBin, process.platform === 'win32' ? 'npm.cmd' : 'npm');
+  const home = mkdtempSync(path.join(os.tmpdir(), 'omp-update-global-fail-home-'));
+  try {
+    if (process.platform === 'win32') {
+      writeFileSync(npm, '@echo off\r\nif "%1"=="install" (echo EACCES 1>&2 & exit /b 1)\r\necho fake-npm %*\r\n', 'utf8');
+    } else {
+      writeFileSync(npm, '#!/bin/sh\nif [ "$1" = "install" ]; then echo "EACCES" >&2; exit 1; fi; printf \'fake-npm %s\\n\' "$*"\n', 'utf8');
+      chmodSync(npm, 0o755);
+    }
+    const result = spawnSync(process.execPath, [installer, 'update', '--host', 'omp'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...cliEnv(home),
+        ...deadPricesEnv(),
+        TERSIO_UPDATE_URL: registryUrl('9.9.9'),
+        ...deadReleases,
+        PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}`,
+      },
+      timeout: 15000,
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toMatch(/\[fail\] Global CLI update failed/);
+    expect(result.stdout).not.toMatch(/Done — tersio/);
+    expect(result.stdout, 'agents stay on the old CLI').not.toMatch(/--apply-update/);
   } finally {
     rmSync(fakeBin, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
@@ -459,11 +398,10 @@ test('update pins the resolved version instead of trusting @latest', () => {
       cwd: root,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...cliEnv(home),
         TERSIO_UPDATE_URL: registryUrl('9.9.9'),
         ...deadReleases,
         PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}`,
-        HOME: home,
       },
       timeout: 15000,
     });
@@ -493,7 +431,7 @@ test('a piped update asks nothing and forwards no host', () => {
       cwd: root,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...cliEnv(sandbox()),
         ...deadRegistry,
         ...deadReleases,
         PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}`,
@@ -513,7 +451,7 @@ test('--host still pins the agent, and no prompt appears when stdin is a pipe', 
   const result = spawnSync(process.execPath, [installer, 'update', '--dry-run', '--host', 'pi'], {
     cwd: root,
     encoding: 'utf8',
-    env: { ...process.env, ...deadRegistry, ...deadReleases },
+    env: cliEnv(sandbox(), { ...deadRegistry, ...deadReleases }),
     timeout: 15000,
   });
 

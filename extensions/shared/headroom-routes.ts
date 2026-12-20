@@ -14,6 +14,7 @@ import {
   ompRoutedModelsFiles,
   opencodeConfigFiles,
   restoreOmpGateway,
+  sameUpstream,
   upstreamMismatches,
 } from './headroom-proxy.ts';
 import { liveHeadroomUpstreams } from './headroom-runtime.ts';
@@ -351,17 +352,6 @@ export function nativeProxyUrl(api: string, proxyUrl: string = headroomProxyUrl(
   return /anthropic|google-gemini-cli/i.test(api) ? root : `${root}/v1`;
 }
 
-/** The same upstream, path included: a proxy pointed at another provider must not take this route. */
-function sameUpstream(a: string, b: string): boolean {
-  try {
-    const left = new URL(a);
-    const right = new URL(b);
-    return left.origin === right.origin && left.pathname.replace(/\/+$/, '') === right.pathname.replace(/\/+$/, '');
-  } catch {
-    return a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
-  }
-}
-
 export function nativeRouteRecords(host: NativeRouteHost): HeadroomRouteRecord[] {
   return readState().headroomRoutes?.[host] ?? [];
 }
@@ -381,11 +371,21 @@ export function routeDrifted(host: string, route: HeadroomRoute): boolean {
   return nativeRouteRecords(host).some((record) => sameProxyEndpoint(current, record.original));
 }
 
-function saveRecords(host: NativeRouteHost, records: HeadroomRouteRecord[]): void {
-  const all = readState().headroomRoutes ?? {};
+function saveRecords(host: NativeRouteHost, records: HeadroomRouteRecord[]): boolean {
+  const before = readState().headroomRoutes;
+  const all = { ...before };
   if (records.length > 0) all[host] = records;
   else delete all[host];
-  patchState({ headroomRoutes: all });
+  if (patchState({ headroomRoutes: all })) return true;
+  // A write that did not reach the store may still sit in the process-local copy, where a later route-off would
+  // read it as Tersio's own: put this host's previous value back. Only this host: another process may have saved
+  // another host's route since `before` was read, and the whole row from that snapshot would erase it.
+  const back = { ...readState().headroomRoutes };
+  const previous = before?.[host];
+  if (previous) back[host] = previous;
+  else delete back[host];
+  patchState({ headroomRoutes: back });
+  return false;
 }
 
 interface Target {
@@ -728,35 +728,43 @@ export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = hea
       };
     }
   }
-  const records: HeadroomRouteRecord[] = [];
-  const applied: Target[] = [];
+  const planned = targets
+    .map((target) => ({ target, url: nativeProxyUrl(target.api, proxyUrl) }))
+    .filter(({ target, url }) => !sameProxyEndpoint(target.original, url));
+  if (planned.length === 0) return { ok: true, detail: `${host} already reaches Headroom` };
+  const records: HeadroomRouteRecord[] = planned.map(({ target, url }) => ({
+    file: target.file,
+    provider: target.provider,
+    model: target.model,
+    original: target.original,
+    written: url,
+    ...(target.key ? { key: target.key } : {}),
+  }));
+  // The undo record lands before the first write: an endpoint Tersio cannot put back is never moved.
+  if (!saveRecords(host, records)) {
+    return { ok: false, detail: `${host}: the route record could not be saved; no endpoint was changed` };
+  }
+  let written = 0;
   try {
-    for (const target of targets) {
-      const url = nativeProxyUrl(target.api, proxyUrl);
-      if (sameProxyEndpoint(target.original, url)) continue;
+    for (const { target, url } of planned) {
       target.write(url);
-      applied.push(target);
-      records.push({
-        file: target.file,
-        provider: target.provider,
-        model: target.model,
-        original: target.original,
-        written: url,
-        ...(target.key ? { key: target.key } : {}),
-      });
+      written += 1;
     }
   } catch (e) {
-    for (const target of applied) {
+    // The endpoint whose write threw is included: a failed write may have changed it halfway. Only an endpoint
+    // that could not be put back keeps its record.
+    const stranded: HeadroomRouteRecord[] = [];
+    for (let index = 0; index <= written; index += 1) {
+      const { target } = planned[index]!;
       try {
         target.write(target.original);
       } catch {
-        /* best effort */
+        stranded.push(records[index]!);
       }
     }
+    saveRecords(host, stranded);
     return { ok: false, detail: (e as Error).message };
   }
-  if (records.length === 0) return { ok: true, detail: `${host} already reaches Headroom` };
-  saveRecords(host, records);
   const check = readHeadroomRoute(host, proxyUrl);
   if (check.routed) {
     return {

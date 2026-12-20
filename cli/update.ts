@@ -368,7 +368,7 @@ function planLines(plan: UpdatePlan): { stale: string[]; status: string[] } {
   return { stale, status };
 }
 
-async function runLatestUpdate(hostOverride?: string | string[] | null): Promise<void> {
+async function runLatestUpdate(hostOverride?: string | string[] | null): Promise<boolean> {
   const forwardedArgs = ['--yes'];
   if (dryRun) forwardedArgs.push('--dry-run');
   if (verbose) forwardedArgs.push('--verbose');
@@ -380,7 +380,7 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
   } catch (e) {
     console.error(`[fail] ${(e as Error).message}`);
     process.exitCode = 1;
-    return;
+    return false;
   }
   const targets = requested.length > 0 ? requested : fromArgs;
   const applyArgs = (host: string): string[] => [...forwardedArgs, '--host', host];
@@ -413,17 +413,20 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     process.env.PI_OFFLINE !== '1' &&
     !process.env.CODEGRAPH_LIB_PATH &&
     (!graphCurrent || (graphVersion !== undefined && newerThan(graphVersion, graphCurrent)));
-  const updateCodegraph = async (): Promise<void> => {
+  /** False when the CodeGraph runtime update failed, so the run does not report success. */
+  const updateCodegraph = async (): Promise<boolean> => {
     if (graphEnabled) await disableCodeGraphTelemetry();
-    if (!graphUpdate) return;
+    if (!graphUpdate) return true;
     try {
       const installed = await installCodeGraphBundle(graphVersion);
       console.log(`CodeGraph runtime ${installed} installed`);
       // A new bundle means a new bin path, so the ~/.local/bin link follows it.
       await linkCodeGraphCli();
+      return true;
     } catch (error) {
       console.error(`[fail] CodeGraph runtime: ${(error as Error).message}`);
       process.exitCode = 1;
+      return false;
     }
   };
   if (dryRun) {
@@ -440,7 +443,7 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
         '  [dry-run] the CLI is the target; extensions and add-ons refresh per agent: tersio update --host <agent>',
       );
     }
-    return;
+    return true;
   }
   // Bodies already match the newest release, so only the recorded tag lags: advance it, as the in-session updater does.
   if (plan.ruleLocal && plan.rule && plan.ruleLocal === plan.rule.hashes) {
@@ -449,10 +452,10 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
   }
   console.log(status.join('\n'));
   if (targets.length === 0 && !cliStale) {
-    await updateCodegraph();
+    const graphOk = await updateCodegraph();
     if (addonStale.length > 0)
       console.log('The CLI is up to date; extensions and add-ons refresh per agent: tersio update --host <agent>.');
-    return;
+    return graphOk;
   }
   if (targets.length === 0) console.log('Updating Tersio');
 
@@ -474,8 +477,9 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     } catch (e) {
       console.error(`[fail] Could not run ${sourceEntry}: ${(e as Error).message}`);
       process.exitCode = 1;
+      return false;
     }
-    return;
+    return true;
   }
 
   // Broken payloads (v2.20.0) crash on boot — smoke-check the target before touching anything installed.
@@ -512,7 +516,7 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
       `[hint] Retry once released fixed; manual: npm install -g ${PACKAGE_NAME}@latest --no-audit --no-fund --prefer-online`,
     );
     process.exitCode = 1;
-    return;
+    return false;
   }
 
   // The npx delegation below only refreshes the host-side files; the global CLI keeps its old version until this runs.
@@ -531,10 +535,13 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     // The package manager echoes its own added/changed summary; only failures surface here.
     if (globalResult.stderr) process.stderr.write(globalResult.stderr);
   } catch (e) {
-    sayTagged(`  [warn] Global CLI update skipped: ${(e as Error).message}`);
+    // The agents must not move ahead of a CLI that stayed old, so the run stops here.
+    sayTagged(`  [fail] Global CLI update failed: ${(e as Error).message}`);
     sayTagged(`  [hint] Manual: ${manager.label} install -g ${PACKAGE_NAME}${target}`);
+    process.exitCode = 1;
+    return false;
   }
-  await updateCodegraph();
+  const graphOk = await updateCodegraph();
 
   // No host: the global install above is the whole run, and the add-ons stay as they are.
   if (targets.length === 0) {
@@ -544,9 +551,9 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     try {
       await refreshPrices();
     } catch {
-      /* pricing is best-effort; update already succeeded */
+        /* pricing is best-effort; update already succeeded */
     }
-    return;
+    return graphOk;
   }
 
   // Inherited stdio, no outer spinner; the quiet installer runs, so this parent owns the plan line and closing summary.
@@ -579,6 +586,8 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     const err = e as Error;
     console.error(`[fail] Could not run ${PACKAGE_NAME}${target}: ${err.message}`);
     process.exitCode = 1;
+    return false;
   }
+  return graphOk;
 }
 export { checkForUpdate, newerThan, runLatestUpdate };

@@ -415,7 +415,7 @@ function classifyFetch(e: unknown, ref: string): FetchFailure {
   return { status: 'error', reason: msg.slice(0, 80) };
 }
 
-interface TreeResult {
+export interface TreeResult {
   entries: Map<string, string> | null;
   failure: FetchFailure | null;
 }
@@ -1093,6 +1093,21 @@ export function codexRuntimeFileMatches(rel: string, expected: string, installed
   return false;
 }
 
+/** An installed Claude `.mcp.json` is usable when it names a `tersio` server with a launch command; the command itself is per machine. */
+function mcpEntryUsable(text: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== 'object' || parsed === null || !('mcpServers' in parsed)) return false;
+    const servers = parsed.mcpServers;
+    if (typeof servers !== 'object' || servers === null || !('tersio' in servers)) return false;
+    const entry = servers.tersio;
+    if (typeof entry !== 'object' || entry === null || !('command' in entry) || !('args' in entry)) return false;
+    return typeof entry.command === 'string' && entry.command !== '' && Array.isArray(entry.args);
+  } catch {
+    return false;
+  }
+}
+
 /** Per host: does the tree each agent loads carry this build's bytes, and does its manifest load every entry? */
 async function checkHosts(): Promise<HostRow[]> {
   const rows: HostRow[] = [];
@@ -1159,6 +1174,15 @@ async function checkHosts(): Promise<HostRow[]> {
       const staleFiles: string[] = [];
       const missingFiles: string[] = [];
       for (const rel of CLAUDE_PLUGIN_FILES) {
+        // The installer resolves the MCP launch command per machine, so no packaged copy can match it:
+        // the installed entry is checked for shape instead of text.
+        if (rel === '.mcp.json') {
+          const theirs = await readTextIfExists(path.join(host.dir, ...rel.split('/')));
+          if (theirs === null) missingFiles.push(rel);
+          else if (mcpEntryUsable(theirs)) matched++;
+          else staleFiles.push(rel);
+          continue;
+        }
         const expected = await readTextIfExists(path.join(claudePackagedPluginDir(), ...rel.split('/')));
         if (expected === null) continue;
         const theirs = await readTextIfExists(path.join(host.dir, ...rel.split('/')));
@@ -1575,6 +1599,12 @@ function printScorecard(card: Scorecard, cached: boolean, strict: boolean): void
   }
 }
 
+/** Write the markdown report; rejects when the target cannot be written. */
+export async function writeScorecardReport(card: Scorecard, file: string): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, scorecardMarkdown(card), 'utf8');
+}
+
 /** The scorecard command: read, cache, print, and gate. */
 export async function runUpstream(): Promise<void> {
   await migrateLayout();
@@ -1605,9 +1635,13 @@ export async function runUpstream(): Promise<void> {
     // The report prints above. `--md <file>` is the only way it touches the disk, and only where asked.
     const mdFile = flagValue('--md');
     if (mdFile) {
-      await fs.mkdir(path.dirname(mdFile), { recursive: true }).catch(() => {});
-      await fs.writeFile(mdFile, scorecardMarkdown(card), 'utf8').catch(() => {});
+      try {
+        await writeScorecardReport(card, mdFile);
       console.log(`  Report: ${mdFile}`);
+      } catch (e) {
+        console.error(`[fail] Could not write ${mdFile}: ${(e as Error).message}`);
+        process.exitCode = 1;
+      }
     }
   }
   // A plain run only reports; --check, or --strict, turns a gap of ours, or drift past the ceiling, into a failure.

@@ -67,7 +67,8 @@ export const COL = {
   duration: 'm.d',
   ttft: 'm.tf',
   stopReason: `CASE m.st WHEN 'error' THEN 'error' WHEN 'aborted' THEN 'aborted' ELSE 'stop' END`,
-  errorMessage: 'm.note',
+  // A Codex error note can carry a pretty-printed body; a newline or tab would split the row the reader parses.
+  errorMessage: `replace(replace(replace(m.note, char(10), ' '), char(13), ' '), char(9), ' ')`,
   input: 'm.i',
   output: 'm.o',
   cacheRead: 'm.cr',

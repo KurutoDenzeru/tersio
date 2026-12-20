@@ -5,8 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {shimCommand} from './common.ts';
-import {findPackageRoot, ompPluginsDir, resolveHostBinary} from '../extensions/shared/utils.ts';
+import {findPackageRoot, ompPluginsDir, resolveHostBinary, shimCommand} from '../extensions/shared/utils.ts';
 import {repointTersioMcp, tersioMcpHosts, tersioMcpStale} from '../extensions/shared/mcp-config.ts';
 
 const root = findPackageRoot(dirname(fileURLToPath(import.meta.url)));

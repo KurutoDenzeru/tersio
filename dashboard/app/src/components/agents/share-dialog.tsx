@@ -281,12 +281,10 @@ function shareText(card: Card, money: (v: number) => string): string {
 }
 
 export function ShareDialog({
-  open,
   onClose,
   range,
   money,
 }: {
-  open: boolean
   onClose: () => void
   range: AgentRange
   money: (v: number) => string
@@ -323,7 +321,7 @@ export function ShareDialog({
 
   // Rasterize once per open, so both copy and download read the same bytes.
   useEffect(() => {
-    if (!open || !card) return undefined
+    if (!card) return undefined
     let live = true
     const img = new Image()
     const url = URL.createObjectURL(
@@ -348,7 +346,7 @@ export function ShareDialog({
       live = false
       URL.revokeObjectURL(url)
     }
-  }, [open, card, money, brand])
+  }, [card, money, brand])
 
   /** Renders the card to PNG bytes. Both copy and download read these bytes. */
   const raster = (): Promise<Blob | null> => {
@@ -466,7 +464,7 @@ export function ShareDialog({
 
   return (
     <Dialog
-      open={open}
+      open
       onOpenChange={(next) => {
         if (!next) onClose()
       }}

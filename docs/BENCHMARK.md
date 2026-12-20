@@ -182,6 +182,44 @@ section 8 come from the turns, not from the session's last line.
 The agentic surface needs the reset as much as the others: the agent has to meet the injected bug
 again, so the context and the working tree both go back to their starting state before each turn.
 
+### The agentic runner
+
+`bench/agentic/run.ts` measures the agentic surface: `omp -p` runs on a clone of this repository with one
+bug injected, base and Tersio alternating. Each session is paid, so the plan starts only with `--yes`:
+
+```bash
+bun run bench:agentic --dry-run                      # print the plan, start nothing
+bun run bench:agentic --yes --out /tmp/agentic-run   # 2 warm-ups, then 3 measured pairs
+bun run bench:agentic --aggregate /tmp/agentic-run   # re-print the table from a finished folder, no omp
+```
+
+Other flags: `--runs <n>`, `--prompt <text>` and `--max-time <duration>` (per session, default `10m`).
+`--conditions base,tersio,tersio-ultra,tersio-full,tersio-lite,tersio-off,tersio-nohr` picks the arms (default `base,tersio`).
+`tersio-ultra`, `tersio-full`, `tersio-lite` and `tersio-off` run Tersio with Caveman and Ponytail at `ultra`, `full`, `lite` or `off`, and
+`tersio-nohr` runs Tersio with Headroom off, through a `TERSIO_HOME` that holds a copy of
+your settings with the condition's changes and links every other entry of your Tersio home except the usage database, so your real settings stay untouched and CodeGraph and Headroom state match the `tersio` arm. On Windows, the links to files in that home need Developer Mode or an administrator shell (the fixture's `node_modules` and the folder links are junctions and need no privilege). Rounds rotate the order, so `--runs` a multiple of the arm
+count puts every arm in every position equally often.
+By default the output goes to a timestamped folder under `~/.cache/tersio-bench/`. The clone and the condition homes live in `~/.cache/tersio-bench/work-<hash of --out>`, always under that cache folder, never beside a custom `--out`, so two benchmarks with different `--out` never touch each other's fixture; two on the same `--out` are refused. `--conditions` must not repeat an arm.
+
+The base arm is `omp -p --no-extensions --only-mcp=<every server of your mcp.json except tersio>`. The
+tersio arm is `omp -p`. Both run on your live agent directory and login: a copied `agent.db` was signed out
+in testing, so the runner copies nothing. `--out` must name a folder that is empty or does not exist yet; any earlier content, finished or interrupted, is refused. Plugins that omp loads from
+`~/.omp/plugins`, such as the Tersio skills, load in both arms, so
+their prompt cost is not part of the difference. Each run is a fresh `omp -p` process with its own session
+directory. That is not the one-session procedure above, so do not compare these numbers with it.
+
+The fixture is a `git clone --no-hardlinks` of this repository, with `node_modules` symlinked from it.
+Unlike `The fixture repo` above, it runs no `bun install` and no build. The runner removes the `case 3:`
+line of `extensions/shared/rtk-rewrite.ts` and commits that, so HEAD carries the bug. Before any paid
+run, the RTK rewrite test must pass on the unmodified clone and then report exactly one failed test on the bugged one, or the run stops. After each turn, `test/` is checked with a `git diff` against the bug commit plus a list of untracked files, so a test edited and committed by omp, or a new test file, counts as an edited test; a failing git check stops the run. On Windows, omp runs through `cmd.exe`, which cannot take a `"`, `%` or line break in `--prompt` or `--out` (nor `& | < > ^ ( ) !` in an argument without spaces); the runner stops before spending quota when it meets one. Each run first resets the whole clone to that commit with
+`git reset --hard` and `git clean -fd`; ignored files such as `node_modules` and `.codegraph/` stay.
+
+Output goes to `--out`: `results.jsonl`, `summary.md`, and one folder per run (`warm-base`, `base-1`,
+`tersio-1`, ...) with omp's session files, `stdout.txt` and `stderr.txt`. Sub-sessions such as the advisor
+are summed into the spend line and into the `cost` row; the other rows are the main session only. A run whose folder holds no session file is listed on a `Skipped` line instead of stopping the summary, and `omp exited non-zero` counts runs whose `omp` failed. The `target test green` row is the verify
+result after the turn. A red run still counts for turns, time and cost, so check it before you read the
+cost row.
+
 ## 3. Surfaces
 
 Run every mode and level on every surface that applies to it, and never mix results across

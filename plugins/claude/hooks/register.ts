@@ -118,9 +118,14 @@ async function readModeContext($: SettingsReader): Promise<ModeContext> {
     const configDir = String((await $.env.get('CLAUDE_CONFIG_DIR')) ?? '').trim();
     const root = String((await $.env.get('CLAUDE_PLUGIN_ROOT')) ?? '');
     const base = configDir || home + '/.claude';
-    const path = root ? root + '/hooks/mode-context.json' : base + '/tersio-marketplace/tersio/hooks/mode-context.json';
+    const plugin = root || base + '/tersio-marketplace/tersio';
+    const path = plugin + '/hooks/mode-context.json';
     if (!(await $.fs.exists(path))) return {};
-    modeContextCache = JSON.parse(String(await $.fs.read(path))) as ModeContext;
+    const context = JSON.parse(String(await $.fs.read(path))) as ModeContext;
+    // The file ships in git too, so it names the pstack folder by token, not by a machine path.
+    // A replacer function: a plain string would read `$&` and friends in the path as replacement patterns.
+    if (context.pstack) context.pstack = context.pstack.replaceAll('{CLAUDE_PLUGIN_ROOT}', () => plugin);
+    modeContextCache = context;
     return modeContextCache;
   } catch {
     return {};

@@ -67,17 +67,6 @@ export async function handleHeadroomRoutes(
       ctx.json(res, 400, { ok: false, error: 'headroom is not installed' });
       return true;
     }
-    try {
-      const conflict = headroomRestartConflict('dashboard', {}, liveHeadroomUpstreams());
-      if (conflict) {
-        ctx.json(res, 409, { ok: false, error: conflict });
-        return true;
-      }
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      ctx.json(res, 409, { ok: false, error: `Headroom routes could not be inspected: ${detail}` });
-      return true;
-    }
     ctx.json(res, 200, await ctx.ensureRuntime(bin));
     return true;
   }
@@ -99,9 +88,8 @@ export async function handleHeadroomRoutes(
         };
       });
     // The port travels with the route list: one line states where agents point and where the
-    // OMP session bridge answers when the durable proxy holds the shared port.
-    // The yield port is a configuration, not a fact: the OMP session bridge only exists while a
-    // session runs, so it is reported only when something actually answers there.
+    // OMP session bridge answers. The bridge exists only while an OMP session runs, so its port
+    // is reported only when something actually answers there.
     const bridgePort = ompDashboardPort(headroomProxyPort());
     // Identity comes from the bridge's own header: a bare TCP answer proves only that something listens.
     const bridgeUp = await tersioBridgeOn(bridgePort);

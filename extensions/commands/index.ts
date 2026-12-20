@@ -16,7 +16,7 @@ import type {ExtensionApi, ExtensionCtx} from '../shared/types.ts';
 
 const HELP = [
   '/tersio status [on|off|toggle] — show state; on/off/toggle sets the footer line and saves it as default',
-  '/tersio update <ponytail|rtk|caveman|all> [--dry-run]',
+  '/tersio update <rtk|caveman|all> [--dry-run]',
   '/tersio dashboard — open the Dashboard',
   '/tersio help — this table',
   'mode switches: /caveman /rtk /combo (tersio) + /ponytail (upstream) + /headroom',
@@ -185,10 +185,10 @@ export default function tersioCommandsExtension(pi: ExtensionApi): void {
         const dryRun = parts.includes('--dry-run');
         const target = parts.filter((p) => p !== '--dry-run' && p !== 'update' && p !== 'tersio').join(' ');
         if (!target) {
-          ctx?.ui?.notify?.('Usage: /tersio update <ponytail|rtk|caveman|all> [--dry-run]', 'warning');
+          ctx?.ui?.notify?.('Usage: /tersio update <rtk|caveman|all> [--dry-run]', 'warning');
           return;
         }
-        await runAddonUpdate(pi, ctx, target, dryRun);
+        await runAddonUpdate(ctx, target, dryRun);
         return;
       }
       if (sub === 'dashboard') {

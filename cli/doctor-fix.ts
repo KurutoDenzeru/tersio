@@ -12,7 +12,7 @@ import {
     PACKAGE_VERSION,
     readPluginsPackage,
     removeExtensionFromConfig,
-    shimCommand,
+    shortError,
     verbose,
 } from './common.ts';
 import {execNetwork, sayTagged} from './interactive.ts';
@@ -26,19 +26,22 @@ import {
     resolveHostBinary,
     resolveRtkBinary,
     RTK_INSTALL_DOCS,
+    shimCommand,
 } from '../extensions/shared/utils.ts';
-import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
+import {headroomProxyUrl, ompRoutedModelsFiles} from '../extensions/shared/headroom-proxy.ts';
+import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
 import {runLatestUpdate} from './update.ts';
 import {
     isObsoleteTreeFile,
     OPENCODE_ENTRY,
+    dropSeparatePonytail,
     PONYTAIL_PKG,
     syncPluginManifest,
     syncTreeFiles,
     TREE_FILES,
     treeFilesFor,
 } from './manifest.ts';
-import {detectHosts, hostExtensionsDir} from './hosts.ts';
+import {detectHosts, hostExtensionsDir, ompPackageLink} from './hosts.ts';
 import {opencodeConfigDir} from '../extensions/shared/host-caps.ts';
 import {editOpencodePlugins} from './opencode-config.ts';
 import {repointTersioMcp, tersioMcpHosts, tersioMcpStale} from '../extensions/shared/mcp-config.ts';
@@ -255,6 +258,11 @@ async function fixExtensions(): Promise<void> {
   }
   const pluginsDir = getOmpPluginsDir();
   console.log('  Doctor --fix: restoring plugin extension files');
+  const link = ompPackageLink();
+  if (link) {
+    sayTagged(`  [skip] the omp plugin is linked to ${link}; doctor writes nothing into a linked checkout`);
+    return;
+  }
   const pluginExtDir = path.join(pluginsDir, 'node_modules', '@krtclcdy', 'tersio', 'extensions');
   await fs.mkdir(pluginExtDir, { recursive: true });
 
@@ -364,31 +372,24 @@ async function fixRtk(): Promise<void> {
 }
 
 async function fixPonytail(pluginsDir: string): Promise<void> {
-  // Ponytail rides inside tersio now. The old dependency made a host list it as a second plugin, so the repair drops the entry, the override, and the sibling copy the host still discovers.
+  // Ponytail rides inside tersio: drop the separate package an older install added, then reinstall tersio so its bundled copy is whole.
   console.log('  Doctor --fix: drop the separate Ponytail package');
-  await fs.mkdir(pluginsDir, { recursive: true });
-  const pkgPath = path.join(pluginsDir, 'package.json');
-  const pkg = await readPluginsPackage(pkgPath);
-  pkg.dependencies[PACKAGE_NAME] = PACKAGE_VERSION;
-  const hadEntry = PONYTAIL_PKG in pkg.dependencies;
-  delete pkg.dependencies[PONYTAIL_PKG];
-  if (typeof pkg.overrides === 'object' && pkg.overrides !== null) {
-    const overrides = { ...(pkg.overrides as Record<string, string>) };
-    delete overrides[PONYTAIL_PKG];
-    if (Object.keys(overrides).length === 0) delete pkg.overrides;
-    else pkg.overrides = overrides;
-  }
-  const sibling = path.join(pluginsDir, 'node_modules', '@dietrichgebert', 'ponytail');
   if (dryRun) {
-    if (hadEntry) sayTagged(`  [dry-run] would drop ${PONYTAIL_PKG} from ${pkgPath}, and ${sibling} when present`);
+    if (await dropSeparatePonytail(pluginsDir, true))
+      sayTagged(`  [dry-run] would drop ${PONYTAIL_PKG} and its separate copy`);
     console.log(
       '  [dry-run] would write the plugin manifest, then run: npm install --no-audit --no-fund (in plugins dir)',
     );
     return;
   }
-  if (hadEntry) console.log(`  [migrate] dropped ${PONYTAIL_PKG} (now bundled in tersio)`);
+  await fs.mkdir(pluginsDir, { recursive: true });
+  if (await dropSeparatePonytail(pluginsDir, false))
+    console.log(`  [migrate] dropped ${PONYTAIL_PKG} (now bundled in tersio)`);
+  // The exact version: npm prunes a package the manifest does not list.
+  const pkgPath = path.join(pluginsDir, 'package.json');
+  const pkg = await readPluginsPackage(pkgPath);
+  pkg.dependencies[PACKAGE_NAME] = PACKAGE_VERSION;
   await fs.writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
-  await fs.rm(sibling, { recursive: true, force: true }).catch(() => undefined);
   await execNetwork('Restoring bundled Ponytail', NPM_BIN, ['install', '--no-audit', '--no-fund'], {
     cwd: pluginsDir,
     timeout: 180000,
@@ -397,14 +398,9 @@ async function fixPonytail(pluginsDir: string): Promise<void> {
   });
 }
 
-/** The decisive line of a failed command, so one [warn] line carries the reason. */
-function shortError(e: unknown): string {
-  return ((e as Error & { stderr?: string }).stderr || (e as Error).message || '').trim().slice(0, 200);
-}
-
 async function fixCli(): Promise<void> {
   console.log('  Doctor --fix: updating CLI + add-ons');
-  await runLatestUpdate();
+  if (!(await runLatestUpdate())) throw new Error('the update did not complete — see the lines above');
 }
 
 /** OpenCode's manager can lose its daemonized serve process, so `stop` and `restart` cannot reach it: kill the orphan by pid, then start the service again. */
@@ -439,6 +435,18 @@ async function fixOpencodeService(): Promise<void> {
   });
 }
 
+/** True when some agent's config points at the durable proxy; OMP's session transport needs none. A config that exists but cannot be read counts as routed. */
+function durableProxyWanted(): boolean {
+  return detectHosts().some((host) => {
+    try {
+      const route = readHeadroomRoute(host.id);
+      return route.routed || route.unreadable === true || (host.id === 'omp' && ompRoutedModelsFiles().length > 0);
+    } catch {
+      return true;
+    }
+  });
+}
+
 /** Reuse a healthy proxy or start one without interrupting other users. */
 async function fixHeadroomProxies(): Promise<void> {
   const bin = resolveHeadroomBinary();
@@ -447,6 +455,10 @@ async function fixHeadroomProxies(): Promise<void> {
     sayTagged(
       `  [dry-run] would reuse a healthy proxy or start one on ${headroomProxyUrl()} without stopping existing proxies`,
     );
+    return;
+  }
+  if (!durableProxyWanted()) {
+    sayTagged(`  [ok] no agent routes through the shared Headroom proxy (${headroomProxyUrl()}); OMP sessions compress in their own Headroom child`);
     return;
   }
   const result = await ensureHeadroomRuntime(bin);

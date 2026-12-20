@@ -1,11 +1,11 @@
 // Single list of install writes, shared by installer, doctor, and tests.
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { findPackageRoot, readTextIfExists } from '../extensions/shared/utils.ts';
 import type { WriteOptions } from './common.ts';
-import { writeIfChanged } from './common.ts';
+import { readPluginsPackage, writeIfChanged } from './common.ts';
 
 export const EXT_DIR = path.join(findPackageRoot(path.dirname(fileURLToPath(import.meta.url))), 'extensions');
 
@@ -47,6 +47,7 @@ export const TREE_FILES: readonly string[] = [
   'shared/headroom-routing.ts',
   'shared/headroom-routes.ts',
   'shared/headroom-runtime.ts',
+  'shared/headroom-gateway-pool.ts',
   'shared/headroom-session-gateway.ts',
   'shared/jsonc-edit.ts',
   'shared/host-caps.ts',
@@ -222,6 +223,31 @@ export const PONYTAIL_DIR = path.join(EXT_DIR, 'ponytail');
 
 /** The vendored copy's package name; the migration drops this entry from an older install. */
 export const PONYTAIL_PKG = '@dietrichgebert/ponytail';
+
+/** Drop the separate Ponytail package an older install added: its dependency, its override, and the sibling copy a host still discovers. True when anything was there. */
+export async function dropSeparatePonytail(pluginsDir: string, dryRun: boolean): Promise<boolean> {
+  const pkgPath = path.join(pluginsDir, 'package.json');
+  const pkg = await readPluginsPackage(pkgPath);
+  let dropped = false;
+  if (PONYTAIL_PKG in pkg.dependencies) {
+    delete pkg.dependencies[PONYTAIL_PKG];
+    dropped = true;
+  }
+  const overrides: Record<string, string> =
+    typeof pkg.overrides === 'object' && pkg.overrides !== null ? { ...(pkg.overrides as Record<string, string>) } : {};
+  if (PONYTAIL_PKG in overrides) {
+    delete overrides[PONYTAIL_PKG];
+    if (Object.keys(overrides).length === 0) delete pkg.overrides;
+    else pkg.overrides = overrides;
+    dropped = true;
+  }
+  const sibling = path.join(pluginsDir, 'node_modules', ...PONYTAIL_PKG.split('/'));
+  const hasSibling = existsSync(sibling);
+  if (dryRun) return dropped || hasSibling;
+  if (dropped) await fs.writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
+  if (hasSibling) await fs.rm(sibling, { recursive: true, force: true });
+  return dropped || hasSibling;
+}
 
 /** The vendored copy's own manifest holds the version, so the scorecard and the copy never drift. */
 export const PONYTAIL_VERSION: string = ((): string => {

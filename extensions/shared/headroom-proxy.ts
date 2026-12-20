@@ -2,14 +2,14 @@
 // Nothing here starts a proxy; headroom's own install does that.
 import fs from 'node:fs';
 import path from 'node:path';
-import {homeDir, ompAgentDataDir, ompAgentDir as resolveOmpAgentDir, ompHostModelsDb, tersioHome} from './utils.ts';
+import {homeDir, ompAgentDataDir, ompAgentDir as resolveOmpAgentDir, ompHostModelsDb} from './utils.ts';
 import {hostCap, opencodeConfigDir} from './host-caps.ts';
 import {sqliteRead} from './sqlite.ts';
 
 /** Headroom's default proxy port, written into the durable config of the tools its init omits. */
 export const HEADROOM_PORT = 8787;
 
-/** Port a session bridge yields to when the durable proxy claims the shared one. */
+/** Port the OMP session dashboard bridge listens on; never the proxy port. */
 export const OMP_DASHBOARD_PORT = 8790;
 
 export function ompDashboardPort(exclude?: number): number {
@@ -21,98 +21,6 @@ export function ompDashboardPort(exclude?: number): number {
   for (let port = first + 1; port < 65_536; port += 1) if (port !== exclude) return port;
   for (let port = first - 1; port > 0; port -= 1) if (port !== exclude) return port;
   return first;
-}
-
-/** A proxy start leaves this claim so a session bridge on the shared port steps aside. */
-export function headroomProxyClaimFile(): string {
-  return path.join(tersioHome(), 'headroom-proxy-request');
-}
-
-export function claimHeadroomProxyPort(port: number): void {
-  try {
-    fs.mkdirSync(path.dirname(headroomProxyClaimFile()), { recursive: true });
-    fs.writeFileSync(headroomProxyClaimFile(), `${process.pid}:${port}:${Date.now()}`);
-  } catch {
-    /* a claim that will not write only leaves the bridge where it is */
-  }
-}
-
-export function releaseHeadroomProxyPort(): void {
-  try {
-    fs.rmSync(headroomProxyClaimFile(), { force: true });
-  } catch {
-    /* best effort */
-  }
-}
-
-/**
- * True while the claiming process is alive, the claim names `port`, and it is recent: a crashed
- * start leaves a stale claim that cannot demote the bridge, another port is not this bridge's, and
- * an old claim whose pid was reused cannot pass for the starter.
- */
-const CLAIM_MAX_AGE_MS = 120_000;
-
-export function headroomProxyPortClaimed(port: number): boolean {
-  try {
-    const [rawPid, rawPort, rawAt] = fs.readFileSync(headroomProxyClaimFile(), 'utf8').split(':');
-    const pid = Number(rawPid);
-    const at = Number(rawAt);
-    if (!Number.isSafeInteger(pid) || pid <= 0 || Number(rawPort) !== port) return false;
-    if (!Number.isFinite(at) || Date.now() - at > CLAIM_MAX_AGE_MS) return false;
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Session-gateway children live beside the durable proxy; one file per pid avoids shared rewrites. */
-function sessionChildDir(): string {
-  return path.join(tersioHome(), 'headroom-session-children');
-}
-
-export function registerSessionGatewayChild(pid: number): void {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return;
-  try {
-    fs.mkdirSync(sessionChildDir(), { recursive: true });
-    fs.writeFileSync(path.join(sessionChildDir(), String(pid)), '');
-  } catch {
-    /* an unrecorded child can only make a later start refuse, never kill anything */
-  }
-}
-
-export function unregisterSessionGatewayChild(pid: number): void {
-  try {
-    fs.rmSync(path.join(sessionChildDir(), String(pid)), { force: true });
-  } catch {
-    /* already gone */
-  }
-}
-
-/** Live pids of session gateways this machine started; a dead entry is dropped as it is read. */
-export function sessionGatewayChildPids(): number[] {
-  let names: string[];
-  try {
-    names = fs.readdirSync(sessionChildDir());
-  } catch {
-    return [];
-  }
-  const alive: number[] = [];
-  for (const name of names) {
-    const pid = Number(name);
-    if (!Number.isSafeInteger(pid) || pid <= 0) continue;
-    try {
-      process.kill(pid, 0);
-      alive.push(pid);
-    } catch {
-      try {
-        fs.rmSync(path.join(sessionChildDir(), name), { force: true });
-      } catch {
-        /* the next read retries */
-      }
-    }
-  }
-  return alive;
 }
 
 /** The URL every reader and writer uses; the override keeps tests and alternate installs off the default port. */
@@ -501,7 +409,7 @@ export function restoreOmpGateway(port: number = headroomProxyPort(), file?: str
   }
   if (!changed) return false;
   try {
-    fs.writeFileSync(target, lines.filter((_, index) => !drop.has(index)).join('\n'), 'utf8');
+    fs.writeFileSync(target, lines.filter((_, index) => !drop.has(index)).join(text.includes('\r\n') ? '\r\n' : '\n'), 'utf8');
     return true;
   } catch {
     return false;

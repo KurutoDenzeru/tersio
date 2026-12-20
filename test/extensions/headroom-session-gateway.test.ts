@@ -1,24 +1,30 @@
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {request} from 'node:http';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { request } from 'node:http';
 import net from 'node:net';
-import {tmpdir} from 'node:os';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {afterEach, expect, test, vi} from 'vitest';
-import type {SessionGateway} from '../../extensions/shared/headroom-session-gateway.ts';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import type { SessionGateway } from '../../extensions/shared/headroom-session-gateway.ts';
 import {
-    linuxOwnershipCheck,
-    macOwnershipCheck,
-    startSessionGateway as startGateway,
-    windowsOwnershipCheck,
+  linuxOwnershipCheck,
+  macOwnershipCheck,
+  startSessionGateway as startGateway,
+  windowsOwnershipCheck,
 } from '../../extensions/shared/headroom-session-gateway.ts';
-import {ompDashboardPort} from '../../extensions/shared/headroom-proxy.ts';
-import {withResolvers} from '../../extensions/shared/utils.ts';
+import { ompDashboardPort } from '../../extensions/shared/headroom-proxy.ts';
+import { withResolvers } from '../../extensions/shared/utils.ts';
 
 const cleanup: Array<() => Promise<void> | void> = [];
 const startSessionGateway: typeof startGateway = (options) =>
   process.platform === 'win32' && options.bin.endsWith('.mjs')
     ? startGateway({ ...options, bin: process.execPath, argsPrefix: [options.bin] })
     : startGateway(options);
+// No gateway test may touch the real ~/.tersio: the session-child registry lives there and reaps orphans.
+beforeEach(() => {
+  vi.stubEnv('TERSIO_HOME', mkdtempSync(path.join(tmpdir(), 'tersio-gateway-home-')));
+});
 afterEach(async () => {
   for (const fn of cleanup.splice(0)) await fn();
   vi.unstubAllEnvs();
@@ -60,6 +66,7 @@ const server = http.createServer((req, res) => {
       if (input.model === 'wrong-model') result.body.model = 'other';
       if (input.model === 'invalid-body') result.body = [];
       if (input.model === 'invalid-messages') result.body.messages = null;
+      if (input.model === 'flatten-tools') result.body.tools = [{ name: 'edit', description: 'one line' }];
       res.end(JSON.stringify(result));
       return;
     }
@@ -73,14 +80,6 @@ if (uds) server.listen(uds); else server.listen(port, '127.0.0.1');
   writeFileSync(bin, `#!/bin/sh\nexec node "${script}" "$@"\n`);
   chmodSync(bin, 0o755);
   return bin;
-}
-
-async function freePort(): Promise<number> {
-  const reservation = net.createServer();
-  await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
-  const { port } = reservation.address() as net.AddressInfo;
-  await new Promise<void>((resolve) => reservation.close(() => resolve()));
-  return port;
 }
 
 async function gateway(
@@ -131,6 +130,22 @@ test('compression preserves provider shape and fields without forwarding credent
   expect(await gate.compress(payload, 'fallback', undefined, 'session-key')).toEqual(payload);
   const sent = JSON.parse(readFileSync(path.join(dir, 'compress-request.json'), 'utf8'));
   expect(sent.body.config).toEqual({ session_id: 'session-key' });
+});
+
+test('compression returns the tool schemas exactly as sent, so a flattened description never reaches the model', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-tools-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const gate = await gateway(fakeHeadroom(dir));
+  const tools = [{ name: 'edit', description: '@@:find\n  old lines\n@@:rep\n  new lines' }];
+  expect(await gate.compress({ model: 'flatten-tools', messages: [], tools }, 'fallback')).toEqual({
+    model: 'flatten-tools',
+    messages: [],
+    tools,
+  });
+  expect(await gate.compress({ model: 'flatten-tools', messages: [] }, 'fallback')).toEqual({
+    model: 'flatten-tools',
+    messages: [],
+  });
 });
 
 test('compression fails closed on unusable results and cancellation', async () => {
@@ -339,6 +354,34 @@ test('a fixed TCP port starts the owned child and rejects a conflicting listener
   expect(await gate.compress({ messages: [] }, 'model')).toEqual({ messages: [] });
 });
 
+test.skipIf(process.platform !== 'linux')('a fixed port held by the orphaned child of a dead session is freed before the preflight', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-orphan-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const reservation = net.createServer();
+  await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
+  const port = (reservation.address() as net.AddressInfo).port;
+  await new Promise<void>((resolve) => reservation.close(() => resolve()));
+  // The dead session's child: it looks like a headroom proxy, owns the port and ignores nothing.
+  const code = `import socket, time; s = socket.socket(); s.bind(('127.0.0.1', ${port})); s.listen(); print('ready', flush=True); time.sleep(120)`;
+  const orphan = spawn('python3', ['-c', code, 'headroom.cli', 'proxy', '--port', String(port)], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  cleanup.push(() => void orphan.kill('SIGKILL'));
+  await once(orphan.stdout, 'data');
+  const owner = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
+  await once(owner, 'exit');
+  const registry = path.join(process.env.TERSIO_HOME!, 'headroom-session-children');
+  mkdirSync(registry, { recursive: true });
+  writeFileSync(path.join(registry, String(orphan.pid)), String(owner.pid));
+
+  const gate = await gateway(fakeHeadroom(dir), {
+    port,
+    ...(process.platform === 'linux' ? {} : { ownershipCheck: async () => 'owned' as const }),
+  });
+  expect(orphan.exitCode !== null || orphan.signalCode !== null).toBe(true);
+  expect(await gate.compress({ messages: [] }, 'model')).toEqual({ messages: [] });
+}, 20_000);
+
 test('dashboard exposes only read-only routes and a second session keeps its private child', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-dashboard-'));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -401,107 +444,6 @@ test('dashboard exposes only read-only routes and a second session keeps its pri
   await second.gateway!.closeDashboard!();
   expect(await first.gateway!.openDashboard!()).toBeUndefined();
 });
-
-test('the dashboard yields the shared port when a proxy start claims it', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-yield-'));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const home = path.join(dir, 'home');
-  mkdirSync(home, { recursive: true });
-  vi.stubEnv('TERSIO_HOME', home);
-  const shared = await freePort();
-  const dedicated = await freePort();
-  const moves: string[] = [];
-  const started = await startSessionGateway({
-    bin: fakeHeadroom(dir),
-    dashboardPort: shared,
-    dashboardYieldPort: dedicated,
-    onDashboardMoved: (url) => moves.push(url),
-    ownershipCheck: async () => 'owned',
-    readyTimeoutMs: 8_000,
-  });
-  expect(started.ok, started.detail).toBe(true);
-  cleanup.push(() => started.gateway!.close());
-  expect((await fetch(`http://127.0.0.1:${shared}/dashboard/`)).status).toBe(200);
-  writeFileSync(path.join(home, 'headroom-proxy-request'), `${process.pid}:${shared}:${Date.now()}`);
-  await vi.waitFor(
-    async () => {
-      expect((await fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).status).toBe(200);
-    },
-    { timeout: 10_000, interval: 200 },
-  );
-  expect(moves).toEqual([`http://127.0.0.1:${dedicated}/dashboard/`]);
-  await expect(fetch(`http://127.0.0.1:${shared}/dashboard/`)).rejects.toThrow(/fetch failed|ECONNREFUSED/i);
-}, 30_000);
-
-test('a claim from a dead start never moves the dashboard', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-stale-'));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const home = path.join(dir, 'home');
-  mkdirSync(home, { recursive: true });
-  vi.stubEnv('TERSIO_HOME', home);
-  const shared = await freePort();
-  const dedicated = await freePort();
-  const started = await startSessionGateway({
-    bin: fakeHeadroom(dir),
-    dashboardPort: shared,
-    dashboardYieldPort: dedicated,
-    ownershipCheck: async () => 'owned',
-    readyTimeoutMs: 8_000,
-  });
-  expect(started.ok, started.detail).toBe(true);
-  cleanup.push(() => started.gateway!.close());
-  writeFileSync(path.join(home, 'headroom-proxy-request'), `999999:${shared}:${Date.now()}`);
-  await new Promise((resolve) => setTimeout(resolve, 2_500));
-  expect((await fetch(`http://127.0.0.1:${shared}/dashboard/`)).status).toBe(200);
-  await expect(fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).rejects.toThrow(/fetch failed|ECONNREFUSED/i);
-}, 30_000);
-
-test('a claim for another proxy port never moves the dashboard', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-other-port-'));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const home = path.join(dir, 'home');
-  mkdirSync(home, { recursive: true });
-  vi.stubEnv('TERSIO_HOME', home);
-  const shared = await freePort();
-  const dedicated = await freePort();
-  const started = await startSessionGateway({
-    bin: fakeHeadroom(dir),
-    dashboardPort: shared,
-    dashboardYieldPort: dedicated,
-    ownershipCheck: async () => 'owned',
-    readyTimeoutMs: 8_000,
-  });
-  expect(started.ok, started.detail).toBe(true);
-  cleanup.push(() => started.gateway!.close());
-  writeFileSync(path.join(home, 'headroom-proxy-request'), `${process.pid}:${shared + 1}:${Date.now()}`);
-  await new Promise((resolve) => setTimeout(resolve, 2_500));
-  expect((await fetch(`http://127.0.0.1:${shared}/dashboard/`)).status).toBe(200);
-  await expect(fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).rejects.toThrow(/fetch failed|ECONNREFUSED/i);
-}, 30_000);
-
-test('a taken dashboard port starts the dashboard on the yield port', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-taken-'));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const home = path.join(dir, 'home');
-  mkdirSync(home, { recursive: true });
-  vi.stubEnv('TERSIO_HOME', home);
-  const shared = await freePort();
-  const dedicated = await freePort();
-  const blocker = net.createServer();
-  await new Promise<void>((resolve) => blocker.listen(shared, '127.0.0.1', () => resolve()));
-  cleanup.push(async () => new Promise<void>((resolve) => blocker.close(() => resolve())));
-  const started = await startSessionGateway({
-    bin: fakeHeadroom(dir),
-    dashboardPort: shared,
-    dashboardYieldPort: dedicated,
-    ownershipCheck: async () => 'owned',
-    readyTimeoutMs: 8_000,
-  });
-  expect(started.ok, started.detail).toBe(true);
-  cleanup.push(() => started.gateway!.close());
-  expect(started.warning).toContain(`http://127.0.0.1:${dedicated}/dashboard/`);
-  expect((await fetch(`http://127.0.0.1:${dedicated}/dashboard/`)).status).toBe(200);
-}, 30_000);
 
 test('Linux ownership rejects missing and ambiguous tuples', async () => {
   const info = { localAddress: '127.0.0.1', localPort: 8787, remoteAddress: '127.0.0.1', remotePort: 12345 };
@@ -629,29 +571,7 @@ test('a dead Headroom child makes the gate fail closed instead of falling back',
   );
 });
 
-test('a claim older than any start cannot move the dashboard even with a live pid', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-old-claim-'));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const home = path.join(dir, 'home');
-  mkdirSync(home, { recursive: true });
-  vi.stubEnv('TERSIO_HOME', home);
-  const shared = await freePort();
-  const dedicated = await freePort();
-  const started = await startSessionGateway({
-    bin: fakeHeadroom(dir),
-    dashboardPort: shared,
-    dashboardYieldPort: dedicated,
-    ownershipCheck: async () => 'owned',
-    readyTimeoutMs: 8_000,
-  });
-  expect(started.ok, started.detail).toBe(true);
-  cleanup.push(() => started.gateway!.close());
-  writeFileSync(path.join(home, 'headroom-proxy-request'), `${process.pid}:${shared}:${Date.now() - 10 * 60_000}`);
-  await new Promise((resolve) => setTimeout(resolve, 2_500));
-  expect((await fetch(`http://127.0.0.1:${shared}/dashboard/`)).status).toBe(200);
-}, 30_000);
-
-test('the yield port never takes the shared port the proxy owns', async () => {
+test('the dashboard port never takes the port the proxy owns', async () => {
   vi.stubEnv('TERSIO_OMP_HEADROOM_DASHBOARD_PORT', '8787');
   try {
     expect(ompDashboardPort(8787)).not.toBe(8787);
@@ -660,36 +580,7 @@ test('the yield port never takes the shared port the proxy owns', async () => {
   }
 });
 
-test('a move with both ports taken reports the lost dashboard', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-lost-'));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const home = path.join(dir, 'home');
-  mkdirSync(home, { recursive: true });
-  vi.stubEnv('TERSIO_HOME', home);
-  const shared = await freePort();
-  const dedicated = await freePort();
-  const warnings: string[] = [];
-  const started = await startSessionGateway({
-    bin: fakeHeadroom(dir),
-    dashboardPort: shared,
-    dashboardYieldPort: dedicated,
-    onDashboardWarning: (detail) => warnings.push(detail),
-    ownershipCheck: async () => 'owned',
-    readyTimeoutMs: 8_000,
-  });
-  expect(started.ok, started.detail).toBe(true);
-  cleanup.push(() => started.gateway!.close());
-  const blocker = net.createServer();
-  await new Promise<void>((resolve) => blocker.listen(dedicated, '127.0.0.1', () => resolve()));
-  cleanup.push(async () => new Promise<void>((resolve) => blocker.close(() => resolve())));
-  writeFileSync(path.join(home, 'headroom-proxy-request'), `${process.pid}:${shared}:${Date.now()}`);
-  await vi.waitFor(() => expect(warnings).toHaveLength(1), { timeout: 10_000, interval: 200 });
-  expect(warnings[0]).toContain('dashboard stopped');
-  // The claimed port must stay free for the proxy.
-  await expect(fetch(`http://127.0.0.1:${shared}/dashboard/`)).rejects.toThrow(/fetch failed|ECONNREFUSED/i);
-}, 30_000);
-
-test('the yield port search never returns the excluded port at the upper bound', () => {
+test('the dashboard port search never returns the excluded port at the upper bound', () => {
   vi.stubEnv('TERSIO_OMP_HEADROOM_DASHBOARD_PORT', '65535');
   try {
     expect(ompDashboardPort(65535)).not.toBe(65535);

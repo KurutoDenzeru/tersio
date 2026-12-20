@@ -17,8 +17,6 @@ import {
 } from './jsonc-edit.ts';
 import {findPackageRoot, ompMcpProfile, resolveHostBinary} from './utils.ts';
 
-export { spliceTopLevelKey } from './jsonc-edit.ts';
-
 const SERVER = 'tersio';
 const IS_WINDOWS = process.platform === 'win32';
 

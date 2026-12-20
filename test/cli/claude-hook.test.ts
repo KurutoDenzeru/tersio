@@ -19,7 +19,8 @@ test('normal mode writes the off defaults and tells the model', async () => {
   try {
     const tersio = path.join(home, '.tersio');
     const claude = path.join(home, '.claude');
-    const plugin = path.join(home, 'plugin');
+    // `$&` is legal in a path and means "the match" to a string replacement.
+    const plugin = path.join(home, 'plug$&in');
     mkdirSync(tersio, { recursive: true });
     mkdirSync(path.join(plugin, 'hooks'), { recursive: true });
     const settingsFile = path.join(tersio, 'settings.json');
@@ -37,7 +38,7 @@ test('normal mode writes the off defaults and tells the model', async () => {
         JSON.stringify({
           caveman: { full: 'CAVEMAN RULES' },
           ponytail: { full: 'PONYTAIL RULES' },
-          pstack: 'PSTACK RULES',
+          pstack: 'PSTACK RULES under {CLAUDE_PLUGIN_ROOT}/skills/pstack',
         }),
       ],
     ]);
@@ -69,6 +70,9 @@ test('normal mode writes the off defaults and tells the model', async () => {
     ) => Promise<unknown>;
     const first = await prompt(dollar, { text: 'hello' }, (value) => value);
     expect(JSON.stringify(first)).toContain('CAVEMAN RULES');
+    expect(JSON.stringify(first)).toContain('/skills/pstack');
+    expect(JSON.stringify(first)).not.toContain('{CLAUDE_PLUGIN_ROOT}');
+    expect(JSON.stringify(first)).toContain('plug$&in');
     const second = await prompt(dollar, { text: 'normal mode' }, (value) => value);
     expect(JSON.stringify(second)).toContain('now off');
     const saved = JSON.parse(files.get(key(settingsFile)) ?? '{}') as {

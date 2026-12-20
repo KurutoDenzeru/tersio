@@ -12,7 +12,6 @@ import {
     OMP_BIN,
     PACKAGE_VERSION,
     relTime,
-    shimCommand,
     yes,
 } from './common.ts';
 import {CODEGRAPH_NPM_LATEST, installedCodegraphVersion} from './codegraph-bundle.ts';
@@ -22,9 +21,11 @@ import {
     litellmGatewayWanted,
     readCodegraphDefault,
     readCodegraphSync,
+    readRtkDefault,
 } from '../extensions/shared/plugin-settings.ts';
 import {findRepoRoot} from '../extensions/codegraph/shared.ts';
 import {gatewayStatus, litellmGatewaySettings, validateGatewayConfig} from '../extensions/shared/litellm-runtime.ts';
+import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
 import type {DetectedHost} from './hosts.ts';
 import {
     detectHosts,
@@ -32,6 +33,7 @@ import {
     hostAgentInfo,
     hostExtensionsDir,
     ompPackageDir,
+    ompPackageLink,
     pigPonytailPackageDir,
     piPonytailPackageDir,
 } from './hosts.ts';
@@ -62,6 +64,7 @@ import {
     resolveRtkBinary,
     RTK_RELEASE_API,
     ruleBodyProblem,
+    shimCommand,
 } from '../extensions/shared/utils.ts';
 import {sqliteScript, statsDbPath} from '../extensions/shared/agent-stats.ts';
 import {OMP_SUBAGENT_MARKER} from '../extensions/shared/session-state.ts';
@@ -123,6 +126,93 @@ function reportUnused(label: string, detail: string): void {
   console.log(`  —  ${label}: not installed ${detail}`);
 }
 
+const HEADROOM_SENTINEL = 'FATAL checkout failed order=8841';
+const LOOPBACK_HOSTS: Record<string, true> = { '127.0.0.1': true, localhost: true, '[::1]': true };
+
+/** BENCHMARK §9's payload: 200 log lines, one FATAL line that compression must keep. */
+function headroomEffectPayload(): string {
+  const lines = Array.from({ length: 200 }, (_, i) => {
+    const minute = String(i).padStart(2, '0');
+    const req = String(i).padStart(4, '0');
+    return (
+      `2026-11-03T10:${minute}:00Z INFO request_id=req-${req} user=u${i % 7} status=200 ` +
+      `latency_ms=${i % 120} path=/api/v1/items`
+    );
+  });
+  lines[67] = `2026-11-03T10:01:07Z ${HEADROOM_SENTINEL}`;
+  const content = `Keep the FATAL line.\n${lines.join('\n')}`;
+  return JSON.stringify({ model: 'gpt-4o', messages: [{ role: 'user', content }], config: {} });
+}
+
+type CompressAnswer = { before: number; after: number; messages: unknown[]; transforms: unknown[] };
+
+function compressAnswer(body: unknown): CompressAnswer | null {
+  if (typeof body !== 'object' || body === null) return null;
+  if (
+    !('tokens_before' in body) ||
+    !('tokens_after' in body) ||
+    !('messages' in body) ||
+    !('transforms_applied' in body)
+  )
+    return null;
+  const { tokens_before: before, tokens_after: after, messages, transforms_applied: transforms } = body;
+  if (
+    typeof before !== 'number' ||
+    typeof after !== 'number' ||
+    !Array.isArray(messages) ||
+    !Array.isArray(transforms)
+  )
+    return null;
+  return { before, after, messages, transforms };
+}
+
+type HeadroomEffect = { kind: 'ok' | 'fail'; detail: string } | { kind: 'skip'; reason: string };
+
+/**
+ * Compresses the §9 payload on a loopback headroom proxy. Only a readable answer can fail; anything else skips.
+ * The proxy records this call in its own request log, as it does every `/v1/compress`; it has no way to ask for an
+ * unrecorded one, so each `tersio doctor` run adds one entry to Headroom's history.
+ */
+async function headroomEffect(proxyUrl: string): Promise<HeadroomEffect> {
+  let target: URL;
+  try {
+    target = new URL('/v1/compress', proxyUrl);
+  } catch {
+    return { kind: 'skip', reason: `${proxyUrl} is not a URL` };
+  }
+  if (!Object.hasOwn(LOOPBACK_HOSTS, target.hostname))
+    return { kind: 'skip', reason: `${target.origin} is not loopback` };
+  let res: Response;
+  try {
+    res = await fetch(target, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: headroomEffectPayload(),
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    return { kind: 'skip', reason: `no answer from ${target.origin}` };
+  }
+  if (!res.ok) return { kind: 'skip', reason: `HTTP ${res.status} from ${target.pathname}` };
+  const answer = compressAnswer(await res.json().catch(() => null));
+  if (answer === null) return { kind: 'skip', reason: 'answer has no compress fields' };
+  const counts = `tokens ${answer.before}->${answer.after}`;
+  if (answer.after >= answer.before) return { kind: 'fail', detail: `${counts}, no drop` };
+  // Fewer tokens with no transform named is not compression Headroom claims to have done, so it cannot pass.
+  if (answer.transforms.length === 0) return { kind: 'fail', detail: `${counts}, no transform applied` };
+  if (!JSON.stringify(answer.messages).includes(HEADROOM_SENTINEL))
+    return { kind: 'fail', detail: `${counts}, sentinel line lost` };
+  const saved = Math.round((1 - answer.after / answer.before) * 100);
+  return { kind: 'ok', detail: `${counts} (-${saved}%), sentinel kept` };
+}
+
+/** The legacy installer hook at `<omp>/extensions/rtk.ts`, when Tersio's rtk hook is on for omp: both rewrite bash. */
+function duplicateRtkHook(ompDir: string | null, rtkOn: boolean): string | null {
+  if (ompDir === null || !rtkOn) return null;
+  const legacy = path.join(ompDir, 'extensions', 'rtk.ts');
+  return existsSync(legacy) ? legacy : null;
+}
+
 // Session defaults come from tersio's store; naming the source keeps a harness from reading as a second default.
 
 async function runDoctor(recheck = false): Promise<DoctorSummary> {
@@ -137,6 +227,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   // One source for the installed plugin path, so the doctor follows a package rename.
   const ompDir = ompAgentDir();
   const tersioPluginDir = ompDir ? ompPackageDir() : path.dirname(EXT_DIR);
+  const ompLink = ompDir ? ompPackageLink() : null;
 
   // Ponytail rides inside this tree: one vendored copy, and the fork ships index.ts while an older package holds index.js.
   const ponytailIndex =
@@ -183,7 +274,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     host.id === 'omp' ? path.join(tersioPluginDir, 'extensions') : hostExtensionsDir(host.id);
   // Only an install this build recognises is compared; a partial tree is debris, and the host row already names the command that clears it.
   for (const host of hosts.filter((h) => h.installed)) {
-    if (isPluginHost(host.id)) continue;
+    if (isPluginHost(host.id) || (host.id === 'omp' && ompLink !== null)) continue;
     const treeId = host.id === 'omp' ? 'opencode' : host.id;
     const base = treeBaseFor(host);
     let onDisk = new Set(hostTreeFiles(base).filter((rel) => path.extname(rel) !== '.js'));
@@ -212,7 +303,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const unwrittenTreeFiles = async (): Promise<string[]> => {
     const out: string[] = [];
     for (const host of hosts.filter((h) => h.installed)) {
-      if (isPluginHost(host.id)) continue;
+      if (isPluginHost(host.id) || (host.id === 'omp' && ompLink !== null)) continue;
       const treeId = host.id === 'omp' ? 'opencode' : host.id;
       const base = treeBaseFor(host);
       for (const rel of treeFilesFor(treeId)) {
@@ -310,20 +401,21 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
 
   // Success rows stay quiet (no path echoes); failures print the expected path or fix so they stay actionable.
   const tally = { ok: 0, missing: 0, warn: 0 };
-  let manualWarnings = 0;
+  let manualRows = 0;
   const warnings: Array<{ label: string; detail: string }> = [];
-  function check(label: string, ok: boolean, detail = ''): void {
+  function check(label: string, ok: boolean, detail = '', manual = false): void {
     if (ok) {
       tally.ok++;
       console.log(`  ✅ ${label}: ok${detail ? ` ${detail}` : ''}`);
     } else {
       tally.missing++;
+      if (manual) manualRows++;
       console.log(`  ❌ ${label}: MISSING${detail ? ` ${detail}` : ''}`);
     }
   }
   function warnLine(label: string, detail: string, manual = false): void {
     tally.warn++;
-    if (manual) manualWarnings++;
+    if (manual) manualRows++;
     warnings.push({ label, detail });
   }
   function flushWarnings(): void {
@@ -469,10 +561,19 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const rtkUrl = process.env.TERSIO_RTK_URL || RTK_RELEASE_API;
   const rtkGap = await latestGap(rtkUrl, normalizeRtkVersion(rtkVersion ?? undefined), 'tag_name');
   if (rtkGap) console.log(`  —  RTK version: ${rtkGap} · update it with rtk's own installer`);
-  // Headroom is the user's own opt-in install, so only its binary is reported here.
+  // Tersio's rtk hook and the legacy installer hook both rewrite bash for omp.
+  const legacyRtk = duplicateRtkHook(ompDir, readRtkDefault('omp'));
+  if (legacyRtk !== null)
+    warnLine('rtk-duplicate-hook', `remove ${legacyRtk}: Tersio's rtk hook already rewrites bash`, true);
+  // Headroom is the user's own opt-in install; its binary and compression are checked here.
   const headroomVersion = headroomVersionRaw?.match(/version\s+(\S+)/)?.[1] ?? headroomVersionRaw ?? '';
-  if (headroomBin !== null) check('Headroom binary', true, headroomVersion);
-  else console.log('  —  Headroom: not installed · optional: pip install "headroom-ai[all]", then /headroom on');
+  if (headroomBin !== null) {
+    check('Headroom binary', true, headroomVersion);
+    // No fixer changes a compression result: a failure here is manual, not repairable.
+    const effect = await headroomEffect(headroomProxyUrl());
+    if (effect.kind === 'skip') console.log(`  —  headroom-effect: skipped: ${effect.reason}`);
+    else check('headroom-effect', effect.kind === 'ok', effect.detail, true);
+  } else console.log('  —  Headroom: not installed · optional: pip install "headroom-ai[all]", then /headroom on');
   // Who compresses a litellm model. Native models are never part of this decision.
   const litellmPolicy = effectiveLitellmCompression();
   // The probe phase already read config.yml, and it guards the profile the same way.
@@ -585,6 +686,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     ? `(updated ${relTime(Date.now() - ponytailMtime.mtimeMs)} · ${absDate(ponytailMtime.mtimeMs)})`
     : '';
   if (ompDir) check('Ponytail', ponytailPkgText !== null, [PONYTAIL_VERSION, ponytailAge].filter(Boolean).join(' '));
+  if (ompLink) check('OMP plugin link', true, `linked to ${ompLink} — per-host file checks skip omp`);
   if (ponytailStale.length > 0) {
     warnLine(
       'Ponytail per-host bodies',
@@ -592,11 +694,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         `${ponytailStale.length > 6 ? ` +${ponytailStale.length - 6} more` : ''} — run: tersio install --host <host>`,
     );
   }
-  // Offline-safe: the registry call is best-effort, and silence means no row rather than a stale one.
-  const ponytailUrl = process.env.TERSIO_PONYTAIL_URL || 'https://registry.npmjs.org/@dietrichgebert/ponytail/latest';
-  const ponytailVersionGap = await latestGap(ponytailUrl, PONYTAIL_VERSION, 'version');
-  if (ponytailVersionGap)
-    warnLine('Ponytail version', `${ponytailVersionGap} — run: tersio update --apply-update --yes`);
 
   // A count of pairs compared cannot show a file that is absent from disk and absent from the declaration, so assert every declared file landed.
   const unwritten = await unwrittenTreeFiles();
@@ -638,7 +735,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   console.log(`\n  Summary: ${total} checks — ✅ ${tally.ok} ok, ⚠️ ${tally.warn} warn, ❌ ${tally.missing} missing`);
 
   const scoped = !recheck && fix ? fixScope() : null;
-  const repairable = tally.missing + tally.warn - manualWarnings;
+  const repairable = tally.missing + tally.warn - manualRows;
   if (!recheck && (scoped !== null || (repairable > 0 && (fix || dryRun)))) {
     await runDoctorFix(tally, scoped);
   } else if (!recheck && repairable > 0) {
@@ -685,7 +782,7 @@ function ompBinary(): string | null {
 async function latestGap(url: string, local: string, key: 'version' | 'tag_name'): Promise<string | null> {
   if (!local) return null;
   try {
-    // Advisory, with a short budget; `TERSIO_RTK_URL` and `TERSIO_PONYTAIL_URL` point these at a stub.
+    // Advisory, with a short budget; `TERSIO_RTK_URL` points this at a stub.
     const res = await fetch(url, { signal: AbortSignal.timeout(2500), headers: { accept: 'application/json' } });
     const remote = normalizeRtkVersion(((await res.json()) as Record<string, string | undefined>)[key]);
     return remote && remote !== local ? `${local} installed, ${remote} is the latest` : null;
@@ -856,4 +953,4 @@ function statsIndexLag(): string | null {
 function section(name: string): void {
   console.log(`\n${name}`);
 }
-export { runDoctor };
+export { duplicateRtkHook, headroomEffect, runDoctor };

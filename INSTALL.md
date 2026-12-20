@@ -100,7 +100,7 @@ claude plugin install tersio@tersio --scope user
 
 Claude Code reads `.claude-plugin/marketplace.json` at the repo root. The plugin it installs is `./plugins/claude`.
 
-How it works: the plugin lives inside Claude Code. It draws one line above your prompt with the modes that are on, and it draws nothing when every mode is off. On each prompt it adds the rules for the active Caveman, Ponytail, and pstack modes. Pstack carries its playbooks, skills, principles, and references beside the plugin, so every file the rule names can be opened. The plugin also bundles Tersio's MCP server, so Claude Code gets the same stats and Headroom recovery tools as the other hosts.
+How it works: the plugin lives inside Claude Code. It draws one line above your prompt with the modes that are on, and it draws nothing when every mode is off. On each prompt it adds the rules for the active Caveman, Ponytail, and pstack modes. Pstack carries its playbooks, skills, principles, and references beside the plugin, so every file the rule names can be opened. The plugin also bundles Tersio's MCP server, so Claude Code gets the same stats and Headroom recovery tools as the other hosts. It starts `tersio mcp`, so the Tersio CLI must be on your PATH.
 
 Nine slash commands set the modes inside the session: `/tersio:combo`, `/tersio:caveman`, `/tersio:ponytail`, `/tersio:pstack`, `/tersio:rtk`, `/tersio:headroom`, `/tersio:update`, `/tersio:help`, and `/tersio` for the current line. Each one carries `allowed-tools` for its own CLI call, so a mode change needs no second approval. Say `normal mode` to turn the style modes off.
 
@@ -161,7 +161,7 @@ OpenCode reports the same way as the other two. `tersio doctor --fix extensions`
 
 The OMP plugin install and the one-line installer bring two more pieces:
 
-- **RTK binary** — compact shell output, written to `~/.bun/bin/rtk`.
+- **RTK binary** — compact shell output, installed from a pinned rtk release to `~/.local/bin/rtk` when none is found.
 - **Ponytail** — vendored inside Tersio at `extensions/ponytail/`, loaded as a skill by both hosts.
 
 Both routes carry Ponytail inside Tersio: OMP loads the skills from the plugin's own `extensions/ponytail/` tree, and pi gets a local package written from that same copy. RTK is a separate binary: get it with `tersio install` or the one-liner.
@@ -171,7 +171,7 @@ Both routes carry Ponytail inside Tersio: OMP loads the skills from the plugin's
 ```bash
 tersio uninstall              # extensions, registration, Ponytail
 tersio uninstall --keep-ponytail
-tersio uninstall --remove-rtk # also removes the RTK binary
+tersio uninstall --remove-rtk # also removes Tersio's rtk wiring; the rtk binary stays
 ```
 
 All hosts share one session-defaults file, `~/.tersio/settings.json`, so any uninstall clears it.

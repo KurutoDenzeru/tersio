@@ -1,4 +1,4 @@
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {chmodSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
 import type http from 'node:http';
@@ -26,6 +26,22 @@ vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) =>
   ...(await importOriginal<typeof import('../../extensions/shared/headroom-runtime.ts')>()),
   liveHeadroomUpstreams: vi.fn<() => ReturnType<typeof liveHeadroomUpstreams>>(() => null),
 }));
+
+// One state write can be made to fail after a concurrent process saved another host's route.
+const stateHook = vi.hoisted(() => ({ onNextWrite: null as (() => void) | null }));
+vi.mock('../../extensions/shared/state.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../extensions/shared/state.ts')>();
+  return {
+    ...actual,
+    patchState: (patch: Parameters<typeof actual.patchState>[0]) => {
+      const hook = stateHook.onNextWrite;
+      if (!hook) return actual.patchState(patch);
+      stateHook.onNextWrite = null;
+      hook();
+      return false;
+    },
+  };
+});
 
 beforeEach(() => {
   for (const name of ['PIG_HOME', 'PIG_CODING_AGENT_DIR', 'PIG_USE_PI_DIRS']) vi.stubEnv(name, undefined);
@@ -167,6 +183,56 @@ hooks = true
       expect(JSON.parse(readFileSync(modelsFile, 'utf8')).providers.magpie.baseUrl).toBe('http://127.0.0.1:3425/v1');
       expect(hasNativeRoute('pi')).toBe(false);
     }));
+
+  test('refuses to route when the undo record cannot be saved, and leaves the file as it was', () =>
+    withHome((home) => {
+      piHome(home);
+      // A directory where the usage store belongs: every state write fails.
+      mkdirSync(path.join(home, '.tersio', 'usage.db'), { recursive: true });
+      const modelsFile = path.join(home, '.pi', 'agent', 'models.json');
+      const before = readFileSync(modelsFile, 'utf8');
+      expect(installNativeRoute('pi', PROXY)).toEqual({
+        ok: false,
+        detail: 'pi: the route record could not be saved; no endpoint was changed',
+      });
+      expect(readFileSync(modelsFile, 'utf8')).toBe(before);
+      // The refused record must not linger in the process-local copy, where a later route-off would read it as ours.
+      expect(hasNativeRoute('pi')).toBe(false);
+    }));
+
+  test('a failed route record write leaves another process\'s saved route in place', async () =>
+    withHome(async (home) => {
+      piHome(home);
+      const { patchState, readState } = await vi.importActual<typeof import('../../extensions/shared/state.ts')>(
+        '../../extensions/shared/state.ts',
+      );
+      const other = { file: '/x/config.toml', provider: 'p', original: 'http://o/', written: 'http://127.0.0.1:8787/' };
+      // The write fails, and by the time it is rolled back another process has saved codex's route.
+      stateHook.onNextWrite = () => {
+        patchState({ headroomRoutes: { codex: [other] } });
+      };
+      expect(installNativeRoute('pi', PROXY).ok).toBe(false);
+      expect(readState().headroomRoutes).toEqual({ codex: [other] });
+    }));
+
+  // A failed write may have changed the endpoint halfway, so it is rolled back too, and keeps its record when that fails as well.
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps the record of an endpoint whose write failed and could not be put back',
+    () =>
+      withHome((home) => {
+        piHome(home);
+        const modelsFile = path.join(home, '.pi', 'agent', 'models.json');
+        chmodSync(modelsFile, 0o444);
+        try {
+          expect(installNativeRoute('pi', PROXY).ok).toBe(false);
+          expect(hasNativeRoute('pi')).toBe(true);
+        } finally {
+          chmodSync(modelsFile, 0o644);
+        }
+        expect(removeNativeRoute('pi').ok).toBe(true);
+        expect(hasNativeRoute('pi')).toBe(false);
+      }),
+  );
 
   test('routes a Pi model that names its own endpoint', () =>
     withHome((home) => {

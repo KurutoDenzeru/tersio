@@ -156,7 +156,7 @@ export function SessionTrace({
     return () => window.removeEventListener("keydown", onKey)
   }, [selected, viewport, scale])
 
-  const title = trace?.title || sessionFile.split("/").pop() || sessionFile
+  const title = trace?.title || sessionFile.split(/[/\\]/).pop() || sessionFile
   const summary = trace?.summary
 
   return (
@@ -174,7 +174,7 @@ export function SessionTrace({
           <h1 className="truncate text-base font-bold sm:text-lg">{title}</h1>
           <p className="mono truncate text-[11px] text-dim" title={sessionFile}>
             {stampLocal(trace?.startedAt ?? 0)} ·{" "}
-            {sessionFile.split("/sessions/")[1]?.split("/")[0] ?? ""}
+            {sessionFile.split(/[/\\]sessions[/\\]/)[1]?.split(/[/\\]/)[0] ?? ""}
           </p>
         </div>
         <button

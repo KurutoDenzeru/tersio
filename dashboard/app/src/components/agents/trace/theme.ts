@@ -26,22 +26,6 @@ export interface TraceTheme {
   fonts: { sans: string; mono: string }
 }
 
-/** Which token paints each span kind is fixed in `readTheme`; a turn reads as the surface, a model as the accent. */
-const TOKEN_NAMES = [
-  "--track",
-  "--dim",
-  "--accent",
-  "--warn-border",
-  "--warn-soft",
-  "--line",
-  "--danger",
-  "--ink",
-  "--grid",
-  "--panel",
-  "--font-sans",
-  "--font-mono",
-] as const
-
 /** Read the tokens once. The app swaps theme and accent on the root element, so the read is cached. */
 function readTheme(): TraceTheme {
   const styles = getComputedStyle(document.documentElement)
@@ -94,6 +78,3 @@ export function useTraceTheme(): TraceTheme {
 
   return palette
 }
-
-/** Tokens this palette reads, listed for tests and for a future token audit. */
-export const TRACE_THEME_TOKENS: readonly string[] = TOKEN_NAMES

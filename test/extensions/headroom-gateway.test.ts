@@ -23,6 +23,17 @@ function writeOmp(home: string, models: string): string {
   return file;
 }
 
+test('keeps CRLF line endings when it restores an endpoint', () => {
+  withHome((home) => {
+    const file = writeOmp(
+      home,
+      'providers:\r\n  example:\r\n    # tersio-headroom-upstream: https://provider.example/v1\r\n    baseUrl: http://127.0.0.1:8787/v1\r\n',
+    );
+    expect(restoreOmpGateway(8787)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe('providers:\r\n  example:\r\n    baseUrl: https://provider.example/v1\r\n');
+  });
+});
+
 test('legacy YAML upstream markers restore a routed provider without losing its original URL', () => {
   withHome((home) => {
     const file = writeOmp(

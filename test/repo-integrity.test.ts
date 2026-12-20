@@ -107,19 +107,29 @@ test('tracked sources only import git-tracked files', () => {
   ).toEqual([]);
 });
 
-// A spawn spreading process.env and overriding HOME still writes the real ~/.pi/agent; cliEnv() pins both.
-function gitTsFiles(): string[] {
-  return [...trackedFiles()].filter((f) => f.endsWith('.ts'));
-}
-
-test('no test spawns the CLI with process.env and an overridden HOME', () => {
+// A CLI spawn whose env spreads process.env reads and writes the real home; cliEnv() pins HOME and the agent dirs.
+test('no test spawns the CLI with the caller environment', () => {
   const offenders: string[] = [];
-  for (const file of gitTsFiles().filter(
-    (f) => f.startsWith('test/') && f !== 'test/setup.ts' && existsSync(path.join(root, f)),
+  // Any process launch that passes the CLI entry as an argument, whatever runs it (node, bun, a wrapper).
+  const spawnsCli = /\b(?:spawn|spawnSync|execFile|execFileSync)\(.*\b(?:installer|program\.entry)\b/;
+  for (const file of [...trackedFiles()].filter(
+    (f) => f.startsWith('test/') && f.endsWith('.ts') && f !== 'test/setup.ts' && existsSync(path.join(root, f)),
   )) {
-    for (const [i, line] of readFileSync(path.join(root, file), 'utf8').split('\n').entries()) {
-      if (!line.includes('...process.env')) continue;
-      if (/\bHOME\b/.test(line) && !line.includes('cliEnv')) offenders.push(`${file}:${i + 1}`);
+    const lines = readFileSync(path.join(root, file), 'utf8').split('\n');
+    for (const [i, line] of lines.entries()) {
+      if (line.includes('...process.env') && /\bHOME\b/.test(line) && !line.includes('cliEnv')) {
+        offenders.push(`${file}:${i + 1}`);
+        continue;
+      }
+      if (!spawnsCli.test(line)) continue;
+      // The options object ends at the call's own `});`, a few lines down.
+      const end = lines.findIndex((next, at) => at > i && /^\s*\}\);/.test(next));
+      const window = lines.slice(i, end === -1 ? i + 1 : end);
+      // The pyte screen harness keeps the real HOME so python finds its user-site pyte; it still pins TERSIO_HOME.
+      const pinnedPython = line.includes("'python3'") && window.some((next) => next.includes('TERSIO_HOME:'));
+      if (!pinnedPython && window.some((next) => next.includes('...process.env'))) {
+        offenders.push(`${file}:${i + 1}`);
+      }
     }
   }
   expect(offenders, `use cliEnv() from test/helpers/env.ts:\n${offenders.join('\n')}`).toEqual([]);

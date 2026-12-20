@@ -27,9 +27,9 @@ import {
 } from '../../extensions/shared/plugin-settings.ts';
 import type {HostDefaultField} from '../../cli/profile.ts';
 import {saveHostDefaults, storedProfileSync} from '../../cli/profile.ts';
-import {readUsageDb, syncUsageDb} from '../../extensions/shared/usage-store.ts';
+import {syncUsageDb, usageDbPath} from '../../extensions/shared/usage-store.ts';
 import {ruleBodyProblem} from '../../extensions/shared/utils.ts';
-import {sqliteExec} from '../../extensions/shared/sqlite.ts';
+import {sqliteExec, sqliteRead} from '../../extensions/shared/sqlite.ts';
 import {cliEnv, fakeExecutable, fakeRtkBin, hasBun, hasSqlite, isWindows, withHome} from '../helpers/env.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -530,7 +530,11 @@ function noPackageManagers(home: string): Record<string, string> {
   const stub = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-nopm-'));
   fakeExecutable(stub, 'npm', 'exit 1', 'exit /b 1');
   fakeExecutable(stub, 'bun', 'exit 1', 'exit /b 1');
-  return { PATH: [stub, process.env.PATH || ''].join(path.delimiter) };
+  // The installer spawns bun.exe on Windows, which a `bun.cmd` stub never shadows: drop the folders that hold the real one.
+  const rest = (process.env.PATH || '')
+    .split(path.delimiter)
+    .filter((dir) => !(isWindows() && dir && existsSync(path.join(dir, 'bun.exe'))));
+  return { PATH: [stub, ...rest].join(path.delimiter) };
 }
 
 test('dry run reports the retired copies and removes nothing', () => {
@@ -696,18 +700,71 @@ test('a matching node_modules still repins the OMP manifest', () => {
   }
 });
 
+// Runs the source entry, not dist: a stale build would hide the fix from this test.
+test.skipIf(!hasBun() || isWindows())('a matching install still persists the legacy dependency drop', () => {
+  const home = tempHome();
+  try {
+    pluginPresent(home);
+    const pluginsPkg = path.join(home, '.omp', 'plugins', 'package.json');
+    writeFileSync(
+      pluginsPkg,
+      JSON.stringify({
+        name: 'omp-plugins',
+        private: true,
+        dependencies: { '@krtclcdy/tersio': PACKAGE_VERSION, 'tersio-omp': '0.1.0' },
+      }),
+      'utf8',
+    );
+    const stub = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-legacy-'));
+    fakeExecutable(stub, 'npm', 'exit 0', 'exit /b 0');
+    const bun = execFileSync('which', ['bun'], { encoding: 'utf8' }).trim();
+    const result = spawnSync(bun, [path.join(root, 'tersio.ts'), 'install', '--host', 'omp', '--yes'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 60000,
+      env: cliEnv(home, { PI_OFFLINE: '1', PATH: [stub, process.env.PATH || ''].join(path.delimiter) }),
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const deps = JSON.parse(readFileSync(pluginsPkg, 'utf8')).dependencies;
+    expect(deps).not.toHaveProperty('tersio-omp');
+    expect(deps['@krtclcdy/tersio']).toBe(PACKAGE_VERSION);
+  } finally {
+    rmTree(home);
+  }
+});
+
 test('without the plugin the agent tree is the fallback and keeps its copies', () => {
   const home = tempHome();
   try {
-    const result = runOmpInstall(home, noPackageManagers(home), '--yes');
+    const result = runOmpInstall(home, noPackageManagers(home), '--yes', '--caveman-default', 'off');
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/plugin registration failed — add-ons load from the agent tree/);
+    const stored = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8')) as {
+      hosts?: { omp?: { cavemanDefault?: unknown } };
+    };
+    expect(stored.hosts?.omp?.cavemanDefault, 'the flag is saved without the plugin').toBe('off');
     for (const dir of RETIRED) {
       expect(existsSync(path.join(agentExtDir(home), dir)), `${dir} kept as the fallback`).toBe(true);
     }
     expect(existsSync(path.join(agentExtDir(home), 'rtk.ts')), 'rtk wiring kept').toBe(true);
   } finally {
     rmTree(home);
+  }
+});
+test.skipIf(isWindows())("an apply-update with rtk present never runs rtk's installer", () => {
+  const home = tempHome();
+  const stub = mkdtempSync(path.join(os.tmpdir(), 'tersio-rtk-curl-'));
+  try {
+    pluginPresent(home);
+    const marker = path.join(stub, 'curl-ran');
+    fakeExecutable(stub, 'curl', `touch "${marker}"; exit 1`, 'exit /b 1');
+    fakeExecutable(stub, 'npm', 'exit 0', 'exit /b 0');
+    const result = runOmpInstall(home, { PATH: [stub, process.env.PATH || ''].join(path.delimiter) }, '--apply-update', '--yes');
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(marker), 'rtk installer not run').toBe(false);
+  } finally {
+    rmTree(home);
+    rmTree(stub);
   }
 });
 
@@ -1110,16 +1167,19 @@ function assistantWithTools(
   };
 }
 
+/** One answer from usage.db, so a sync test asserts what the store holds. */
+function stored(sql: string): string {
+  return sqliteRead(usageDbPath(), sql).trim();
+}
+
 function withEnv(dir: string, fn: () => void): void {
   const previous = {
     db: process.env.TERSIO_USAGE_DB,
     sessions: process.env.TERSIO_SESSIONS_DIR,
     oc: process.env.TERSIO_OPENCODE_DB,
-    reset: process.env.TERSIO_RESET_FILE,
   };
   process.env.TERSIO_USAGE_DB = path.join(dir, 'usage.db');
   process.env.TERSIO_SESSIONS_DIR = path.join(dir, 'sessions');
-  process.env.TERSIO_RESET_FILE = path.join(dir, 'reset.json');
   try {
     fn();
   } finally {
@@ -1168,15 +1228,18 @@ test.runIf(hasSqlite())('sqlite message rows land in the ledger under the openco
     withEnv(dir, () => {
       process.env.TERSIO_OPENCODE_DB = db;
       expect(syncUsageDb()).toBe(true);
-      const tokens = readUsageDb()?.tokens;
-      expect(tokens?.messages).toBe(2);
-      expect(tokens?.byHost[MODEL_KEY]?.opencode?.input).toBe(300);
       // The msg id is the row primary key, so a request drawer can find the row.
-      expect(tokens?.recent.map((r: { id?: string }) => r.id).toSorted()).toEqual(['msg_a1', 'msg_a2']);
-      expect(tokens?.byModel[MODEL_KEY].input).toBe(300);
+      expect(stored('SELECT id, model, h, i FROM messages ORDER BY id;')).toBe(
+        `msg_a1\t${MODEL_KEY}\topencode\t100\nmsg_a2\t${MODEL_KEY}\topencode\t200`,
+      );
+      // Totals per host and model, as the dashboard's usage tables group them.
+      expect(stored('SELECT h, model, count(*), sum(i), sum(o), sum(cr) FROM messages GROUP BY h, model;')).toBe(
+        `opencode\t${MODEL_KEY}\t2\t300\t30\t500`,
+      );
       // A second sync re-reads the overlap window only; the row count must not double.
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(2);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('2');
+      expect(stored('SELECT h, model, sum(i) FROM messages GROUP BY h, model;')).toBe(`opencode\t${MODEL_KEY}\t300`);
     });
   } finally {
     rmTree(dir);
@@ -1194,11 +1257,8 @@ test.runIf(hasSqlite())('session_message rows (current shape) land under the ope
     withEnv(dir, () => {
       process.env.TERSIO_OPENCODE_DB = db;
       expect(syncUsageDb()).toBe(true);
-      const tokens = readUsageDb()?.tokens;
       // The user row is skipped; one assistant row, id kept for the request drawer.
-      expect(tokens?.messages).toBe(1);
-      expect(tokens?.byModel[MODEL_KEY].input).toBe(300);
-      expect(tokens?.recent[0]?.id).toBe('msg_n1');
+      expect(stored('SELECT id, model, i FROM messages;')).toBe(`msg_n1\t${MODEL_KEY}\t300`);
     });
   } finally {
     rmTree(dir);
@@ -1213,10 +1273,10 @@ test.runIf(hasSqlite())('a zero-token message is skipped and a missing db is a n
     withEnv(dir, () => {
       process.env.TERSIO_OPENCODE_DB = db;
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(0);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('0');
       process.env.TERSIO_OPENCODE_DB = path.join(dir, 'absent.db');
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(0);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('0');
     });
   } finally {
     rmTree(dir);
@@ -1262,7 +1322,7 @@ test.runIf(hasSqlite())(
       withEnv(dir, () => {
         process.env.TERSIO_OPENCODE_DB = db;
         expect(syncUsageDb()).toBe(true);
-        expect(readUsageDb()?.tokens.messages).toBe(2500);
+        expect(stored('SELECT count(*) FROM messages;')).toBe('2500');
       });
     } finally {
       rmTree(dir);
@@ -1282,10 +1342,13 @@ test.runIf(hasSqlite())('tool names are read from content parts and backfill a s
     withEnv(dir, () => {
       process.env.TERSIO_OPENCODE_DB = db;
       expect(syncUsageDb()).toBe(true);
-      let tokens = readUsageDb()?.tokens;
-      expect(tokens?.messages).toBe(2);
+      const tools = "SELECT id, tools FROM messages ORDER BY id;";
+      // The per-tool totals the dashboard's tool counts are read from.
+      const toolNames = 'SELECT je.value, count(*) FROM messages, json_each(messages.tools) je GROUP BY je.value ORDER BY je.value;';
       // Names come from the parts, not from the row the tokens live on.
-      expect(Object.keys(tokens?.byTool ?? {}).toSorted()).toEqual(['read', 'shell']);
+      expect(stored(tools)).toBe('msg_plain\t[]\nmsg_tools\t["shell","read"]');
+      expect(stored(toolNames), 'one distinct name per tool, none duplicated').toBe('read\t1\nshell\t1');
+      expect(stored('SELECT count(*) FROM messages;')).toBe('2');
 
       // Pre-tools store: every row at `[]` and the marker cleared; one sync must re-read and not double any row.
       const usageDb = process.env.TERSIO_USAGE_DB as string;
@@ -1294,9 +1357,9 @@ test.runIf(hasSqlite())('tool names are read from content parts and backfill a s
         `UPDATE messages SET tools='[]' WHERE h='opencode'; DELETE FROM meta WHERE k='opencode_tools';`,
       );
       expect(syncUsageDb()).toBe(true);
-      tokens = readUsageDb()?.tokens;
-      expect(tokens?.messages).toBe(2);
-      expect(Object.keys(tokens?.byTool ?? {}).toSorted()).toEqual(['read', 'shell']);
+      expect(stored(tools)).toBe('msg_plain\t[]\nmsg_tools\t["shell","read"]');
+      expect(stored(toolNames)).toBe('read\t1\nshell\t1');
+      expect(stored('SELECT count(*) FROM messages;')).toBe('2');
     });
   } finally {
     rmTree(dir);
@@ -1641,6 +1704,7 @@ test('uninstall dry-run leaves backups in place', () => {
     const result = uninstallRun(home, 'uninstall', '--yes', '--dry-run');
 
     expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout, 'the preview lists the rtk wiring it removes').toMatch(/rtk\.ts \(rtk OMP wiring\)/);
     expect(
       existsSync(path.join(home, '.omp', 'agent', 'config.yml.bak')),
       'config.yml backup kept on dry run',

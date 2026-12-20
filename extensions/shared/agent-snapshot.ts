@@ -5,6 +5,8 @@ import path from 'node:path';
 import { cacheDelete, cacheGet, cacheKeys, cachePut, cacheStamp } from './cache-store.ts';
 import { agentDbPath, readAgentStats, statsDbPath } from './agent-stats.ts';
 import type { AgentStats, AgentView, RangeKey } from './agent-types.ts';
+import { tersioSettingsFile } from './plugin-settings.ts';
+import { sqliteRead } from './sqlite.ts';
 import { tersioHome } from './utils.ts';
 import { syncUsageDb } from './usage-store.ts';
 
@@ -37,11 +39,37 @@ function fileStamp(file: string): string {
   }
 }
 
-/** Both sources: the usage store carries every host's rows, agent.db only omp's quota snapshots. */
-function storeStamp(): string {
-  return `${fileStamp(statsDbPath())}|${fileStamp(agentDbPath())}`;
+/**
+ * What the usage rows depend on: every meta marker (last sync, reset, migrations) and the row count. The cache rows
+ * live in the same file, so its mtime moved on every cache write and no poll ever reused a build.
+ */
+function usageStamp(): string {
+  try {
+    return sqliteRead(
+      statsDbPath(),
+      "SELECT (SELECT group_concat(k || '=' || v, ';') FROM (SELECT k, v FROM meta ORDER BY k)), (SELECT count(*) FROM messages);",
+    ).trim();
+  } catch {
+    return fileStamp(statsDbPath());
+  }
 }
 
+/** Every place a price can come from: the feed cache, the env override files, and the settings price block. */
+function priceStamp(): string {
+  const files = [
+    process.env.TERSIO_PRICES_FILE,
+    process.env.TERSIO_PRICES_OVERRIDE_FILE,
+    tersioSettingsFile(),
+  ].map((file) => (file ? fileStamp(file) : '-'));
+  return `${cacheStamp('prices')}:${files.join(':')}`;
+}
+/** Both sources: the usage store carries every host's rows, agent.db only omp's quota snapshots; prices price them. */
+function storeStamp(): string {
+  return `${usageStamp()}|${fileStamp(agentDbPath())}|${priceStamp()}`;
+}
+
+/** How long a persisted payload stays valid for an unchanged store; ranges ending "now" slide with the clock. */
+const AGENT_CACHE_MAX_AGE_MS = 5 * 60_000;
 /** Bumped when the payload shape changes, so a cached row from an older build is never read as the new shape. */
 const AGENT_CACHE_VERSION = 3;
 
@@ -76,8 +104,10 @@ function readAgentCache(key: string, stamp: string): AgentStats | null {
   const text = cacheGet(key);
   if (text === null) return null;
   try {
-    const raw = JSON.parse(text) as { stamp?: string; value?: AgentStats };
+    const raw = JSON.parse(text) as { stamp?: string; at?: number; value?: AgentStats };
     if (raw.stamp !== stamp || !raw.value) return null;
+    // A time-limited range slides with the clock, so an unchanged store still ages out of the cache.
+    if (typeof raw.at !== 'number' || Date.now() - raw.at >= AGENT_CACHE_MAX_AGE_MS) return null;
     return raw.value;
   } catch {
     return null;
@@ -85,7 +115,7 @@ function readAgentCache(key: string, stamp: string): AgentStats | null {
 }
 
 function writeAgentCache(key: string, stamp: string, value: AgentStats): void {
-  cachePut(key, JSON.stringify({ stamp, value }));
+  cachePut(key, JSON.stringify({ stamp, at: Date.now(), value }));
 }
 
 /** Keep the cache small: the newest rows are the ones a page opens on. */
@@ -98,7 +128,7 @@ function pruneAgentCache(): void {
 
 /** Syncs before reading past the throttle; without it a page misses pi and OpenCode rows. */
 export function agentStats(range: RangeKey, view: AgentView = 'all', offset = 0): AgentStats {
-  const stamp = storeStamp();
+  let stamp = storeStamp();
   const held = agentMemo;
   if (
     held &&
@@ -110,14 +140,7 @@ export function agentStats(range: RangeKey, view: AgentView = 'all', offset = 0)
   ) {
     return held.value;
   }
-  // A payload built from this exact store is reused across restarts, so a page never waits for the scan again.
-  migrateAgentCache();
-  const key = agentCacheKey(range, view, offset);
-  const cached = readAgentCache(key, stamp);
-  if (cached) {
-    agentMemo = { range, view, offset, stamp, at: Date.now(), value: cached };
-    return cached;
-  }
+  // The due sync runs before any cache lookup: a sync that imports rows moves the stamp, so the cache never hides them.
   if (Date.now() - lastSyncAt >= AGENT_SYNC_MS) {
     lastSyncAt = Date.now();
     try {
@@ -125,6 +148,16 @@ export function agentStats(range: RangeKey, view: AgentView = 'all', offset = 0)
     } catch {
       /* a store that will not write still reads the rows it already holds */
     }
+    // The sync may have imported rows, which moves the stamp.
+    stamp = storeStamp();
+  }
+  // A payload built from this exact store is reused across restarts, so a page never waits for the scan again.
+  migrateAgentCache();
+  const key = agentCacheKey(range, view, offset);
+  const cached = readAgentCache(key, stamp);
+  if (cached) {
+    agentMemo = { range, view, offset, stamp, at: Date.now(), value: cached };
+    return cached;
   }
   const value = readAgentStats(range, view, Date.now(), offset);
   const builtStamp = storeStamp();

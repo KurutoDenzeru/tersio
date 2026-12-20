@@ -7,19 +7,15 @@ import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, st
 import path from 'node:path';
 import type {HeadroomUpstreams} from './headroom-proxy.ts';
 import {
-    claimHeadroomProxyPort,
     HEADROOM_UPSTREAM_ENV,
     HEADROOM_UPSTREAM_FLAG,
     headroomProxyPort,
     headroomProxyUrl,
     ompRoutedModelsFiles,
-    releaseHeadroomProxyPort,
-    sessionGatewayChildPids,
     UPSTREAM_DIALECTS,
     upstreamEntries,
     upstreamMismatches,
 } from './headroom-proxy.ts';
-import {cacheGet, cachePut} from './cache-store.ts';
 import {homeDir, tersioHome} from './utils.ts';
 
 export { headroomProxyPort, headroomProxyUrl };
@@ -256,15 +252,23 @@ function windowsArgv(command: string): string[] | null {
   return args.length > 0 ? args : null;
 }
 
-/** The argv of one proxy process, or null when this platform will not say. */
-function proxyArgvOf(pid: number): string[] | null {
+/**
+ * The argv of one proxy process. `verified` is false when the inspection itself failed (a denied read, a missing tool,
+ * a timeout), so a null argv then says nothing about what the process is; true with null means no such proxy.
+ */
+function inspectProxyArgv(pid: number): { argv: string[] | null; verified: boolean } {
   try {
     if (process.platform === 'linux') {
-      const command = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-      if (!command) return null;
+      let command: string;
+      try {
+        command = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+      } catch (error) {
+        return { argv: null, verified: (error as NodeJS.ErrnoException).code === 'ENOENT' };
+      }
+      if (!command) return { argv: null, verified: true };
       const args = command.split('\u0000');
       if (args.at(-1) === '') args.pop();
-      return args;
+      return { argv: args, verified: true };
     }
     if (process.platform === 'win32') {
       const script = `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Where-Object { ${WINDOWS_PROXY_FILTER} } | ForEach-Object { $_.CommandLine }`;
@@ -273,22 +277,39 @@ function proxyArgvOf(pid: number): string[] | null {
         timeout: 8_000,
         windowsHide: true,
       }).trimEnd();
-      return windowsArgv(command);
+      return { argv: windowsArgv(command), verified: true };
     }
     const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], {
       encoding: 'utf8',
       timeout: 3_000,
     }).trim();
-    return command ? command.split(/\s+/) : null;
-  } catch {
-    return null;
+    return { argv: command ? command.split(/\s+/) : null, verified: true };
+  } catch (error) {
+    // `ps -p` exits 1 for a pid that does not exist; any other failure leaves the process unidentified.
+    return { argv: null, verified: (error as { status?: unknown }).status === 1 };
   }
+}
+
+/** The argv of one proxy process, or null when this platform will not say. */
+function proxyArgvOf(pid: number): string[] | null {
+  return inspectProxyArgv(pid).argv;
 }
 
 /** Recheck identity after discovery in case the PID exited and was reused. */
 function currentProxyArgv(pid: number): string[] | null {
   const argv = proxyArgvOf(pid);
-  return argv && (process.platform === 'win32' ? isWindowsProxyArgv(argv) : isPythonArgv(argv)) ? argv : null;
+  return argv && isProxyArgv(argv) ? argv : null;
+}
+
+function isProxyArgv(argv: string[]): boolean {
+  return process.platform === 'win32' ? isWindowsProxyArgv(argv) : isPythonArgv(argv);
+}
+
+/** 'unknown' when the inspection failed: such a process is neither cleared nor condemned. */
+function proxyIdentity(pid: number): 'proxy' | 'other' | 'unknown' {
+  const { argv, verified } = inspectProxyArgv(pid);
+  if (!verified) return 'unknown';
+  return argv && isProxyArgv(argv) ? 'proxy' : 'other';
 }
 
 /** The `--port` a proxy process was started with, or null when its argv does not say. */
@@ -296,6 +317,200 @@ function proxyPortOf(argv: string[] | null): number | null {
   const value = argv && flagValue(argv, '--port');
   const port = value && /^\d+$/.test(value) ? Number(value) : NaN;
   return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+}
+
+/** Session-gateway children live beside the durable proxy; one file per child pid, holding its owner's pid. */
+function sessionChildDir(): string {
+  return path.join(tersioHome(), 'headroom-session-children');
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** A process's start time: the one cheap value that tells a reused pid from the original. Linux reads clock ticks since boot, macOS and the BSDs ask `ps`; Windows has no cheap source (null). */
+function processStartTime(pid: number): string | null {
+  if (process.platform === 'win32') return null;
+  if (process.platform !== 'linux') {
+    try {
+      const started = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+        timeout: 3_000,
+        env: { ...process.env, LC_ALL: 'C' },
+      }).trim();
+      return started || null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    // The command name is parenthesised and may hold spaces; the fields after it start at the state (field 3).
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** `pid`, or `pid:start` where the start time is readable, so a pid a later process reuses is not mistaken for its owner. */
+function ownerToken(pid: number): string {
+  const start = processStartTime(pid);
+  return start ? `${pid}:${start}` : String(pid);
+}
+
+/** False when the owner exited, or when its pid now belongs to another process (a recorded start time that no longer matches). */
+function ownerAlive(token: string): boolean {
+  // The start time may hold colons itself (macOS `ps lstart`): only the first one separates the pid.
+  const text = token.trim();
+  const colon = text.indexOf(':');
+  const pidText = colon === -1 ? text : text.slice(0, colon);
+  const start = colon === -1 ? undefined : text.slice(colon + 1);
+  const pid = Number(pidText);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  if (!pidAlive(pid)) return false;
+  if (!start) return true;
+  const now = processStartTime(pid);
+  return now === null || now === start;
+}
+
+export function registerSessionGatewayChild(pid: number): void {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
+  const dir = sessionChildDir();
+  try {
+    // A pre-release build kept one file of pids here. Those pids are not provably ours: the file goes, nothing is killed.
+    if (statSync(dir, { throwIfNoEntry: false })?.isDirectory() === false) rmSync(dir, { force: true });
+    mkdirSync(dir, { recursive: true });
+    // Line 1: the owner. Line 2: the child's own start time, so a later force kill can tell a reused pid from this child.
+    const start = processStartTime(pid);
+    writeFileSync(path.join(dir, String(pid)), `${ownerToken(process.pid)}${start ? `\n${start}` : ''}`);
+  } catch {
+    /* an unrecorded child can only make a later start refuse, never kill anything */
+  }
+}
+
+export function unregisterSessionGatewayChild(pid: number): void {
+  try {
+    rmSync(path.join(sessionChildDir(), String(pid)), { force: true });
+  } catch {
+    /* already gone */
+  }
+}
+
+/**
+ * Pids of session children this machine started, and which of them were just told to stop. A dead child's entry is
+ * dropped. A child whose owner has exited is an orphan: it is stopped when its argv names a headroom proxy, and its
+ * entry stays (listed as ours) until the child is gone, so a child that ignores the signal is still tracked. An entry
+ * that names no owner, or whose child could not be inspected, is listed while its child lives and never killed.
+ */
+function scanSessionChildren(): { ours: number[]; terminated: Array<{ pid: number; start: string | null }> } {
+  const dir = sessionChildDir();
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return { ours: [], terminated: [] };
+  }
+  const ours: number[] = [];
+  const terminated: Array<{ pid: number; start: string | null }> = [];
+  for (const name of names) {
+    const pid = Number(name);
+    if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+    const entry = path.join(dir, name);
+    if (pidAlive(pid)) {
+      let owner = '';
+      let recordedStart: string | null = null;
+      try {
+        const [first = '', second = ''] = readFileSync(entry, 'utf8').split('\n');
+        owner = first;
+        recordedStart = second.trim() || null;
+      } catch {
+        /* unreadable: no owner */
+      }
+      if (!owner.trim() || ownerAlive(owner)) {
+        ours.push(pid);
+        continue;
+      }
+      const startNow = processStartTime(pid);
+      // The pid now belongs to a process that started after the child we recorded: the entry is stale, nothing is signalled.
+      if (recordedStart !== null && startNow !== null && startNow !== recordedStart) {
+        try {
+          rmSync(entry, { force: true });
+        } catch {
+          /* the next read retries */
+        }
+        continue;
+      }
+      const identity = proxyIdentity(pid);
+      if (identity === 'unknown') {
+        // Unverifiable is not foreign: the entry stays and the child counts as ours.
+        ours.push(pid);
+        continue;
+      }
+      if (identity === 'proxy') {
+        try {
+          process.kill(pid, 'SIGTERM');
+          ours.push(pid);
+          terminated.push({ pid, start: recordedStart ?? startNow });
+        } catch {
+          /* exited meanwhile */
+        }
+        continue;
+      }
+    }
+    try {
+      rmSync(entry, { force: true });
+    } catch {
+      /* the next read retries */
+    }
+  }
+  return { ours, terminated };
+}
+
+export function sessionGatewayChildPids(): number[] {
+  return scanSessionChildren().ours;
+}
+
+const REAP_GRACE_MS = 3_000;
+
+/** Polls until none of `pids` is alive or `budget` ms pass; the ones still alive. */
+async function waitGone(pids: number[], budget: number): Promise<number[]> {
+  const deadline = Date.now() + budget;
+  let left = pids.filter(pidAlive);
+  while (left.length > 0 && Date.now() < deadline) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    left = left.filter(pidAlive);
+  }
+  return left;
+}
+
+/**
+ * Stops the children of dead sessions and waits until they are gone: a child that outlives the grace period is
+ * killed outright, so the port and the memory it held are free when this returns.
+ */
+export async function reapSessionGatewayOrphans(): Promise<void> {
+  const { terminated } = scanSessionChildren();
+  if (terminated.length === 0) return;
+  const starts = new Map(terminated.map(({ pid, start }) => [pid, start]));
+  const stubborn = await waitGone([...starts.keys()], REAP_GRACE_MS);
+  for (const pid of stubborn) {
+    // The pid may have been reused during the wait: only the very process that was told to stop is killed. Without a
+    // readable start time there is no way to tell, so it is left alone.
+    const start = starts.get(pid) ?? null;
+    if (start === null || processStartTime(pid) !== start || currentProxyArgv(pid) === null) continue;
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      /* exited meanwhile */
+    }
+  }
+  await waitGone(stubborn, 1_000);
+  // Entries of the children that are gone now go too.
+  scanSessionChildren();
 }
 
 interface DeploymentProfile {
@@ -708,63 +923,6 @@ export async function withHeadroomRuntimeLock<T>(work: () => Promise<T>): Promis
   }
 }
 
-/**
- * A running agent's claim on the proxy. One proxy serves the machine, and every session refreshes its
- * own claim, so the newest timestamp says whether any agent is still alive. Without this, a proxy
- * started by a session that has since quit would hold its memory forever.
- */
-const LEASE_KEY = 'headroom.leases';
-
-/** How long a claim counts as live; a session that dies without a shutdown stops refreshing it. */
-const LEASE_TTL_MS = 20 * 60_000;
-
-function readLeases(): Record<string, number> {
-  const text = cacheGet(LEASE_KEY);
-  if (text === null) return {};
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, number>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeLeases(leases: Record<string, number>): void {
-  try {
-    cachePut(LEASE_KEY, JSON.stringify(leases));
-  } catch {
-    /* a claim that will not write only delays the stop */
-  }
-}
-
-function writeLease(sessionId: string): void {
-  const now = Date.now();
-  const leases = readLeases();
-  // A dead session's claim is dropped here, so the row cannot grow without bound.
-  for (const [id, at] of Object.entries(leases)) {
-    if (!Number.isFinite(at) || now - at > LEASE_TTL_MS) delete leases[id];
-  }
-  leases[sessionId] = now;
-  writeLeases(leases);
-}
-
-function dropLease(sessionId: string): void {
-  const leases = readLeases();
-  delete leases[sessionId];
-  writeLeases(leases);
-}
-
-/** Refresh this session's lease; a long session must not let it expire. */
-export function touchHeadroomLease(sessionId: string): void {
-  writeLease(sessionId);
-}
-
-/** Release the session claim, not the shared proxy that persistent model endpoints still reference. */
-export async function releaseHeadroomLease(sessionId: string): Promise<HeadroomRuntimeResult> {
-  dropLease(sessionId);
-  return { ok: true, detail: 'session released; proxy kept for configured model routes' };
-}
-
 function readyRuntime(upstreams: HeadroomUpstreams, detail: string): HeadroomRuntimeResult {
   // The saved deployment says nothing about what the running process forwards, so only its live process information counts.
   if (!upstreams.openai && !upstreams.anthropic) return { ok: true, detail };
@@ -803,20 +961,6 @@ export async function tersioBridgeOn(port: number): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/**
- * A session bridge (OMP dashboard) on the shared port steps aside when a start claims it. Wait only
- * for that bridge; a foreign listener is left to the existing failure path.
- */
-export async function waitForSharedPortRelease(port: number, budgetMs = 8_000): Promise<boolean> {
-  if (!(await tersioBridgeOn(port))) return true;
-  const deadline = Date.now() + budgetMs;
-  while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    if (!(await tersioBridgeOn(port))) return true;
-  }
-  return false;
 }
 
 /**
@@ -894,21 +1038,7 @@ export async function ensureHeadroomRuntime(
         ? readyRuntime(upstreams, 'headroom proxy was already starting on this port')
         : { ok: false, detail: `a headroom proxy on ${headroomProxyUrl()} never answered` };
     }
-    const result = await (async () => {
-      // A session bridge on the shared port yields it; the claim stays until this start settles.
-      claimHeadroomProxyPort(port);
-      try {
-        if (!(await waitForSharedPortRelease(port))) {
-          return {
-            ok: false,
-            detail: `the shared port ${port} is still held by an OMP dashboard; stop that session or set TERSIO_OMP_HEADROOM_DASHBOARD_PORT`,
-          };
-        }
-        return await startRuntime(bin, upstreams);
-      } finally {
-        releaseHeadroomProxyPort();
-      }
-    })();
+    const result = await startRuntime(bin, upstreams);
     return result.ok ? readyRuntime(upstreams, result.detail) : result;
   } finally {
     releaseStartLock(startLockOwner);

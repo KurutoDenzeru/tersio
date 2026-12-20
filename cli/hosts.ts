@@ -1,6 +1,6 @@
 // cli/hosts.ts — agent hosts Tersio installs into, and what is on disk. One detector shared by doctor and menus.
 import {execFileSync} from 'node:child_process';
-import {existsSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {getOmpAgentDir, getOmpPluginsDir, HOME, PACKAGE_NAME, PACKAGE_VERSION} from './common.ts';
 import {treeFilesFor} from './manifest.ts';
@@ -57,6 +57,15 @@ function missingTreeFiles(
 
 export function ompPackageDir(): string {
   return path.join(getOmpPluginsDir(), 'node_modules', ...PACKAGE_NAME.split('/'));
+}
+
+/** The checkout `omp plugin link` points the package at, or null for an installed copy: a linked tree is the checkout's own files. */
+export function ompPackageLink(): string | null {
+  try {
+    return lstatSync(ompPackageDir()).isSymbolicLink() ? realpathSync(ompPackageDir()) : null;
+  } catch {
+    return null;
+  }
 }
 
 function piPackageDir(agentDir = piAgentDir()): string {

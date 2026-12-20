@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
@@ -7,11 +7,12 @@ import {
   agentOfSessionText,
   classifySessionLine,
   hostOfSessionFile,
-  newSessionAccum,
-  processSessionText,
   readSessionText,
 } from '../../extensions/shared/usage-ledger.ts';
 import { foldTraces } from '../../extensions/shared/agent-stats.ts';
+import { sqliteRead } from '../../extensions/shared/sqlite.ts';
+import { syncUsageDb } from '../../extensions/shared/usage-store.ts';
+import { hasSqlite } from '../helpers/env.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -50,7 +51,7 @@ describe('DeepSeek Harness transcripts', () => {
     expect(usage.ttftMs).toBe(1500);
   });
 
-  test('a whole file records the model from its selection event', () => {
+  test.skipIf(!hasSqlite())('a whole file records the model from its selection event', () => {
     const text = [
       JSON.stringify({ type: 'session', id: 's1', delegationDepth: 0 }),
       JSON.stringify({ type: 'model/selection', data: { provider: 'magpie', model: 'commandcode/deepseek/v4' } }),
@@ -66,12 +67,26 @@ describe('DeepSeek Harness transcripts', () => {
         },
       }),
     ].join('\n');
-    const accum = newSessionAccum();
-    processSessionText(accum, { codexProvider: null, dshModel: null }, text, 'dsh', 'main');
-    expect(accum.messages).toBe(1);
-    expect(accum.byHost['commandcode/deepseek/v4']?.dsh).toMatchObject({ input: 10, output: 4, cacheRead: 90 });
-    expect(accum.recent[0]).toMatchObject({ i: 10, o: 4, cr: 90, t: 1793768376111, id: 'msg-1' });
-    expect(accum.recent[0]?.d).toBe(6000);
+    const dir = mkdtempSync(path.join(tmpdir(), 'tersio-dsh-sync-'));
+    dirs.push(dir);
+    mkdirSync(path.join(dir, 'sessions'));
+    writeFileSync(path.join(dir, 'sessions', 'session.jsonl'), text);
+    const keys = ['TERSIO_HOME', 'TERSIO_USAGE_DB', 'TERSIO_SESSIONS_DIR'] as const;
+    const previous = keys.map((key) => [key, process.env[key]] as const);
+    process.env.TERSIO_HOME = dir;
+    process.env.TERSIO_USAGE_DB = path.join(dir, 'usage.db');
+    process.env.TERSIO_SESSIONS_DIR = path.join(dir, 'sessions');
+    try {
+      expect(syncUsageDb()).toBe(true);
+      expect(
+        sqliteRead(process.env.TERSIO_USAGE_DB, 'SELECT model, i, o, cr, CAST(t AS INTEGER), d, id FROM messages;').trim(),
+      ).toBe('commandcode/deepseek/v4\t10\t4\t90\t1793768376111\t6000\tmsg-1');
+    } finally {
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   test('a session file under .dsh reports dsh, and depth marks a subagent', () => {

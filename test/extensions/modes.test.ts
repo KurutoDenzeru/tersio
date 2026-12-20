@@ -1001,7 +1001,7 @@ test('a host-scoped mode override restores without shared per-mode defaults', as
     const combo = instantiate(comboToggleExtension, entries);
     const { statuses, ctx } = context(entries);
 
-    await combo.handlers.get('session_start')!({}, ctx);
+    await combo.handlers.get('session_start')!({} as never, ctx);
 
     expect(statuses.at(-1)).toContain('caveman:LITE');
     expect(entries).toContainEqual({

@@ -6,6 +6,7 @@ import { EmptyState } from "@/components/common"
 import { Icon } from "@/components/icon"
 import { Skeleton } from "@/components/ui/skeleton"
 import { usePending } from "@/hooks/use-pending"
+import { fmtStamp } from "@/lib/format"
 import { cn } from "cn"
 
 type Kind = "mode" | "agent" | "file" | "doctor"
@@ -47,17 +48,6 @@ function clock(at: number): string {
     second: "2-digit",
     hour12: false,
   })
-}
-
-function stamp(at: number): string {
-  const d = new Date(at)
-  const date = d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })
-  const time = d.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-  })
-  return `${date} · ${time}`
 }
 
 /** How long ago, so a wall of timestamps also reads as recent or old at a glance. */
@@ -120,7 +110,7 @@ export function LogsPage({ onClose }: { onClose: () => void }) {
       sort: (row) => row.at,
       render: (row) => (
         <span className="whitespace-nowrap text-dim" title={ago(row.at)}>
-          {stamp(row.at)}
+          {fmtStamp(row.at)}
         </span>
       ),
     },
