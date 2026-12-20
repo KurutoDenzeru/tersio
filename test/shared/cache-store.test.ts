@@ -1,7 +1,7 @@
 // The machine caches live in the ledger, and the loose files an older build wrote move in on first read.
 // Each case imports the module dynamically on purpose: the pricing and cache modules read the data home at
 // call time and memoize their last answer, so a static import would freeze the first test's directory.
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -128,5 +128,47 @@ test('the single state row an older build wrote splits into one row per key', as
     expect(store.cacheGet('state')).toBe(null);
     expect(store.cacheKeys('state.').toSorted()).toEqual(['state.diag', 'state.updateSkip', 'state.updateSnoozeUntil']);
     expect(state.readState()).toEqual({ updateSkip: '9.9.9', diag: { ok: true }, updateSnoozeUntil: 7 });
+  });
+});
+// A redirected usage store (TERSIO_USAGE_DB) is where the usage views read the watermark and where cache rows live.
+test('a redirected usage store receives the cache rows and the legacy reset watermark', async () => {
+  await withHome(async (dir) => {
+    vi.resetModules();
+    const redirected = path.join(dir, 'elsewhere', 'redirected.db');
+    vi.stubEnv('TERSIO_USAGE_DB', redirected);
+    try {
+      writeFileSync(path.join(dir, 'reset.json'), JSON.stringify({ ts: 1_700_000_000_000 }), 'utf8');
+      const store = await import('../../extensions/shared/cache-store.ts');
+      const state = await import('../../extensions/shared/state.ts');
+      const { sqliteRead } = await import('../../extensions/shared/sqlite.ts');
+      expect(store.dbFile()).toBe(redirected);
+      state.readState();
+      expect(sqliteRead(redirected, "SELECT v FROM meta WHERE k = 'reset_at';").trim()).toBe('1700000000000');
+      expect(existsSync(path.join(dir, 'usage.db')), 'the default store is not created').toBe(false);
+      expect(existsSync(path.join(dir, 'reset.json'))).toBe(false);
+      store.cachePut('redirected.key', 'v');
+      expect(sqliteRead(redirected, "SELECT count(*) FROM cache WHERE key = 'redirected.key';").trim()).toBe('1');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+// A locked or unwritable store must not turn the one-time migration into a permanent loss for this process.
+test('a reset watermark that could not be stored is retried on the next read', async () => {
+  await withHome(async (dir) => {
+    vi.resetModules();
+    const resetFile = path.join(dir, 'reset.json');
+    writeFileSync(resetFile, JSON.stringify({ ts: 1_700_000_000_000 }), 'utf8');
+    const db = path.join(dir, 'usage.db');
+    // A directory where the store belongs: every write fails.
+    mkdirSync(db);
+    const state = await import('../../extensions/shared/state.ts');
+    const { sqliteRead } = await import('../../extensions/shared/sqlite.ts');
+    state.readState();
+    expect(existsSync(resetFile), 'the file stays while the watermark is unstored').toBe(true);
+    rmSync(db, { recursive: true, force: true });
+    state.readState();
+    expect(sqliteRead(db, "SELECT v FROM meta WHERE k = 'reset_at';").trim()).toBe('1700000000000');
+    expect(existsSync(resetFile)).toBe(false);
   });
 });

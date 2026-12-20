@@ -2,7 +2,7 @@
 import {mkdirSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import path from 'node:path';
-import {tersioHome} from './utils.ts';
+import {tersioDataPath} from './utils.ts';
 import {sqliteAvailable, sqliteExec, sqliteRead} from './sqlite.ts';
 
 /** zlib costs about 8MB of resident memory on bun, so a process that never caches never pays for it. */
@@ -18,9 +18,11 @@ const memory = new Map<string, Map<string, string>>();
 /** Tables created this process; a read must not take a write lock just to re-assert its own schema. */
 const ready = new Set<string>();
 
-/** The ledger file the cache rows live in; the usage store opens the same file. */
+/** The ledger file the cache rows, the reset watermark and the usage rows live in; `usageDbPath` is this same path. */
 export function dbFile(): string {
-  return path.join(tersioHome(), 'usage.db');
+  const override = process.env.TERSIO_USAGE_DB;
+  if (override) return override;
+  return tersioDataPath('usage.db', 'tersio-usage.db');
 }
 
 /** The fallback map for this data home, so one HOME's cache never answers for another's. */

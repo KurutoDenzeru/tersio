@@ -140,7 +140,6 @@ let migrated = false;
 /** Fold the old loose files into the state row once, and delete the two with no reader left. */
 function migrateLegacy(): void {
   if (migrated) return;
-  migrated = true;
   const home = tersioHome();
   const pick = <T>(name: string, parse: (raw: string) => T | null): T | null =>
     takeLegacy(path.join(home, name), parse);
@@ -161,13 +160,17 @@ function migrateLegacy(): void {
   for (const dead of ['agents.json', 'prices-modelsdev.json']) rmSync(path.join(home, dead), { force: true });
   // The reset watermark lives in usage.db's meta table; the file goes once its timestamp is there.
   const resetFile = path.join(home, 'reset.json');
+  // A watermark that could not be stored keeps its file and the next read retries, so a locked store never drops it for the whole process.
+  let resetMoved = true;
   try {
     const ts = (JSON.parse(readFileSync(resetFile, 'utf8')) as { ts?: unknown } | null)?.ts;
     if (moveReset(ts)) rmSync(resetFile, { force: true });
+    else resetMoved = false;
   } catch {
     rmSync(resetFile, { force: true });
   }
   if (Object.keys(patch).length > 0) patchState(patch);
+  migrated = resetMoved;
 }
 
 export function readState(): TersioState {

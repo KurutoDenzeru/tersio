@@ -2834,3 +2834,25 @@ beforeEach(() => {
   }
   Object.assign(process.env, ENV_SNAPSHOT);
 });
+
+// The loose reset.json an older build wrote must land in the store the usage views read, even when TERSIO_USAGE_DB redirects it.
+test.skipIf(!hasSqlite())('a legacy reset watermark migrates into the redirected usage store', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-usage-reset-'));
+  try {
+    // Fresh modules on purpose: the one-time migration flag lives at module level, so a static import would skip it.
+    vi.resetModules();
+    vi.stubEnv('TERSIO_HOME', dir);
+    const redirected = path.join(dir, 'elsewhere', 'usage.db');
+    vi.stubEnv('TERSIO_USAGE_DB', redirected);
+    writeFileSync(path.join(dir, 'reset.json'), JSON.stringify({ ts: 1_700_000_000_000 }), 'utf8');
+    const state = await import('../../extensions/shared/state.ts');
+    const store = await import('../../extensions/shared/usage-store.ts');
+    state.readState();
+    expect(store.usageDbPath()).toBe(redirected);
+    expect(sqliteRead(redirected, "SELECT v FROM meta WHERE k = 'reset_at';").trim()).toBe('1700000000000');
+    expect(existsSync(path.join(dir, 'usage.db')), 'the default store is untouched').toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

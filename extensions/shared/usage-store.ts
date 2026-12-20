@@ -34,16 +34,14 @@ import {
   usdCost,
   walkJsonl,
 } from './usage-ledger.ts';
-import { tersioDataPath } from './utils.ts';
+import { dbFile } from './cache-store.ts';
 import { createDataBackup, newestDataBackup, readSnapshotMember, restoreSnapshotMember } from './snapshots.ts';
 import { MODEL_ALIASES } from './pricing.ts';
 import { readRetentionDays, tersioSettingsFile } from './plugin-settings.ts';
 import { codexModelIdentity, looksLikeCodexTranscript, parseCodexTranscript } from './codex-transcript.ts';
 
 export function usageDbPath(): string {
-  const override = process.env.TERSIO_USAGE_DB;
-  if (override) return override;
-  return tersioDataPath('usage.db', 'tersio-usage.db');
+  return dbFile();
 }
 
 function esc(v: string): string {
