@@ -1,4 +1,5 @@
 import { patchState, readState } from '../../extensions/shared/state.ts';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,12 +8,15 @@ import { deriveEligibleHeads, eligibleHeads, FALLBACK_ELIGIBLE_HEADS } from '../
 import { resolveRtkBinary } from '../../extensions/shared/utils.ts';
 
 const bin = resolveRtkBinary();
+// The fallback list snapshots one rtk release, the one CI installs (.github/workflows/check.yml); another version skips.
+const RTK_CONTRACT = 'rtk 1.4.0';
+const version = bin ? spawnSync(bin, ['--version'], { encoding: 'utf8' }).stdout.trim() : '';
 
 test('without a binary the fallback list stands', () => {
   expect([...eligibleHeads(null)].toSorted()).toEqual([...FALLBACK_ELIGIBLE_HEADS].toSorted());
 });
 
-test.skipIf(bin === null)("rtk's rewrite contract matches the fallback list", () => {
+test.skipIf(version !== RTK_CONTRACT)("rtk's rewrite contract matches the fallback list", () => {
   // The fallback is the contract snapshot; a drift fails here, not in the dashboard.
   expect([...deriveEligibleHeads(bin as string)].toSorted()).toEqual([...FALLBACK_ELIGIBLE_HEADS].toSorted());
 });

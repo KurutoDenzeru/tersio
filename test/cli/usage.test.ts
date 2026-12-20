@@ -57,7 +57,7 @@ import {resetCounts, resetStatistics} from '../../cli/reset.ts';
 import {convertUsd, formatCurrency, FX_SNAPSHOT_RATES} from '../../cli/currency.ts';
 import {offsetFrom} from '../../cli/dashboard.ts';
 import {FX_SNAPSHOT} from '../../dashboard/app/src/lib/format.ts';
-import {hasSqlite} from '../helpers/env.ts';
+import {cliEnv, hasSqlite} from '../helpers/env.ts';
 import {sessionPath, writeQuotaDb, writeSessionFixture, writeUsageStore} from '../helpers/omp-fixture.ts';
 
 /** One answer from usage.db, so a sync test asserts what the store holds. */
@@ -2010,7 +2010,7 @@ describe('data backups', () => {
 // --- gain-currency: the server owns display currency, a new origin each run, so a pick POSTs. ---
 function serverEnv(home: string): NodeJS.ProcessEnv {
   return {
-    ...process.env,
+    ...cliEnv(home),
     HOME: home,
     USERPROFILE: home,
     TERSIO_USAGE_FILE: path.join(home, 'usage.jsonl'),
@@ -2139,7 +2139,7 @@ test('dashboard --export bakes the requested currency into data.json', () => {
       encoding: 'utf8',
       cwd: root,
       env: {
-        ...process.env,
+        ...cliEnv(dir),
         TERSIO_USAGE_FILE: path.join(dir, 'usage.jsonl'),
         TERSIO_SESSIONS_DIR: path.join(dir, 'no-sessions'),
         TERSIO_RTK_DB: path.join(dir, 'no-rtk.db'),

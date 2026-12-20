@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 
-import { claudeLocalPluginFiles } from '../../extensions/shared/claude-plugin.ts';
+import { claudeLocalPluginFiles, claudeModeContextJson } from '../../extensions/shared/claude-plugin.ts';
 import {
   CLAUDE_PLUGIN_FILES,
   CLAUDE_PLUGIN_ID,
@@ -41,6 +41,14 @@ describe('claude plugin files', () => {
     const mcp = JSON.parse(files['tersio/.mcp.json'] ?? '{}');
     expect(mcp.mcpServers.tersio.args.at(-1)).toBe('mcp');
     expect(mcp.mcpServers.tersio.command).toBeTruthy();
+  });
+
+  // The native install reads the repo copy, so it must hold what the installer writes.
+  test('the committed mode context is what the installer writes', () => {
+    // A Windows checkout turns line ends into CRLF, in the file and in the rule bodies it embeds.
+    const lf = (text: string): unknown => JSON.parse(text.replaceAll('\r\n', '\n').replaceAll('\\r\\n', '\\n'));
+    const committed = readFileSync(new URL('../../plugins/claude/hooks/mode-context.json', import.meta.url), 'utf8');
+    expect(lf(committed), 'regenerate with: bun run claude:context').toEqual(lf(claudeModeContextJson()));
   });
 
   test('the version in the manifest is this build', () => {

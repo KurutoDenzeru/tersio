@@ -1117,7 +1117,7 @@ function cliRun(...args: string[]) {
     cwd: root,
     encoding: 'utf8',
     timeout: 10000,
-    env: { ...process.env, TERSIO_HOME: mkdtempSync(path.join(os.tmpdir(), 'tersio-cli-')) },
+    env: cliEnv(mkdtempSync(path.join(os.tmpdir(), 'tersio-cli-'))),
   });
 }
 
@@ -1344,7 +1344,7 @@ test('dashboard --export writes a self-contained html file', () => {
     encoding: 'utf8',
     cwd: root,
     env: {
-      ...process.env,
+      ...cliEnv(dir),
       TERSIO_SESSIONS_DIR: path.join(dir, 'no-sessions'),
       TERSIO_RTK_DB: path.join(dir, 'no-rtk.db'),
       TERSIO_USAGE_DB: path.join(dir, 'no-usage.db'),
@@ -1379,7 +1379,7 @@ test('doctor prints record store paths', () => {
     encoding: 'utf8',
     cwd: root,
     env: {
-      ...process.env,
+      ...cliEnv(dir),
       TERSIO_USAGE_FILE: ledger,
       TERSIO_SESSIONS_DIR: path.join(dir, 'no-sessions'),
       TERSIO_RTK_DB: path.join(dir, 'no-rtk.db'),
@@ -1403,7 +1403,7 @@ test('dashboard --export bakes the agent empty states', () => {
     encoding: 'utf8',
     cwd: root,
     env: {
-      ...process.env,
+      ...cliEnv(dir),
       TERSIO_USAGE_FILE: path.join(dir, 'usage.jsonl'),
       TERSIO_SESSIONS_DIR: path.join(dir, 'no-sessions'),
       TERSIO_RTK_DB: path.join(dir, 'no-rtk.db'),

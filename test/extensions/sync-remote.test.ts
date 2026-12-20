@@ -38,7 +38,7 @@ function config(patch: Partial<SyncConfig>): SyncConfig {
   return {
     mode: 'webdav',
     webdav: { address: '', user: '', password: '' },
-    s3: { endpoint: '', bucket: '', prefix: '', region: 'us-east-1', accessKey: '', secret: '', pathStyle: false },
+    s3: { endpoint: '', bucket: '', prefix: '', region: 'us-east-1', accessKey: '', secret: '', sessionToken: '', pathStyle: false },
     github: { repository: '', branch: '', folder: '', token: '' },
     ...patch,
   };

@@ -49,13 +49,12 @@ const HEADROOM_CONTEXT =
  * The mode bodies the Claude plugin injects on every prompt. It ships as JSON beside the mod, so the
  * plugin needs no filesystem import and Tersio can refresh the text at install time.
  */
-export function claudeModeContext(): Record<string, unknown> {
+function claudeModeContext(): Record<string, unknown> {
   const pstack = (() => {
     try {
       const rule = readFileSync(join(resolveRoot(), 'extensions', 'pstack', 'rule.md'), 'utf8');
-      const base = join(claudeLocalMarketplaceRoot(), CLAUDE_PLUGIN_NAME, 'skills', 'pstack');
-      // The rule points at sibling files by bare name; the absolute base is what the model can open.
-      return `${rule}\n\nThe pstack files are under \`${base}\`. Read them from there.`;
+      // The rule points at sibling files by bare name; the hook swaps the token for the plugin dir it loaded from.
+      return `${rule}\n\nThe pstack files are under \`{CLAUDE_PLUGIN_ROOT}/skills/pstack\`. Read them from there.`;
     } catch {
       return 'pstack mode requested, but rule.md is missing. Run: tersio doctor --fix extensions';
     }
@@ -70,6 +69,11 @@ export function claudeModeContext(): Record<string, unknown> {
     pstack,
     headroom: HEADROOM_CONTEXT,
   };
+}
+
+/** The mode context as the installer writes it; `bun run claude:context` writes the same text into the repo copy. */
+export function claudeModeContextJson(): string {
+  return `${JSON.stringify(claudeModeContext(), null, 2)}\n`;
 }
 
 /** The plugin manifest and its hooks module, read from the packaged copy beside this build. */
@@ -134,7 +138,7 @@ export function claudeLocalPluginFiles(): Record<string, string> {
     [`${CLAUDE_PLUGIN_NAME}/.mcp.json`]: mcpJson(),
     [`${CLAUDE_PLUGIN_NAME}/hooks/hooks.json`]: readPackaged('hooks/hooks.json'),
     [`${CLAUDE_PLUGIN_NAME}/hooks/register.ts`]: readPackaged('hooks/register.ts'),
-    [`${CLAUDE_PLUGIN_NAME}/hooks/mode-context.json`]: `${JSON.stringify(claudeModeContext(), null, 2)}\n`,
+    [`${CLAUDE_PLUGIN_NAME}/hooks/mode-context.json`]: claudeModeContextJson(),
     [`${CLAUDE_PLUGIN_NAME}/commands/tersio.md`]: readPackaged('commands/tersio.md'),
     [`${CLAUDE_PLUGIN_NAME}/commands/combo.md`]: readPackaged('commands/combo.md'),
     [`${CLAUDE_PLUGIN_NAME}/commands/caveman.md`]: readPackaged('commands/caveman.md'),

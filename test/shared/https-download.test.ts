@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { existsSync, WriteStream } from 'node:fs';
+import type * as Https from 'node:https';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { expect, test, vi } from 'vitest';
@@ -14,7 +15,7 @@ const tick = () => {
 const get = vi.hoisted(() => vi.fn<(url: string, opts: unknown, cb: (res: unknown) => void) => FakeRequest>());
 
 vi.mock('node:https', async (importOriginal) => {
-  const orig = await importOriginal();
+  const orig = await importOriginal<typeof Https>();
   const patched = { ...orig, get };
   return { ...patched, default: { ...patched } };
 });

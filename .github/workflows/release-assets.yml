@@ -32,7 +32,7 @@ permissions:
 jobs:
   assets:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -40,15 +40,28 @@ jobs:
           persist-credentials: false
       # The release packs with the Bun the lockfile was frozen against.
       # A different Bun can break --frozen-lockfile on a future major.
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
-      - name: Build and pack
+      # verify is install, build, test types and the suite: what CI checks is what ships.
+      - name: Verify and pack
         run: |
-          bun install --frozen-lockfile
-          bun run build
+          bun run verify
           bun pm pack --destination .
           mv krtclcdy-tersio-*.tgz tersio-npm.tgz
+      # Before anything leaves the runner: a tag and a package.json that disagree
+      # would put the wrong build behind releases/latest/download.
+      - name: Verify packed version matches tag
+        env:
+          REF: ${{ inputs.ref || github.ref_name }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          ref="${REF#refs/tags/}"
+          version=$(tar -xzOf tersio-npm.tgz package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')
+          case "$ref" in
+            v*) [ "$version" = "${ref#v}" ] || { echo "version mismatch: package $version, tag $ref" >&2; exit 1; } ;;
+            *) [ "$PUBLISH" != true ] || { echo "publish needs a v* tag ref, got $ref" >&2; exit 1; } ;;
+          esac
       - name: Attach assets to the release
         if: github.event_name == 'push'
         env:
@@ -63,21 +76,6 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - name: Verify packed version matches tag
-        if: github.event_name == 'push'
-        run: |
-          tar -xzOf tersio-npm.tgz package/package.json \
-            | node -e "
-              let d = '';
-              process.stdin.on('data', c => d += c).on('end', () => {
-                const v = JSON.parse(d).version;
-                const want = process.env.GITHUB_REF_NAME.slice(1);
-                if (v !== want) {
-                  console.error('version mismatch: ' + v);
-                  process.exit(1);
-                }
-              });
-            "
       - name: Publish package
         if: github.event_name == 'push' || inputs.publish
         env:

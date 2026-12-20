@@ -19,18 +19,19 @@ You can expect an acknowledgement within 3 working days and an assessment within
 
 ## What Tersio downloads, and how it is verified
 
-Tersio fetches one thing from the network during install:
+Tersio fetches these from the network during install:
 
 | What | From | Verified by |
 |---|---|---|
 | `install.sh`, `install.ps1` | this repo's GitHub Release, `releases/latest/download/<file>` | HTTPS to `github.com` |
 | the `ponytail` package | the npm registry | npm's integrity check on the published tarball |
+| the `rtk` binary, only when none is found | rtk's own install script from a pinned rtk release (`winget` on Windows) | the SHA-256 checksums rtk publishes with that release |
 
-Tersio does not download, replace, or delete the `rtk` binary. rtk ships its own installer and its own checksums; Tersio only detects the binary and binds it into an agent with rtk's own `rtk init` command. Install, `doctor --fix`, `uninstall`, and the dashboard therefore never write to a path rtk owns.
+Tersio installs the `rtk` binary only when it finds none, by running rtk's own install script from a pinned rtk release (`winget` on Windows); that script checks the release checksums. Tersio never re-runs that install on update and never replaces or deletes an existing rtk binary; it binds rtk into an agent with rtk's own `rtk init` command.
 
 ## Data
 
-Nothing you use leaves your machine. The usage ledger, price cache, and settings live in `~/.tersio/`. The Dashboard binds to `127.0.0.1` only, so it is not reachable from your network.
+Nothing you use leaves your machine. The usage ledger, price cache, and settings live in `~/.tersio/`. The Dashboard binds to `127.0.0.1` by default; `tersio dashboard --bind lan` lets other machines on your network read its data without authentication, while state-changing requests are still accepted only from this machine.
 
 The one outbound request Tersio makes on its own is a currency-rate lookup, used to convert spend reports: the Dashboard fetches `https://api.frankfurter.app/latest?from=USD`. It sends no local data.
 ## What is stored, and what is not
@@ -39,7 +40,7 @@ The ledger in `~/.tersio/usage.db` records, per assistant message: timestamp, mo
 
 It never stores prompt text, completion text, file contents, or tool arguments and results.
 
-Paths and labels are personal data when they identify a person, and a home directory often does: `~/.tersio/usage.db` holds absolute transcript paths that include your username. Treat the file as personal data and protect it as such. It is created with mode `0600`; the dashboard binds to loopback only.
+Paths and labels are personal data when they identify a person, and a home directory often does: `~/.tersio/usage.db` holds absolute transcript paths that include your username. Treat the file as personal data and protect it as such. It is created with mode `0600`; the dashboard binds to loopback unless you start it with `--bind lan`.
 
 ## Outbound requests
 

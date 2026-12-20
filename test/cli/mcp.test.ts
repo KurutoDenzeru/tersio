@@ -249,7 +249,7 @@ describe('the MCP modes tool', () => {
     await handleMessage(call(11, 'tools/call', { name: 'tersio_modes', arguments: args }), send);
     const answer = sent[0] as { result?: { content: Array<{ text: string }> }; error?: { message: string } };
     if (answer.error) return { text: '', error: answer.error };
-    return { text: answer.result.content[0].text };
+    return { text: answer.result!.content[0].text };
   };
 
   test('an unknown level answers with invalid-params naming the mode', async () => {

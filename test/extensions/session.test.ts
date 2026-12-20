@@ -593,8 +593,8 @@ async function inject(
     | undefined;
 }
 
-function instruction(result: { systemPrompt?: string[] } | undefined) {
-  return result?.systemPrompt?.at(-1) || '';
+function instruction(result: unknown) {
+  return (result as { systemPrompt?: string[] } | undefined)?.systemPrompt?.at(-1) || '';
 }
 
 /** The Ponytail body the vendored copy ships, read as `combo/index.ts` does. */

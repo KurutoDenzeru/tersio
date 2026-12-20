@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {expect, test, vi} from 'vitest';
 
 import {resolveHostBinary, withResolvers} from '../../extensions/shared/utils.ts';
-import {fakeExecutable} from '../helpers/env.ts';
+import {cliEnv, fakeExecutable} from '../helpers/env.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const installer = path.join(root, 'dist', 'tersio.js');
@@ -27,7 +27,7 @@ function sourceCli(): { runtime: string; entry: string } {
 
 function serverEnv(home: string): NodeJS.ProcessEnv {
   return {
-    ...process.env,
+    ...cliEnv(home),
     HOME: home,
     USERPROFILE: home,
     XDG_CONFIG_HOME: path.join(home, '.config'),

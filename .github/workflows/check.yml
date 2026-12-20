@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
       # Windows extracts 134 MB into ~/.bun/install/cache in about 100s, largely
@@ -59,12 +59,24 @@ jobs:
       - name: Lint
         if: inputs.os == 'ubuntu-26.04'
         run: bun run lint
+      # Vitest strips types without checking them, so the test tree gets its own pass.
+      - name: Type-check tests
+        if: inputs.os == 'ubuntu-26.04'
+        run: bunx tsc --noEmit -p test
       # The layout suite needs POSIX pty/termios, so pyte installs on Linux
       # only; it self-skips elsewhere.
       - name: Install pyte
         if: runner.os == 'Linux'
         # Pinned: upstream releases cannot break the layout suite.
         run: python3 -m pip install --quiet pyte==0.8.2
+      # The rtk contract and wired-hook tests self-skip without rtk. Pinned: the
+      # contract test runs only at RTK_CONTRACT in test/extensions/rtk-eligible.test.ts.
+      - name: Install rtk
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/v1.4.0/install.sh \
+            | RTK_VERSION=v1.4.0 RTK_INSTALL_DIR="$HOME/.local/bin" sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # Windows builds the dashboard too: the export and drawer tests read
       # the single-file bundle, so skipping it only moves the failure into the
       # suite.

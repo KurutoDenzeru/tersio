@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "tersio": {
+      "type": "stdio",
+      "command": "tersio",
+      "args": ["mcp"]
+    }
+  }
+}

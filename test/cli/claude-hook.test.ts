@@ -37,7 +37,7 @@ test('normal mode writes the off defaults and tells the model', async () => {
         JSON.stringify({
           caveman: { full: 'CAVEMAN RULES' },
           ponytail: { full: 'PONYTAIL RULES' },
-          pstack: 'PSTACK RULES',
+          pstack: 'PSTACK RULES under {CLAUDE_PLUGIN_ROOT}/skills/pstack',
         }),
       ],
     ]);
@@ -69,6 +69,8 @@ test('normal mode writes the off defaults and tells the model', async () => {
     ) => Promise<unknown>;
     const first = await prompt(dollar, { text: 'hello' }, (value) => value);
     expect(JSON.stringify(first)).toContain('CAVEMAN RULES');
+    expect(JSON.stringify(first)).toContain('/skills/pstack');
+    expect(JSON.stringify(first)).not.toContain('{CLAUDE_PLUGIN_ROOT}');
     const second = await prompt(dollar, { text: 'normal mode' }, (value) => value);
     expect(JSON.stringify(second)).toContain('now off');
     const saved = JSON.parse(files.get(key(settingsFile)) ?? '{}') as {

@@ -18,7 +18,6 @@ function viewOf(overrides: Partial<Omit<UpdateView, 'prompt'>> = {}): Omit<Updat
     npmLatest: '1.0.1',
     available: true,
     schedule: 'daily',
-    auto: false,
     lastCheck: NOW,
     dueIn: DAY,
     snoozeIn: null,

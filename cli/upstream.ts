@@ -415,7 +415,7 @@ function classifyFetch(e: unknown, ref: string): FetchFailure {
   return { status: 'error', reason: msg.slice(0, 80) };
 }
 
-interface TreeResult {
+export interface TreeResult {
   entries: Map<string, string> | null;
   failure: FetchFailure | null;
 }
@@ -1159,6 +1159,8 @@ async function checkHosts(): Promise<HostRow[]> {
       const staleFiles: string[] = [];
       const missingFiles: string[] = [];
       for (const rel of CLAUDE_PLUGIN_FILES) {
+        // The installer resolves the MCP launch command per machine, so no packaged copy can match it.
+        if (rel === '.mcp.json') continue;
         const expected = await readTextIfExists(path.join(claudePackagedPluginDir(), ...rel.split('/')));
         if (expected === null) continue;
         const theirs = await readTextIfExists(path.join(host.dir, ...rel.split('/')));

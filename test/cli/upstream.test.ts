@@ -96,6 +96,9 @@ function row(overrides: Partial<SourceRow> = {}): SourceRow {
     note: '',
     uncarried: 0,
     uncarriedMoved: 0,
+    pinnedAt: null,
+    candidate: null,
+    preview: [],
     ...overrides,
   };
 }

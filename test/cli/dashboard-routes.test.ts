@@ -53,7 +53,7 @@ describe('dashboard payloads are serialized once', () => {
 
 test('json refuses a pre-serialized string, so a folded route cannot double-encode', () => {
   const res = { writeHead: () => res, end: () => res };
-  expect(() => json(res, 200, healthJson())).toThrow(/jsonText/);
+  expect(() => json(res as never, 200, healthJson())).toThrow(/jsonText/);
 });
 
 // Local-only by default; LAN reads require an explicit bind.
@@ -168,7 +168,7 @@ test('a malformed % escape in the file query answers 404 and never throws', () =
   withHome(() => {
     for (const url of ['/api/agent/session?file=%', '/api/agent/entry?file=%E0%A4%A&entry=x']) {
       const file = queryParam(url, 'file') ?? '';
-      expect(refuseAgentFile(res, file)).toBe(true);
+      expect(refuseAgentFile(res as never, file)).toBe(true);
       expect(status).toBe(404);
     }
   });
