@@ -365,7 +365,11 @@ function ownerToken(pid: number): string {
 
 /** False when the owner exited, or when its pid now belongs to another process (a recorded start time that no longer matches). */
 function ownerAlive(token: string): boolean {
-  const [pidText = '', start] = token.trim().split(':');
+  // The start time may hold colons itself (macOS `ps lstart`): only the first one separates the pid.
+  const text = token.trim();
+  const colon = text.indexOf(':');
+  const pidText = colon === -1 ? text : text.slice(0, colon);
+  const start = colon === -1 ? undefined : text.slice(colon + 1);
   const pid = Number(pidText);
   if (!Number.isSafeInteger(pid) || pid <= 0) return true;
   if (!pidAlive(pid)) return false;
