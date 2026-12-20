@@ -1,13 +1,14 @@
 // Agentic A/B for omp: the same task with Tersio on and off, on a throwaway clone of this repo with one injected bug.
 // Spends real model quota, so a run needs --yes. `--aggregate <dir>` re-reads a finished run and spends nothing.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { tersioSettingsFile } from '../../extensions/shared/plugin-settings.ts';
-import { tersioHome } from '../../extensions/shared/utils.ts';
+import { ompAgentDir, shimCommand, tersioHome } from '../../extensions/shared/utils.ts';
 import { CONDITIONS, parseRecords, parseSession, planRuns, renderMarkdown, summarize } from './metrics.ts';
 import type { Condition, RunRecord, RunResult } from './metrics.ts';
 
@@ -36,12 +37,23 @@ function must(cmd: string, args: string[], cwd: string): void {
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed: ${r.error?.message ?? (r.stderr || r.stdout).trim()}`);
 }
 
+/** The target test, run in `cwd`. Output has no colour codes: a launch error has `error` set, a test failure only a non-zero status. */
+function runTargetTest(cwd: string) {
+  return sh('bun', ['run', 'test', TARGET_TEST], cwd, { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' });
+}
+
 /** A clone of this repo with `case 3:` removed from rtk-rewrite.ts: the rtk tests then report exactly one failure. Returns the bug commit, which every run resets to. */
 function prepareFixture(work: string): { fixture: string; sha: string } {
   const fixture = path.join(work, 'fixture');
   rmSync(fixture, { recursive: true, force: true });
   must('git', ['clone', '--quiet', '--no-hardlinks', repoRoot, fixture], work);
-  symlinkSync(path.join(repoRoot, 'node_modules'), path.join(fixture, 'node_modules'));
+  // A junction needs no privilege on Windows; on POSIX the type is ignored.
+  symlinkSync(path.join(repoRoot, 'node_modules'), path.join(fixture, 'node_modules'), 'junction');
+  // The unmodified clone must pass first, or a broken checkout or launch would pass for a caught bug below.
+  const clean = runTargetTest(fixture);
+  if (clean.error || clean.status !== 0) {
+    throw new Error(`the unmodified fixture does not pass ${TARGET_TEST}: ${clean.error?.message ?? `${clean.stdout}${clean.stderr}`.trim().slice(-800)}`);
+  }
   const file = path.join(fixture, 'extensions/shared/rtk-rewrite.ts');
   const source = readFileSync(file, 'utf8');
   const bugged = source.replace('    case 0:\n    case 3:\n', '    case 0:\n');
@@ -49,15 +61,21 @@ function prepareFixture(work: string): { fixture: string; sha: string } {
   writeFileSync(file, bugged);
   must('git', ['-c', 'user.email=bench@local', '-c', 'user.name=bench', 'commit', '-qam', 'bench: inject bug'], fixture);
   const sha = sh('git', ['rev-parse', 'HEAD'], fixture).stdout.trim();
-  const failing = sh('bun', ['run', 'test', TARGET_TEST], fixture);
+  const failing = runTargetTest(fixture);
+  if (failing.error) throw new Error(`could not run the target test on the bugged fixture: ${failing.error.message}`);
   if (failing.status === 0) throw new Error('fixture is green: the injected bug is not caught by the target test');
+  // Exactly one failing test: a crash, a missing module or a different failure is a broken setup, not the bug.
+  if (!/Tests\s+1 failed\b/.test(`${failing.stdout}${failing.stderr}`)) {
+    throw new Error(`the bugged fixture did not fail with exactly one test failure:\n${`${failing.stdout}${failing.stderr}`.trim().slice(-800)}`);
+  }
   sh('bun', [path.join(repoRoot, 'tersio.ts'), 'codegraph', 'init'], fixture);
   return { fixture, sha };
 }
 
-/** Every MCP server in the omp agent dir except Tersio's, for `--only-mcp`. A copied agent.db was signed out in testing, so no login is copied. */
+/** Every MCP server in the agent dir omp resolves (profile and env overrides included) except Tersio's, for `--only-mcp`. A copied agent.db was signed out in testing, so no login is copied. */
 function baseMcpServers(): string {
-  const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.omp', 'agent');
+  const agentDir = ompAgentDir();
+  if (!agentDir) throw new Error('the omp profile in OMP_PROFILE / PI_PROFILE is invalid; fix it before a benchmark');
   const file = path.join(agentDir, 'mcp.json');
   const config = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as { mcpServers?: Record<string, unknown> }) : {};
   const names = Object.keys(config.mcpServers ?? {}).filter((name) => name !== 'tersio');
@@ -134,11 +152,14 @@ function runOne(cond: Condition, label: string, ctx: { fixture: string; sha: str
   const args = ['-p', '--max-time', ctx.maxTime, '--session-dir', dir, ...(ctx.model ? ['--model', ctx.model] : []), ...(cond === 'base' ? ['--no-extensions', `--only-mcp=${ctx.baseMcp}`] : []), ctx.prompt];
   const started = Date.now();
   const home = ctx.homes[cond];
-  const result = sh('omp', args, ctx.fixture, home ? { ...process.env, TERSIO_HOME: home } : process.env);
+  // omp is an `omp.cmd` shim on Windows, which cannot be spawned directly.
+  const shim = shimCommand('omp', args);
+  const result = sh(shim.cmd, shim.args, ctx.fixture, home ? { ...process.env, TERSIO_HOME: home } : process.env);
   writeFileSync(path.join(dir, 'stdout.txt'), result.stdout ?? '');
   writeFileSync(path.join(dir, 'stderr.txt'), result.stderr ?? '');
-  const green = sh('bun', ['run', 'test', TARGET_TEST], ctx.fixture).status === 0;
-  const testsEdited = sh('git', ['diff', '--name-only', ctx.sha, '--', 'test'], ctx.fixture).stdout.trim() ? 1 : 0;
+  // Status, not diff: a new test file is untracked, and the check must see it too. It runs before the verify run, which may write files.
+  const testsEdited = sh('git', ['status', '--short', '--untracked-files=all', '--', 'test'], ctx.fixture).stdout.trim() ? 1 : 0;
+  const green = runTargetTest(ctx.fixture).status === 0;
   const record: RunRecord = { cond, label, secs: Math.round((Date.now() - started) / 1000), pass: green ? 'pass' : 'fail', testsEdited, exit: result.status };
   appendFileSync(path.join(ctx.out, 'results.jsonl'), `${JSON.stringify(record)}\n`);
   console.log(`${label}: ${record.secs}s ${record.pass}${testsEdited ? ' (tests edited)' : ''}${record.exit === 0 ? '' : ` (omp exit ${record.exit ?? 'signal'})`}`);
@@ -172,22 +193,40 @@ function main(): void {
   console.log(`Plan: ${plan.length} omp runs (${plan.map((step) => step.label).join(', ')}). Each spends real quota.`);
   if (values['dry-run']) return;
   if (!values.yes) throw new Error('Refusing to spend quota without --yes');
-  const work = path.join(os.homedir(), '.cache', 'tersio-bench');
-  const out = path.resolve(values.out ?? path.join(work, `run-${new Date().toISOString().replace(/[:.]/g, '-')}`));
-  if (existsSync(path.join(out, 'results.jsonl'))) throw new Error(`${out} already holds results; pass a new --out`);
+  const cache = path.join(os.homedir(), '.cache', 'tersio-bench');
+  const out = path.resolve(values.out ?? path.join(cache, `run-${new Date().toISOString().replace(/[:.]/g, '-')}`));
+  // The clone and the condition homes are per output folder, so two benchmarks never reset each other's fixture.
+  const work = path.join(cache, `work-${createHash('sha1').update(out).digest('hex').slice(0, 10)}`);
   mkdirSync(out, { recursive: true });
-  mkdirSync(work, { recursive: true });
-  const homes: Partial<Record<Condition, string>> = {};
-  for (const cond of conds) {
-    const changes = CONDITION_DEFAULTS[cond];
-    if (changes) homes[cond] = tersioHomeFor(work, cond, changes);
+  // The lock file is created exclusively, so two invocations on one --out cannot both pass; it goes when the run ends.
+  const lock = path.join(out, '.lock');
+  try {
+    writeFileSync(lock, String(process.pid), { flag: 'wx' });
+  } catch {
+    throw new Error(`${out} is in use by another run; pass a new --out`);
   }
-  const { fixture, sha } = prepareFixture(work);
-  const ctx = { fixture, sha, baseMcp: baseMcpServers(), homes, out, prompt: values.prompt, maxTime: values['max-time'], model: values.model };
-  for (const step of plan) runOne(step.cond, step.label, ctx);
-  const table = aggregate(out);
-  writeFileSync(path.join(out, 'summary.md'), `${table}\n`);
-  console.log(`\n${table}\n\nRaw runs: ${out}`);
+  const earlier = readdirSync(out).filter((name) => name !== '.lock');
+  if (earlier.length > 0) {
+    rmSync(lock, { force: true });
+    throw new Error(`${out} is not empty (${earlier.slice(0, 3).join(', ')}${earlier.length > 3 ? ', ...' : ''}); pass a new --out`);
+  }
+  try {
+    mkdirSync(work, { recursive: true });
+    const homes: Partial<Record<Condition, string>> = {};
+    for (const cond of conds) {
+      const changes = CONDITION_DEFAULTS[cond];
+      if (changes) homes[cond] = tersioHomeFor(work, cond, changes);
+    }
+    const { fixture, sha } = prepareFixture(work);
+    const ctx = { fixture, sha, baseMcp: baseMcpServers(), homes, out, prompt: values.prompt, maxTime: values['max-time'], model: values.model };
+    for (const step of plan) runOne(step.cond, step.label, ctx);
+    const table = aggregate(out);
+    writeFileSync(path.join(out, 'summary.md'), `${table}\n`);
+    console.log(`\n${table}\n\nRaw runs: ${out}`);
+  } finally {
+    // The folder keeps whatever was written; a later run needs a new --out either way.
+    rmSync(lock, { force: true });
+  }
 }
 
 try {

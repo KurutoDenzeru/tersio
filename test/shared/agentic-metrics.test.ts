@@ -157,6 +157,10 @@ describe('agentic benchmark metrics', () => {
     expect(summary.spent).toBeCloseTo(19.5);
   });
 
+  test('planRuns refuses a repeated condition, whose labels would collide', () => {
+    expect(() => planRuns(1, ['base', 'tersio', 'base'])).toThrow('must not contain duplicates');
+  });
+
   test('planRuns rotates the order each round so no condition always goes first or last', () => {
     const steps = planRuns(3, ['base', 'tersio', 'tersio-off']);
     expect(steps.slice(0, 3).map((step) => step.label)).toEqual(['warm-base', 'warm-tersio', 'warm-tersio-off']);

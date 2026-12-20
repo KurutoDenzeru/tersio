@@ -186,6 +186,8 @@ export function isWarmup(label: string): boolean {
 
 /** Warm-ups first, then n measured rounds. Each round rotates the order by one place, so order effects cancel. */
 export function planRuns(n: number, conds: readonly Condition[] = ['base', 'tersio']): PlanStep[] {
+  // A repeated arm would share labels, and so session folders, and be counted twice.
+  if (new Set(conds).size !== conds.length) throw new Error('--conditions must not contain duplicates');
   const steps: PlanStep[] = conds.map((cond) => ({ cond, label: `warm-${cond}` }));
   for (let i = 1; i <= n; i += 1) {
     const shift = (i - 1) % conds.length;

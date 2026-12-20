@@ -197,13 +197,13 @@ Other flags: `--runs <n>`, `--prompt <text>` and `--max-time <duration>` (per se
 `--conditions base,tersio,tersio-ultra,tersio-full,tersio-lite,tersio-off,tersio-nohr` picks the arms (default `base,tersio`).
 `tersio-ultra`, `tersio-full`, `tersio-lite` and `tersio-off` run Tersio with Caveman and Ponytail at `ultra`, `full`, `lite` or `off`, and
 `tersio-nohr` runs Tersio with Headroom off, through a `TERSIO_HOME` that holds a copy of
-your settings with the condition's changes and links every other entry of your Tersio home except the usage database, so your real settings stay untouched and CodeGraph and Headroom state match the `tersio` arm. On Windows, file links need Developer Mode or an administrator shell. Rounds rotate the order, so `--runs` a multiple of the arm
+your settings with the condition's changes and links every other entry of your Tersio home except the usage database, so your real settings stay untouched and CodeGraph and Headroom state match the `tersio` arm. On Windows, the links to files in that home need Developer Mode or an administrator shell (the fixture's `node_modules` and the folder links are junctions and need no privilege). Rounds rotate the order, so `--runs` a multiple of the arm
 count puts every arm in every position equally often.
-By default the output goes to a timestamped folder under `~/.cache/tersio-bench/`.
+By default the output goes to a timestamped folder under `~/.cache/tersio-bench/`. The clone and the condition homes live in a `work-<hash of --out>` folder beside it, so two benchmarks with different `--out` never touch each other's fixture; two on the same `--out` are refused. `--conditions` must not repeat an arm.
 
 The base arm is `omp -p --no-extensions --only-mcp=<every server of your mcp.json except tersio>`. The
 tersio arm is `omp -p`. Both run on your live agent directory and login: a copied `agent.db` was signed out
-in testing, so the runner copies nothing. `--out` must name a folder that holds no earlier run. Plugins that omp loads from
+in testing, so the runner copies nothing. `--out` must name a folder that is empty or does not exist yet; any earlier content, finished or interrupted, is refused. Plugins that omp loads from
 `~/.omp/plugins`, such as the Tersio skills, load in both arms, so
 their prompt cost is not part of the difference. Each run is a fresh `omp -p` process with its own session
 directory. That is not the one-session procedure above, so do not compare these numbers with it.
@@ -211,7 +211,7 @@ directory. That is not the one-session procedure above, so do not compare these 
 The fixture is a `git clone --no-hardlinks` of this repository, with `node_modules` symlinked from it.
 Unlike `The fixture repo` above, it runs no `bun install` and no build. The runner removes the `case 3:`
 line of `extensions/shared/rtk-rewrite.ts` and commits that, so HEAD carries the bug. Before any paid
-run, the RTK rewrite test must fail, or the run stops. Each run first resets the whole clone to that commit with
+run, the RTK rewrite test must pass on the unmodified clone and then report exactly one failed test on the bugged one, or the run stops. After each turn, `test/` is checked with `git status`, so a new test file counts as an edited test too. Each run first resets the whole clone to that commit with
 `git reset --hard` and `git clean -fd`; ignored files such as `node_modules` and `.codegraph/` stay.
 
 Output goes to `--out`: `results.jsonl`, `summary.md`, and one folder per run (`warm-base`, `base-1`,
