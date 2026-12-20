@@ -352,6 +352,28 @@ test('the OMP gateway disables Codex websocket prewarm before session creation a
   });
 });
 
+test('a sibling session shutting down leaves the Codex websocket guard to the one still running', async () => {
+  await fixture(async () => {
+    const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
+    gateway.startSessionGateway.mockResolvedValue({
+      ok: true,
+      detail: 'gateway started',
+      gateway: { childPid: 48, compress: vi.fn<SessionGateway['compress']>(), close: vi.fn<SessionGateway['close']>() },
+    });
+    vi.stubEnv('PI_CODEX_WEBSOCKET', '1');
+    const subagent = await harness();
+    const parent = await harness();
+    expect(process.env.PI_CODEX_WEBSOCKET).toBe('0');
+    await subagent.emit('session_shutdown');
+    // The parent still compresses: a subagent leaving must not hand the websocket back.
+    expect(process.env.PI_CODEX_WEBSOCKET).toBe('0');
+    await parent.emit('session_shutdown');
+    expect(process.env.PI_CODEX_WEBSOCKET).toBe('1');
+  });
+});
+
 test('turning OMP off closes the dashboard but leaves the child for in-flight requests', async () => {
   await fixture(async () => {
     const close = vi.fn<SessionGateway['close']>();

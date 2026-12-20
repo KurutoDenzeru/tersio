@@ -369,7 +369,9 @@ export function registerSessionGatewayChild(pid: number): void {
     // A pre-release build kept one file of pids here. Those pids are not provably ours: the file goes, nothing is killed.
     if (statSync(dir, { throwIfNoEntry: false })?.isDirectory() === false) rmSync(dir, { force: true });
     mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, String(pid)), ownerToken(process.pid));
+    // Line 1: the owner. Line 2: the child's own start time, so a later force kill can tell a reused pid from this child.
+    const start = processStartTime(pid);
+    writeFileSync(path.join(dir, String(pid)), `${ownerToken(process.pid)}${start ? `\n${start}` : ''}`);
   } catch {
     /* an unrecorded child can only make a later start refuse, never kill anything */
   }
@@ -389,7 +391,7 @@ export function unregisterSessionGatewayChild(pid: number): void {
  * entry stays (listed as ours) until the child is gone, so a child that ignores the signal is still tracked. An entry
  * that names no owner, or whose child could not be inspected, is listed while its child lives and never killed.
  */
-function scanSessionChildren(): { ours: number[]; terminated: number[] } {
+function scanSessionChildren(): { ours: number[]; terminated: Array<{ pid: number; start: string | null }> } {
   const dir = sessionChildDir();
   let names: string[];
   try {
@@ -398,20 +400,33 @@ function scanSessionChildren(): { ours: number[]; terminated: number[] } {
     return { ours: [], terminated: [] };
   }
   const ours: number[] = [];
-  const terminated: number[] = [];
+  const terminated: Array<{ pid: number; start: string | null }> = [];
   for (const name of names) {
     const pid = Number(name);
     if (!Number.isSafeInteger(pid) || pid <= 0) continue;
     const entry = path.join(dir, name);
     if (pidAlive(pid)) {
       let owner = '';
+      let recordedStart: string | null = null;
       try {
-        owner = readFileSync(entry, 'utf8');
+        const [first = '', second = ''] = readFileSync(entry, 'utf8').split('\n');
+        owner = first;
+        recordedStart = second.trim() || null;
       } catch {
         /* unreadable: no owner */
       }
       if (!owner.trim() || ownerAlive(owner)) {
         ours.push(pid);
+        continue;
+      }
+      const startNow = processStartTime(pid);
+      // The pid now belongs to a process that started after the child we recorded: the entry is stale, nothing is signalled.
+      if (recordedStart !== null && startNow !== null && startNow !== recordedStart) {
+        try {
+          rmSync(entry, { force: true });
+        } catch {
+          /* the next read retries */
+        }
         continue;
       }
       const identity = proxyIdentity(pid);
@@ -424,7 +439,7 @@ function scanSessionChildren(): { ours: number[]; terminated: number[] } {
         try {
           process.kill(pid, 'SIGTERM');
           ours.push(pid);
-          terminated.push(pid);
+          terminated.push({ pid, start: recordedStart ?? startNow });
         } catch {
           /* exited meanwhile */
         }
@@ -464,10 +479,13 @@ async function waitGone(pids: number[], budget: number): Promise<number[]> {
 export async function reapSessionGatewayOrphans(): Promise<void> {
   const { terminated } = scanSessionChildren();
   if (terminated.length === 0) return;
-  const stubborn = await waitGone(terminated, REAP_GRACE_MS);
+  const starts = new Map(terminated.map(({ pid, start }) => [pid, start]));
+  const stubborn = await waitGone([...starts.keys()], REAP_GRACE_MS);
   for (const pid of stubborn) {
-    // The pid may have been reused during the wait: only a process still named as a proxy is killed.
-    if (currentProxyArgv(pid) === null) continue;
+    // The pid may have been reused during the wait: only the very process that was told to stop is killed. Without a
+    // readable start time there is no way to tell, so it is left alone.
+    const start = starts.get(pid) ?? null;
+    if (start === null || processStartTime(pid) !== start || currentProxyArgv(pid) === null) continue;
     try {
       process.kill(pid, 'SIGKILL');
     } catch {

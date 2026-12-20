@@ -128,8 +128,52 @@ export async function releaseSessionGateway(gateway: SessionGateway, holder: obj
   await gateway.close();
 }
 
+/**
+ * `PI_CODEX_WEBSOCKET=0` keeps Codex off its websocket transport, which compression cannot see. The variable belongs to
+ * the whole process, and every sibling session loads the extension again, so the guard is held by count: the first
+ * holder saves the value and sets it, the last one to release puts the saved value back.
+ */
+interface CodexWebsocketGuard {
+  holders: Set<object>;
+  previous: { at: string | undefined } | null;
+}
+
+const GUARD_KEY = Symbol.for('tersio/headroom-codex-websocket-guard');
+
+function guard(): CodexWebsocketGuard {
+  const holder = globalThis as Record<symbol, CodexWebsocketGuard | undefined>;
+  return (holder[GUARD_KEY] ??= { holders: new Set(), previous: null });
+}
+
+function restoreGuardedValue(state: CodexWebsocketGuard): void {
+  state.holders.clear();
+  if (!state.previous) return;
+  if (state.previous.at === undefined) delete process.env.PI_CODEX_WEBSOCKET;
+  else process.env.PI_CODEX_WEBSOCKET = state.previous.at;
+  state.previous = null;
+}
+
+/** Adds `holder` to the users of the guard; holding twice counts once. */
+export function holdCodexWebsocketGuard(holder: object): void {
+  const state = guard();
+  if (state.holders.has(holder)) return;
+  if (state.holders.size === 0) {
+    state.previous = { at: process.env.PI_CODEX_WEBSOCKET };
+    process.env.PI_CODEX_WEBSOCKET = '0';
+  }
+  state.holders.add(holder);
+}
+
+/** Drops `holder`; the variable is restored only when no other holder is left. */
+export function releaseCodexWebsocketGuard(holder: object): void {
+  const state = guard();
+  if (!state.holders.delete(holder)) return;
+  if (state.holders.size === 0) restoreGuardedValue(state);
+}
+
 /** Test seam: forget the pooled gateway and any start or close in flight, without closing anything. */
 export function resetSessionGatewayPool(): void {
+  restoreGuardedValue(guard());
   const state = pool();
   state.generation += 1;
   state.entry = undefined;

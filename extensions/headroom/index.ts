@@ -23,7 +23,9 @@ import type {SessionGateway} from '../shared/headroom-session-gateway.ts';
 import {
   acquireSessionGateway,
   closeSessionDashboard,
+  holdCodexWebsocketGuard,
   openSessionDashboard,
+  releaseCodexWebsocketGuard,
   releaseSessionGateway,
 } from '../shared/headroom-gateway-pool.ts';
 import type {HeadroomUpstreams} from '../shared/headroom-proxy.ts';
@@ -137,7 +139,6 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
   // This session's share of the pooled gateway: the child's hold count and the dashboard's users are kept per holder.
   const poolHolder = {};
   let sessionGatewayStarting: Promise<{ ok: boolean; detail: string }> | undefined;
-  let previousCodexWebsocket: { at: string | undefined } | null = null;
   let sessionContext: ExtensionCtx | undefined;
 
   function closeDashboardForSession(): Promise<void> {
@@ -145,10 +146,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
   }
 
   function restoreCodexWebsocket(): void {
-    if (!previousCodexWebsocket) return;
-    if (previousCodexWebsocket.at === undefined) delete process.env.PI_CODEX_WEBSOCKET;
-    else process.env.PI_CODEX_WEBSOCKET = previousCodexWebsocket.at;
-    previousCodexWebsocket = null;
+    releaseCodexWebsocketGuard(poolHolder);
   }
 
   // A leftover route would double-route the session, so it blocks the start on any gateway host.
@@ -177,10 +175,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     } catch {
       return { ok: false, detail: 'existing OMP routes could not be inspected; refusing to start the session gateway' };
     }
-    if (previousCodexWebsocket === null) {
-      previousCodexWebsocket = { at: process.env.PI_CODEX_WEBSOCKET };
-      process.env.PI_CODEX_WEBSOCKET = '0';
-    }
+    holdCodexWebsocketGuard(poolHolder);
     const bin = resolveHeadroomBinary();
     if (!bin) {
       restoreCodexWebsocket();
@@ -533,8 +528,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
 
   if (gatewayHost && normalizeMode('headroom', readHeadroomDefault(host)) === 'on') {
     currentMode = 'on';
-    previousCodexWebsocket = { at: process.env.PI_CODEX_WEBSOCKET };
-    process.env.PI_CODEX_WEBSOCKET = '0';
+    holdCodexWebsocketGuard(poolHolder);
   }
 
   pi.on<SystemPromptEvent>('before_agent_start', async (event: SystemPromptEvent, ctx?: ExtensionCtx) => {

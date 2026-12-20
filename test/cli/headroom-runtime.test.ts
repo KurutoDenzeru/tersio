@@ -868,6 +868,34 @@ test.skipIf(process.platform !== 'linux')('an owner pid that another process reu
     }
   }), 20_000);
 
+test.skipIf(process.platform !== 'linux')('an entry whose pid was reused by a younger process is dropped and nothing is signalled', () =>
+  withHome(async () => {
+    const child = await proxyLookalike();
+    try {
+      // A dead owner and a recorded child start time that is not this process's: the pid was reused after registration.
+      const entry = writeEntry(child.pid!, `${await deadPid()}\n1`);
+      await reapSessionGatewayOrphans();
+      expect(exited(child)).toBe(false);
+      expect(existsSync(entry)).toBe(false);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }), 20_000);
+
+test.skipIf(process.platform !== 'linux')('registering a child records its own start time beside the owner', () =>
+  withHome(async () => {
+    const child = await proxyLookalike();
+    try {
+      registerSessionGatewayChild(child.pid!);
+      const [owner = '', start = ''] = readFileSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children', String(child.pid)), 'utf8').split('\n');
+      expect(owner.startsWith(`${process.pid}:`)).toBe(true);
+      const stat = readFileSync(`/proc/${child.pid}/stat`, 'utf8');
+      expect(start).toBe(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }));
+
 test.skipIf(process.platform === 'win32')('an entry for a live process that is not a proxy is dropped and the process left running', () =>
   withHome(async () => {
     const child = spawn('sleep', ['60'], { stdio: 'ignore' });
@@ -886,6 +914,7 @@ test.skipIf(process.platform !== 'linux')('a registered child records its owner 
   withHome(() => {
     registerSessionGatewayChild(process.pid);
     const entry = path.join(process.env.TERSIO_HOME!, 'headroom-session-children', String(process.pid));
-    expect(readFileSync(entry, 'utf8')).toMatch(new RegExp(`^${process.pid}:\\d+$`));
+    // Line 1: the owner with its start time; line 2: the child's own start time.
+    expect(readFileSync(entry, 'utf8')).toMatch(new RegExp(`^${process.pid}:(\\d+)\\n\\1$`));
     expect(sessionGatewayChildPids()).toEqual([process.pid]);
   }));

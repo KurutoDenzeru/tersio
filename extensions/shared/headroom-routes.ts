@@ -378,8 +378,13 @@ function saveRecords(host: NativeRouteHost, records: HeadroomRouteRecord[]): boo
   else delete all[host];
   if (patchState({ headroomRoutes: all })) return true;
   // A write that did not reach the store may still sit in the process-local copy, where a later route-off would
-  // read it as Tersio's own: put the previous value back.
-  patchState({ headroomRoutes: before });
+  // read it as Tersio's own: put this host's previous value back. Only this host: another process may have saved
+  // another host's route since `before` was read, and the whole row from that snapshot would erase it.
+  const back = { ...readState().headroomRoutes };
+  const previous = before?.[host];
+  if (previous) back[host] = previous;
+  else delete back[host];
+  patchState({ headroomRoutes: back });
   return false;
 }
 
