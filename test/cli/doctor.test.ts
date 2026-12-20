@@ -1,17 +1,15 @@
 import {expect, test} from 'vitest';
 import {spawn, spawnSync, type SpawnSyncReturns} from 'node:child_process';
 import {once} from 'node:events';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {cliEnv, fakeExecutable, fakeRtkBin, isWindows} from '../helpers/env.ts';
-import {registryUrl} from '../helpers/registry.ts';
 import {fileContains, withResolvers} from '../../extensions/shared/utils.ts';
 import {
     PI_PONYTAIL_FILES,
-    PONYTAIL_VERSION,
     sourcePath,
     TREE_FILES,
     treeFilesFor,
@@ -21,10 +19,9 @@ import {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const installer = path.join(root, 'dist', 'tersio.js');
 
-// The Ponytail feed is advisory, and a live answer would add a row these counts do not expect. The rtk feed is stubbed dead for the same reason: it only speaks when a newer release exists.
+// The rtk feed is stubbed dead: it only speaks when a newer release exists, and a live answer would add a row these counts do not expect.
 const doctorEnv = (home: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv => {
   const env = cliEnv(home, {
-    TERSIO_PONYTAIL_URL: registryUrl(PONYTAIL_VERSION),
     TERSIO_RTK_URL: 'http://127.0.0.1:1/rtk',
     TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:1/',
     ...extra,
@@ -865,26 +862,6 @@ test('doctor does not count the exec row when rtk is absent', () => {
   }
 });
 
-test('doctor warns when the ponytail feed reports a newer version', () => {
-  const home = missingHome();
-  try {
-    const result = spawnSync(process.execPath, [installer, 'doctor'], {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: 15000,
-      env: cliEnv(home, {
-        PATH: path.join(home, 'empty-bin'),
-        TERSIO_PONYTAIL_URL: registryUrl('99.0.0'),
-        TERSIO_RTK_URL: 'http://127.0.0.1:1/rtk',
-      }),
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toMatch(/Ponytail version: warn [\d.]+ installed, 99\.0\.0 is the latest/);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
-
 test('doctor names the missing pstack tree, not just the rule', () => {
   const home = missingHome();
   try {
@@ -1319,7 +1296,7 @@ test.skipIf(isWindows())('doctor --fix service previews the orphaned pid without
 });
 
 test.skipIf(isWindows()).each([true, false])(
-  'doctor preserves an existing Headroom proxy (healthy: %s)',
+  'doctor --fix headroom leaves an existing proxy alone when no agent routes through it (healthy: %s)',
   async (healthy) => {
     const home = missingHome();
     const proxy = spawn(
@@ -1358,8 +1335,8 @@ test.skipIf(isWindows()).each([true, false])(
           no_proxy: '127.0.0.1,localhost',
         }),
       });
-      expect(result.status, result.stderr).toBe(healthy ? 0 : 1);
-      expect(result.stdout).toContain(healthy ? 'headroom proxy already running' : '[fail] headroom:');
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toMatch(/no agent routes through the shared Headroom proxy/);
       const alive = withResolvers<void>();
       const socket = net.createConnection({ host: '127.0.0.1', port });
       socket.once('connect', () => {
@@ -1399,6 +1376,39 @@ test('doctor warns about a stale add-on file in a host tree', () => {
     expect(result.stdout).not.toMatch(/omp\//);
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(isWindows())('doctor leaves a linked omp plugin checkout alone', () => {
+  const home = missingHome();
+  const checkout = mkdtempSync(path.join(os.tmpdir(), 'tersio-doctor-link-'));
+  try {
+    for (const rel of TREE_FILES) {
+      const target = path.join(checkout, 'extensions', ...rel.split('/'));
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, rel === 'combo/index.ts' ? 'CHECKOUT BODY\n' : readFileSync(sourcePath(rel), 'utf8'), 'utf8');
+    }
+    writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: '@krtclcdy/tersio', version: '9.9.9' }), 'utf8');
+    const scope = path.join(home, '.omp', 'plugins', 'node_modules', '@krtclcdy');
+    mkdirSync(scope, { recursive: true });
+    symlinkSync(checkout, path.join(scope, 'tersio'), 'dir');
+
+    const result = runDoctor(home, path.join(home, 'empty-bin'));
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/OMP plugin link: ok linked to /);
+    expect(result.stdout).not.toMatch(/omp\/combo\/index\.ts/);
+
+    const fixed = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'extensions', '--yes'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 30000,
+      env: doctorEnv(home, { PATH: path.join(home, 'empty-bin') }),
+    });
+    expect(fixed.stdout).toMatch(/the omp plugin is linked to /);
+    expect(readFileSync(path.join(checkout, 'extensions', 'combo', 'index.ts'), 'utf8')).toBe('CHECKOUT BODY\n');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(checkout, { recursive: true, force: true });
   }
 });
 

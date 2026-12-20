@@ -34,6 +34,7 @@ import {
     hostAgentInfo,
     hostExtensionsDir,
     ompPackageDir,
+    ompPackageLink,
     pigPonytailPackageDir,
     piPonytailPackageDir,
 } from './hosts.ts';
@@ -208,6 +209,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   // One source for the installed plugin path, so the doctor follows a package rename.
   const ompDir = ompAgentDir();
   const tersioPluginDir = ompDir ? ompPackageDir() : path.dirname(EXT_DIR);
+  const ompLink = ompDir ? ompPackageLink() : null;
 
   // Ponytail rides inside this tree: one vendored copy, and the fork ships index.ts while an older package holds index.js.
   const ponytailIndex =
@@ -254,7 +256,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     host.id === 'omp' ? path.join(tersioPluginDir, 'extensions') : hostExtensionsDir(host.id);
   // Only an install this build recognises is compared; a partial tree is debris, and the host row already names the command that clears it.
   for (const host of hosts.filter((h) => h.installed)) {
-    if (isPluginHost(host.id)) continue;
+    if (isPluginHost(host.id) || (host.id === 'omp' && ompLink !== null)) continue;
     const treeId = host.id === 'omp' ? 'opencode' : host.id;
     const base = treeBaseFor(host);
     let onDisk = new Set(hostTreeFiles(base).filter((rel) => path.extname(rel) !== '.js'));
@@ -283,7 +285,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const unwrittenTreeFiles = async (): Promise<string[]> => {
     const out: string[] = [];
     for (const host of hosts.filter((h) => h.installed)) {
-      if (isPluginHost(host.id)) continue;
+      if (isPluginHost(host.id) || (host.id === 'omp' && ompLink !== null)) continue;
       const treeId = host.id === 'omp' ? 'opencode' : host.id;
       const base = treeBaseFor(host);
       for (const rel of treeFilesFor(treeId)) {
@@ -666,6 +668,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     ? `(updated ${relTime(Date.now() - ponytailMtime.mtimeMs)} · ${absDate(ponytailMtime.mtimeMs)})`
     : '';
   if (ompDir) check('Ponytail', ponytailPkgText !== null, [PONYTAIL_VERSION, ponytailAge].filter(Boolean).join(' '));
+  if (ompLink) check('OMP plugin link', true, `linked to ${ompLink} — per-host file checks skip omp`);
   if (ponytailStale.length > 0) {
     warnLine(
       'Ponytail per-host bodies',
@@ -673,11 +676,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         `${ponytailStale.length > 6 ? ` +${ponytailStale.length - 6} more` : ''} — run: tersio install --host <host>`,
     );
   }
-  // Offline-safe: the registry call is best-effort, and silence means no row rather than a stale one.
-  const ponytailUrl = process.env.TERSIO_PONYTAIL_URL || 'https://registry.npmjs.org/@dietrichgebert/ponytail/latest';
-  const ponytailVersionGap = await latestGap(ponytailUrl, PONYTAIL_VERSION, 'version');
-  if (ponytailVersionGap)
-    warnLine('Ponytail version', `${ponytailVersionGap} — run: tersio update --apply-update --yes`);
 
   // A count of pairs compared cannot show a file that is absent from disk and absent from the declaration, so assert every declared file landed.
   const unwritten = await unwrittenTreeFiles();
@@ -766,7 +764,7 @@ function ompBinary(): string | null {
 async function latestGap(url: string, local: string, key: 'version' | 'tag_name'): Promise<string | null> {
   if (!local) return null;
   try {
-    // Advisory, with a short budget; `TERSIO_RTK_URL` and `TERSIO_PONYTAIL_URL` point these at a stub.
+    // Advisory, with a short budget; `TERSIO_RTK_URL` points this at a stub.
     const res = await fetch(url, { signal: AbortSignal.timeout(2500), headers: { accept: 'application/json' } });
     const remote = normalizeRtkVersion(((await res.json()) as Record<string, string | undefined>)[key]);
     return remote && remote !== local ? `${local} installed, ${remote} is the latest` : null;

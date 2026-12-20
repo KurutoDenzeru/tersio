@@ -1,12 +1,11 @@
 import http from 'node:http';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {headroomHostDurable, headroomHostSupported} from '../../extensions/shared/headroom-proxy.ts';
-import {cacheGet} from '../../extensions/shared/cache-store.ts';
 import {withResolvers} from '../../extensions/shared/utils.ts';
 import {withHome} from '../helpers/env.ts';
 import {
@@ -19,8 +18,8 @@ import {
     inspectHeadroomProxyPids,
     liveHeadroomUpstreams,
     proxyArgsForDeployment,
-    releaseHeadroomLease,
-    touchHeadroomLease,
+    registerSessionGatewayChild,
+    sessionGatewayChildPids,
     withHeadroomRuntimeLock,
     withoutTelemetry,
 } from '../../extensions/shared/headroom-runtime.ts';
@@ -155,61 +154,6 @@ describe('headroom runtime', () => {
       });
     },
   );
-
-  test('releasing either session preserves the proxy for persistent model routes', async () => {
-    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-lease-'));
-    const previous = {
-      HOME: process.env.HOME,
-      TERSIO_HOME: process.env.TERSIO_HOME,
-      URL: process.env.TERSIO_HEADROOM_PROXY_URL,
-    };
-    process.env.HOME = home;
-    process.env.TERSIO_HOME = path.join(home, '.tersio');
-    // Port 1 refuses at once, so the test pays no start: only the lease decision is measured.
-    process.env.TERSIO_HEADROOM_PROXY_URL = 'http://127.0.0.1:1/';
-    try {
-      // Two agents claim the proxy, like a Pi and a dsh session opened together.
-      touchHeadroomLease('agent-a');
-      touchHeadroomLease('agent-b');
-      await releaseHeadroomLease('agent-a');
-      expect(Object.keys(JSON.parse(cacheGet('headroom.leases') ?? '{}'))).toEqual(['agent-b']);
-      await releaseHeadroomLease('agent-b');
-      expect(JSON.parse(cacheGet('headroom.leases') ?? '{}')).toEqual({});
-    } finally {
-      for (const [name, value] of Object.entries(previous)) {
-        const key = name === 'URL' ? 'TERSIO_HEADROOM_PROXY_URL' : name;
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-      rmSync(home, { recursive: true, force: true });
-    }
-  }, 20_000);
-
-  test('releasing a session returns within the shutdown handler budget without stopping the shared proxy', async () => {
-    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-fast-lease-'));
-    const previous = {
-      HOME: process.env.HOME,
-      TERSIO_HOME: process.env.TERSIO_HOME,
-      URL: process.env.TERSIO_HEADROOM_PROXY_URL,
-    };
-    process.env.HOME = home;
-    process.env.TERSIO_HOME = path.join(home, '.tersio');
-    process.env.TERSIO_HEADROOM_PROXY_URL = 'http://127.0.0.1:1/';
-    try {
-      const started = Date.now();
-      const result = await releaseHeadroomLease('agent-fast');
-      expect(result.ok).toBe(true);
-      // The host allows only two seconds for its shutdown handler.
-      expect(Date.now() - started).toBeLessThan(1_500);
-    } finally {
-      for (const [name, value] of Object.entries(previous)) {
-        const key = name === 'URL' ? 'TERSIO_HEADROOM_PROXY_URL' : name;
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-      rmSync(home, { recursive: true, force: true });
-    }
-  }, 5_000);
 
   test('a machine too small for the proxy is reported, and the override wins', () => {
     const savedForce = process.env.TERSIO_HEADROOM_FORCE;
@@ -776,7 +720,7 @@ if (args.includes('--hold')) {
 );
 
 test.skipIf(process.platform === 'win32')(
-  'a session child and its bridge do not block the proxy start',
+  'a session child does not block the proxy start',
   async () => {
     await withHome(async (home) => {
       const previousEnv = snapshotEnv();
@@ -792,12 +736,6 @@ test.skipIf(process.platform === 'win32')(
         ['-I', '-S', '-c', 'import time; time.sleep(30)', 'headroom.cli proxy', '--port', String(port + 100)],
         { stdio: 'ignore', env: { PATH: previousEnv.PATH } },
       );
-      // Its bridge on the shared port: the dashboard marker, and 403 for everything else (so /readyz stays down).
-      const bridge = http.createServer((_req, res) => {
-        res.setHeader('x-tersio-omp-dashboard', '1');
-        res.statusCode = 403;
-        res.end();
-      });
       const proxyPidFile = path.join(home, 'proxy.pid');
       const binary = path.join(binDir, 'headroom');
       // `exec` keeps the shell pid, so the pid file names the proxy that must be killed at the end.
@@ -818,10 +756,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         { mode: 0o700 },
       );
       try {
-        await Promise.all([
-          once(child, 'spawn'),
-          new Promise<void>((resolve) => bridge.listen(port, '127.0.0.1', resolve)),
-        ]);
+        await once(child, 'spawn');
         useEnv({
           ...isolatedEnv(home, `${binDir}${path.delimiter}${previousEnv.PATH ?? ''}`),
           TERSIO_HEADROOM_PROXY_URL: `http://127.0.0.1:${port}/`,
@@ -831,18 +766,10 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         mkdirSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children'), { recursive: true });
         writeFileSync(path.join(process.env.TERSIO_HOME!, 'headroom-session-children', String(child.pid)), '');
         writeFileSync(path.join(binDir, 'pgrep'), `#!/bin/sh\nprintf '%s\\n' ${child.pid}\n`, { mode: 0o700 });
-        // The bridge yields when the claim appears, exactly like the real one.
-        const timer = setInterval(() => {
-          if (existsSync(path.join(process.env.TERSIO_HOME!, 'headroom-proxy-request'))) {
-            clearInterval(timer);
-            bridge.close();
-          }
-        }, 50);
         try {
           const result = await ensureHeadroomRuntime(binary);
           expect(result.ok, result.detail).toBe(true);
         } finally {
-          clearInterval(timer);
           if (existsSync(proxyPidFile)) {
             try {
               process.kill(Number(readFileSync(proxyPidFile, 'utf8').trim()), 'SIGKILL');
@@ -852,7 +779,6 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
           }
         }
       } finally {
-        bridge.close();
         child.kill('SIGKILL');
         useEnv(previousEnv);
       }
@@ -860,3 +786,14 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
   },
   30_000,
 );
+
+test('a legacy pid file at the registry path is replaced and the new child is listed', () =>
+  withHome(() => {
+    const home = process.env.TERSIO_HOME!;
+    const dir = path.join(home, 'headroom-session-children');
+    mkdirSync(home, { recursive: true });
+    writeFileSync(dir, '999999\n');
+    registerSessionGatewayChild(process.pid);
+    expect(statSync(dir).isDirectory()).toBe(true);
+    expect(sessionGatewayChildPids()).toEqual([process.pid]);
+  }));

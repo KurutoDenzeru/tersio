@@ -168,6 +168,20 @@ hooks = true
       expect(hasNativeRoute('pi')).toBe(false);
     }));
 
+  test('refuses to route when the undo record cannot be saved, and leaves the file as it was', () =>
+    withHome((home) => {
+      piHome(home);
+      // A directory where the usage store belongs: every state write fails.
+      mkdirSync(path.join(home, '.tersio', 'usage.db'), { recursive: true });
+      const modelsFile = path.join(home, '.pi', 'agent', 'models.json');
+      const before = readFileSync(modelsFile, 'utf8');
+      expect(installNativeRoute('pi', PROXY)).toEqual({
+        ok: false,
+        detail: 'pi: the route record could not be saved; no endpoint was changed',
+      });
+      expect(readFileSync(modelsFile, 'utf8')).toBe(before);
+    }));
+
   test('routes a Pi model that names its own endpoint', () =>
     withHome((home) => {
       piHome(home);

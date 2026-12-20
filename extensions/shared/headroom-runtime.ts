@@ -7,19 +7,15 @@ import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, st
 import path from 'node:path';
 import type {HeadroomUpstreams} from './headroom-proxy.ts';
 import {
-    claimHeadroomProxyPort,
     HEADROOM_UPSTREAM_ENV,
     HEADROOM_UPSTREAM_FLAG,
     headroomProxyPort,
     headroomProxyUrl,
     ompRoutedModelsFiles,
-    releaseHeadroomProxyPort,
-    sessionGatewayChildPids,
     UPSTREAM_DIALECTS,
     upstreamEntries,
     upstreamMismatches,
 } from './headroom-proxy.ts';
-import {cacheGet, cachePut} from './cache-store.ts';
 import {homeDir, tersioHome} from './utils.ts';
 
 export { headroomProxyPort, headroomProxyUrl };
@@ -296,6 +292,88 @@ function proxyPortOf(argv: string[] | null): number | null {
   const value = argv && flagValue(argv, '--port');
   const port = value && /^\d+$/.test(value) ? Number(value) : NaN;
   return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+}
+
+/** Session-gateway children live beside the durable proxy; one file per child pid, holding its owner's pid. */
+function sessionChildDir(): string {
+  return path.join(tersioHome(), 'headroom-session-children');
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+export function registerSessionGatewayChild(pid: number): void {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
+  const dir = sessionChildDir();
+  try {
+    // A pre-release build kept one file of pids here. Those pids are not provably ours: the file goes, nothing is killed.
+    if (statSync(dir, { throwIfNoEntry: false })?.isDirectory() === false) rmSync(dir, { force: true });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, String(pid)), String(process.pid));
+  } catch {
+    /* an unrecorded child can only make a later start refuse, never kill anything */
+  }
+}
+
+export function unregisterSessionGatewayChild(pid: number): void {
+  try {
+    rmSync(path.join(sessionChildDir(), String(pid)), { force: true });
+  } catch {
+    /* already gone */
+  }
+}
+
+/**
+ * Pids of session children this machine started. A dead child's entry is dropped. A child whose owner
+ * has exited is an orphan: it is stopped when its argv still names a headroom proxy, and stays in the
+ * list while it exits. An entry that names no owner is listed while its child lives and is never killed.
+ */
+export function sessionGatewayChildPids(): number[] {
+  const dir = sessionChildDir();
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const ours: number[] = [];
+  for (const name of names) {
+    const pid = Number(name);
+    if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+    const entry = path.join(dir, name);
+    if (pidAlive(pid)) {
+      let owner = 0;
+      try {
+        owner = Number(readFileSync(entry, 'utf8'));
+      } catch {
+        /* unreadable: no owner */
+      }
+      if (!Number.isSafeInteger(owner) || owner <= 0 || pidAlive(owner)) {
+        ours.push(pid);
+        continue;
+      }
+      if (currentProxyArgv(pid) !== null) {
+        try {
+          process.kill(pid, 'SIGTERM');
+          ours.push(pid);
+        } catch {
+          /* exited meanwhile */
+        }
+      }
+    }
+    try {
+      rmSync(entry, { force: true });
+    } catch {
+      /* the next read retries */
+    }
+  }
+  return ours;
 }
 
 interface DeploymentProfile {
@@ -708,63 +786,6 @@ export async function withHeadroomRuntimeLock<T>(work: () => Promise<T>): Promis
   }
 }
 
-/**
- * A running agent's claim on the proxy. One proxy serves the machine, and every session refreshes its
- * own claim, so the newest timestamp says whether any agent is still alive. Without this, a proxy
- * started by a session that has since quit would hold its memory forever.
- */
-const LEASE_KEY = 'headroom.leases';
-
-/** How long a claim counts as live; a session that dies without a shutdown stops refreshing it. */
-const LEASE_TTL_MS = 20 * 60_000;
-
-function readLeases(): Record<string, number> {
-  const text = cacheGet(LEASE_KEY);
-  if (text === null) return {};
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, number>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeLeases(leases: Record<string, number>): void {
-  try {
-    cachePut(LEASE_KEY, JSON.stringify(leases));
-  } catch {
-    /* a claim that will not write only delays the stop */
-  }
-}
-
-function writeLease(sessionId: string): void {
-  const now = Date.now();
-  const leases = readLeases();
-  // A dead session's claim is dropped here, so the row cannot grow without bound.
-  for (const [id, at] of Object.entries(leases)) {
-    if (!Number.isFinite(at) || now - at > LEASE_TTL_MS) delete leases[id];
-  }
-  leases[sessionId] = now;
-  writeLeases(leases);
-}
-
-function dropLease(sessionId: string): void {
-  const leases = readLeases();
-  delete leases[sessionId];
-  writeLeases(leases);
-}
-
-/** Refresh this session's lease; a long session must not let it expire. */
-export function touchHeadroomLease(sessionId: string): void {
-  writeLease(sessionId);
-}
-
-/** Release the session claim, not the shared proxy that persistent model endpoints still reference. */
-export async function releaseHeadroomLease(sessionId: string): Promise<HeadroomRuntimeResult> {
-  dropLease(sessionId);
-  return { ok: true, detail: 'session released; proxy kept for configured model routes' };
-}
-
 function readyRuntime(upstreams: HeadroomUpstreams, detail: string): HeadroomRuntimeResult {
   // The saved deployment says nothing about what the running process forwards, so only its live process information counts.
   if (!upstreams.openai && !upstreams.anthropic) return { ok: true, detail };
@@ -803,20 +824,6 @@ export async function tersioBridgeOn(port: number): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/**
- * A session bridge (OMP dashboard) on the shared port steps aside when a start claims it. Wait only
- * for that bridge; a foreign listener is left to the existing failure path.
- */
-export async function waitForSharedPortRelease(port: number, budgetMs = 8_000): Promise<boolean> {
-  if (!(await tersioBridgeOn(port))) return true;
-  const deadline = Date.now() + budgetMs;
-  while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    if (!(await tersioBridgeOn(port))) return true;
-  }
-  return false;
 }
 
 /**
@@ -894,21 +901,7 @@ export async function ensureHeadroomRuntime(
         ? readyRuntime(upstreams, 'headroom proxy was already starting on this port')
         : { ok: false, detail: `a headroom proxy on ${headroomProxyUrl()} never answered` };
     }
-    const result = await (async () => {
-      // A session bridge on the shared port yields it; the claim stays until this start settles.
-      claimHeadroomProxyPort(port);
-      try {
-        if (!(await waitForSharedPortRelease(port))) {
-          return {
-            ok: false,
-            detail: `the shared port ${port} is still held by an OMP dashboard; stop that session or set TERSIO_OMP_HEADROOM_DASHBOARD_PORT`,
-          };
-        }
-        return await startRuntime(bin, upstreams);
-      } finally {
-        releaseHeadroomProxyPort();
-      }
-    })();
+    const result = await startRuntime(bin, upstreams);
     return result.ok ? readyRuntime(upstreams, result.detail) : result;
   } finally {
     releaseStartLock(startLockOwner);

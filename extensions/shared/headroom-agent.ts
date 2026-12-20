@@ -94,7 +94,9 @@ export function piCatalogEndpoint(dir: string, provider: string, model: string):
 /** Add a provider block to Pi's models.json, mirroring the endpoint its catalog already records. */
 function writePiProvider(dir: string, provider: string, endpoint: AgentEndpoint): boolean {
   const file = path.join(dir, 'models.json');
-  const data = readJson(file) ?? {};
+  // A file that does not parse is the user's, not an empty one: rewriting it would drop every other provider.
+  const data = fs.existsSync(file) ? readJson(file) : {};
+  if (!data) return false;
   const providers =
     data.providers && typeof data.providers === 'object' ? (data.providers as Record<string, unknown>) : {};
   providers[provider] = {

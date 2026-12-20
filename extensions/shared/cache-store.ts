@@ -1,4 +1,5 @@
 // Machine caches live inside the usage ledger, beside the data they describe, so the data home keeps its loose files for user config and human reports.
+import {mkdirSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {tersioHome} from './utils.ts';
@@ -53,6 +54,8 @@ function ensure(file: string): boolean {
   if (ready.has(file)) return true;
   if (!sqliteAvailable()) return false;
   try {
+    // A fresh machine has no data home yet; SQLite will not create the folder.
+    mkdirSync(path.dirname(file), {recursive: true});
     sqliteExec(
       file,
       'CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);',

@@ -17,7 +17,7 @@ import {ompModelsDb} from '../../extensions/shared/headroom-proxy.ts';
 import type {ExtensionApi, SessionEntry} from '../../extensions/shared/types.ts';
 import {fakeExecutable, withHome} from '../helpers/env.ts';
 import {createServer} from 'node:http';
-import {classifyRunningProxies, waitForSharedPortRelease} from '../../extensions/shared/headroom-runtime.ts';
+import {classifyRunningProxies} from '../../extensions/shared/headroom-runtime.ts';
 
 // fileURLToPath, not `.pathname`: a URL pathname on Windows is `/D:/...`, which path.join doubles into `D:\D:\...`.
 process.env.HOME = fileURLToPath(new URL('../definitely-missing-home/headroom', import.meta.url));
@@ -50,11 +50,6 @@ vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) =>
   ...(await importOriginal<typeof import('../../extensions/shared/headroom-runtime.ts')>()),
   liveHeadroomUpstreams: () => null,
   ensureHeadroomRuntime: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({
-    ok: true,
-    detail: 'fixture',
-  })),
-  touchHeadroomLease: vi.fn<() => void>(),
-  releaseHeadroomLease: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({
     ok: true,
     detail: 'fixture',
   })),
@@ -603,33 +598,6 @@ test('a route inspection failure does not start a proxy for another host', async
     expect(ctx.notifications).toContain('Headroom: proxy not started because existing routes could not be inspected.');
   });
 });
-
-test('a shared-port start waits for a Tersio bridge to step aside, not for a foreign listener', async () => {
-  const bridge = createServer((_req, res) => {
-    res.setHeader('x-tersio-omp-dashboard', '1');
-    res.end('ok');
-  });
-  await new Promise<void>((resolve) => bridge.listen(0, '127.0.0.1', resolve));
-  const bridgePort = (bridge.address() as { port: number }).port;
-  const startedAt = Date.now();
-  const pending = waitForSharedPortRelease(bridgePort, 5_000);
-  setTimeout(() => bridge.close(), 400);
-  expect(await pending).toBe(true);
-  expect(Date.now() - startedAt).toBeGreaterThanOrEqual(300);
-
-  const foreign = createServer((_req, res) => {
-    res.end('ok');
-  });
-  await new Promise<void>((resolve) => foreign.listen(0, '127.0.0.1', resolve));
-  const foreignPort = (foreign.address() as { port: number }).port;
-  try {
-    const before = Date.now();
-    await waitForSharedPortRelease(foreignPort, 5_000);
-    expect(Date.now() - before).toBeLessThan(1_000);
-  } finally {
-    await new Promise<void>((resolve) => foreign.close(() => resolve()));
-  }
-}, 20_000);
 
 test('a session child on a random port does not block the shared-port start', () => {
   // A session child runs `headroom proxy --port <random>`; it is ours, so it is neither a stranger

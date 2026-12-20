@@ -27,7 +27,8 @@ import {
     resolveRtkBinary,
     RTK_INSTALL_DOCS,
 } from '../extensions/shared/utils.ts';
-import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
+import {headroomProxyUrl, ompRoutedModelsFiles} from '../extensions/shared/headroom-proxy.ts';
+import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
 import {runLatestUpdate} from './update.ts';
 import {
     isObsoleteTreeFile,
@@ -38,7 +39,7 @@ import {
     TREE_FILES,
     treeFilesFor,
 } from './manifest.ts';
-import {detectHosts, hostExtensionsDir} from './hosts.ts';
+import {detectHosts, hostExtensionsDir, ompPackageLink} from './hosts.ts';
 import {opencodeConfigDir} from '../extensions/shared/host-caps.ts';
 import {editOpencodePlugins} from './opencode-config.ts';
 import {repointTersioMcp, tersioMcpHosts, tersioMcpStale} from '../extensions/shared/mcp-config.ts';
@@ -255,6 +256,11 @@ async function fixExtensions(): Promise<void> {
   }
   const pluginsDir = getOmpPluginsDir();
   console.log('  Doctor --fix: restoring plugin extension files');
+  const link = ompPackageLink();
+  if (link) {
+    sayTagged(`  [skip] the omp plugin is linked to ${link}; doctor writes nothing into a linked checkout`);
+    return;
+  }
   const pluginExtDir = path.join(pluginsDir, 'node_modules', '@krtclcdy', 'tersio', 'extensions');
   await fs.mkdir(pluginExtDir, { recursive: true });
 
@@ -439,6 +445,17 @@ async function fixOpencodeService(): Promise<void> {
   });
 }
 
+/** True when some agent's config points at the durable proxy; OMP's session transport needs none. An unreadable config counts as routed. */
+function durableProxyWanted(): boolean {
+  return detectHosts().some((host) => {
+    try {
+      return readHeadroomRoute(host.id).routed || (host.id === 'omp' && ompRoutedModelsFiles().length > 0);
+    } catch {
+      return true;
+    }
+  });
+}
+
 /** Reuse a healthy proxy or start one without interrupting other users. */
 async function fixHeadroomProxies(): Promise<void> {
   const bin = resolveHeadroomBinary();
@@ -447,6 +464,10 @@ async function fixHeadroomProxies(): Promise<void> {
     sayTagged(
       `  [dry-run] would reuse a healthy proxy or start one on ${headroomProxyUrl()} without stopping existing proxies`,
     );
+    return;
+  }
+  if (!durableProxyWanted()) {
+    sayTagged(`  [ok] no agent routes through the shared Headroom proxy (${headroomProxyUrl()}); OMP sessions compress in their own Headroom child`);
     return;
   }
   const result = await ensureHeadroomRuntime(bin);

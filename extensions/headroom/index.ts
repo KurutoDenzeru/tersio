@@ -41,8 +41,6 @@ import {
 import {
     ensureHeadroomRuntime,
     liveHeadroomUpstreams,
-    releaseHeadroomLease,
-    touchHeadroomLease,
 } from '../shared/headroom-runtime.ts';
 import type {ExtensionApi, ExtensionCtx, InputEvent, SessionEntry, SystemPromptEvent} from '../shared/types.ts';
 
@@ -185,20 +183,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
         if (!sessionGateway) {
           const started = await acquireSessionGateway({
             bin,
-            dashboardPort: headroomProxyPort(),
-            dashboardYieldPort: ompDashboardPort(headroomProxyPort()),
-            onDashboardMoved: (url) => {
-              warnRoute(
-                `Headroom dashboard moved to ${url} so the shared proxy on ${headroomProxyUrl()} can start.`,
-                sessionContext,
-              );
-            },
-            onDashboardWarning: (detail) => {
-              warnRoute(
-                `Headroom: ${detail}. Start from another terminal or set TERSIO_OMP_HEADROOM_DASHBOARD_PORT.`,
-                sessionContext,
-              );
-            },
+            dashboardPort: ompDashboardPort(headroomProxyPort()),
           });
           if (!started.ok || !started.gateway) {
             restoreCodexWebsocket();
@@ -252,9 +237,6 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     return true;
   }
 
-  // One agent process holds one lease. A session that dies without a shutdown stops refreshing it,
-  // so the proxy is not held forever by a process that is gone.
-  const sessionId = String(process.pid);
   let routeWarning = '';
   function warnRoute(message: string, ctx?: ExtensionCtx, force = false): void {
     if (!force && routeWarning === message) return;
@@ -397,8 +379,6 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     const bin = resolveHeadroomBinary();
     if (!bin) return;
 
-    // The claim is written first, so a stop from another session sees this one and leaves the proxy up.
-    touchHeadroomLease(sessionId);
     // Preserve routed providers' per-dialect upstreams across proxy restarts and machine reboots.
     runtimeStarting = ensureHeadroomRuntime(bin, upstreams).then(
       (result) => {
@@ -517,12 +497,6 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     if (litellmSkip) return;
     if (!routed) return;
     try {
-      const conflict = headroomRestartConflict(host, {}, liveHeadroomUpstreams());
-      if (conflict) {
-        warnRoute(conflict, ctx);
-        return;
-      }
-      touchHeadroomLease(sessionId);
       const bin = resolveHeadroomBinary();
       const ready = bin
         ? await ensureHeadroomRuntime(bin)
@@ -533,22 +507,14 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     }
   });
 
-  // Model endpoints remain routed across agent exits, so quitting releases only this session's claim.
-  // A reload keeps the same claim because the process relaunches and uses it again.
-  pi.on('session_shutdown', async (event) => {
-    if (gatewayHost) {
-      if (sessionGatewayStarting) await sessionGatewayStarting;
-      const gateway = sessionGateway;
-      sessionGateway = null;
-      if (gateway) await releaseSessionGateway(gateway);
-      restoreCodexWebsocket();
-      return;
-    }
-    const reason = (event as { reason?: unknown } | undefined)?.reason;
-    if (reason === 'reload' || reason === 'new' || reason === 'resume' || reason === 'fork') return;
-    await releaseHeadroomLease(sessionId).catch(() => {
-      /* a lease that cannot be removed must not interrupt agent shutdown */
-    });
+  // Model endpoints remain routed across agent exits; only a gateway host has a session child to release.
+  pi.on('session_shutdown', async () => {
+    if (!gatewayHost) return;
+    if (sessionGatewayStarting) await sessionGatewayStarting;
+    const gateway = sessionGateway;
+    sessionGateway = null;
+    if (gateway) await releaseSessionGateway(gateway);
+    restoreCodexWebsocket();
   });
 
   if (gatewayHost && normalizeMode('headroom', readHeadroomDefault(host)) === 'on') {

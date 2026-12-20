@@ -10,10 +10,10 @@ import type { Socket } from 'node:net';
 import net from 'node:net';
 import { withResolvers } from './utils.ts';
 import {
-  headroomProxyPortClaimed,
   registerSessionGatewayChild,
+  sessionGatewayChildPids,
   unregisterSessionGatewayChild,
-} from './headroom-proxy.ts';
+} from './headroom-runtime.ts';
 
 export interface SessionGateway {
   childPid: number;
@@ -54,12 +54,6 @@ export interface SessionGatewayOptions {
   port?: number;
   /** Optional read-only dashboard listener, separate from the private child. */
   dashboardPort?: number;
-  /** Port the dashboard moves to when a durable proxy start claims the dashboard port. */
-  dashboardYieldPort?: number;
-  /** Called with the new dashboard URL after that move. */
-  onDashboardMoved?: (url: string) => void;
-  /** Called when the move could not keep a dashboard listener, with the reason. */
-  onDashboardWarning?: (detail: string) => void;
   /** Test seam for launching a script with an interpreter. */
   argsPrefix?: string[];
   readyTimeoutMs?: number;
@@ -352,7 +346,7 @@ function copyResponseHeaders(response: IncomingMessage): http.OutgoingHttpHeader
 
 export async function startSessionGateway(options: SessionGatewayOptions): Promise<SessionGatewayResult> {
   // TCP loopback on a random port: own endpoint for inference, and Headroom's dashboard settings
-  // still see a loopback peer when the bridge on the shared port forwards to it.
+  // still see a loopback peer when the dashboard bridge forwards to it.
   let port = 0;
   try {
     if (options.port !== undefined) {
@@ -381,6 +375,9 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
       return { ok: false, detail: `the Headroom gateway port ${port} is unavailable: ${(error as Error).message}` };
     }
   }
+
+  // A session whose OMP process died left its child running; stop those before adding another.
+  sessionGatewayChildPids();
 
   let child: ChildProcess;
   try {
@@ -643,8 +640,7 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
 
   let dashboard: http.Server | undefined;
   let dashboardClosing: Promise<void> = Promise.resolve();
-  const sharedDashboardPort = options.dashboardPort;
-  let dashboardPort = options.dashboardPort;
+  const dashboardPort = options.dashboardPort;
   const handleDashboard = (request: http.IncomingMessage, response: http.ServerResponse): void => {
     response.setHeader('connection', 'close');
     response.setHeader('x-tersio-omp-dashboard', '1');
@@ -708,24 +704,17 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
   const openDashboard = async (): Promise<string | undefined> => {
     await dashboardClosing;
     if (dashboard || dashboardPort === undefined) return undefined;
-    const listen = async (listenPort: number): Promise<NodeJS.ErrnoException | null> => {
-      const server = http.createServer(handleDashboard);
-      const error = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
-        server.once('error', resolve);
-        server.listen(listenPort, '127.0.0.1', () => resolve(null));
-      });
-      if (error) return error;
-      dashboard = server;
-      server.unref();
-      return null;
-    };
-    if (!(await listen(dashboardPort))) return undefined;
-    const fallback = options.dashboardYieldPort;
-    if (fallback !== undefined && fallback !== dashboardPort && !(await listen(fallback))) {
-      dashboardPort = fallback;
-      return `Headroom dashboard port ${sharedDashboardPort} is in use; the dashboard is on http://127.0.0.1:${fallback}/dashboard/`;
+    const server = http.createServer(handleDashboard);
+    const error = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
+      server.once('error', resolve);
+      server.listen(dashboardPort, '127.0.0.1', () => resolve(null));
+    });
+    if (error) {
+      return `Headroom dashboard port ${dashboardPort} is unavailable; this session uses its private proxy and the dashboard may show another session`;
     }
-    return `Headroom dashboard port ${dashboardPort} is unavailable; this session uses its private proxy and the dashboard may show another session`;
+    dashboard = server;
+    server.unref();
+    return undefined;
   };
   const closeDashboard = (): Promise<void> => {
     if (!dashboard) return dashboardClosing;
@@ -736,42 +725,6 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
     return dashboardClosing;
   };
   const warning = await openDashboard();
-
-  // The durable proxy owns the shared port: step aside when its start claims it.
-  let yieldTimer: NodeJS.Timeout | undefined;
-  let yielding: Promise<void> | undefined;
-  let closing = false;
-  const yieldDashboardPort = async (): Promise<void> => {
-    const target = options.dashboardYieldPort;
-    if (target === undefined || target === dashboardPort || dashboard === undefined) return;
-    dashboardPort = target;
-    await closeDashboard();
-    // A session shut down meanwhile: stay closed instead of reopening a listener for a dead session.
-    if (closing) return;
-    if (await openDashboard()) {
-      // The fallback is taken too; leave the shared port free for the proxy that claimed it.
-      options.onDashboardWarning?.(
-        `Headroom dashboard stopped: port ${target} is unavailable; the shared proxy now owns ${sharedDashboardPort}`,
-      );
-      return;
-    }
-    options.onDashboardMoved?.(`http://127.0.0.1:${target}/dashboard/`);
-  };
-  if (options.dashboardYieldPort !== undefined && options.dashboardYieldPort !== sharedDashboardPort) {
-    yieldTimer = setInterval(() => {
-      // Only a bridge on the shared port has anything to hand over.
-      if (dashboardPort !== sharedDashboardPort) {
-        clearInterval(yieldTimer);
-        yieldTimer = undefined;
-        return;
-      }
-      if (!headroomProxyPortClaimed(sharedDashboardPort ?? 0)) return;
-      if (yieldTimer) clearInterval(yieldTimer);
-      yieldTimer = undefined;
-      yielding = yieldDashboardPort().catch(() => { });
-    }, 1_000);
-    yieldTimer.unref();
-  }
 
   child.unref();
   // The diagnostic pipe must not keep an otherwise finished OMP process alive.
@@ -784,10 +737,6 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
     openDashboard,
     closeDashboard,
     close: async () => {
-      closing = true;
-      if (yieldTimer) clearInterval(yieldTimer);
-      yieldTimer = undefined;
-      await yielding;
       await closeDashboard();
       await stopChild();
     },

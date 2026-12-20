@@ -5,10 +5,12 @@
 - **`bun run bench:agentic`.** An omp A/B runner for the agentic surface in `docs/BENCHMARK.md`: base against Tersio on a clone with one injected bug, with medians and spend. `--conditions` adds arms with Caveman and Ponytail at `full` or `off`, or with Headroom off. It starts only with `--yes`.
 
 ### Changed
+- **OMP's Headroom dashboard always listens on `8790`** (or `TERSIO_OMP_HEADROOM_DASHBOARD_PORT`), never on the proxy port `8787`, so starting the shared proxy no longer moves it.
 - **`/tersio update` no longer replaces Ponytail.** Upstream now ships JavaScript only, and its tarball overwrote the TypeScript copy Tersio loads. Ponytail updates arrive with Tersio releases.
 - **Smaller prompt overhead.** The RTK guidance injected each turn is about 80% shorter (2,175 to 476 characters), and the MCP tool list is about 40% smaller (4,662 to 2,787 characters). `tersio_modes` now points to `tersio://settings` for the session-only Headroom note.
 
 ### Fixed
+- **`tersio doctor --fix headroom` no longer mistakes OMP's own Headroom children for a stranger.** A pid list left at `~/.tersio/headroom-session-children` by a pre-release build kept every session child unregistered, so the proxy start refused with "a headroom proxy is already running on another port". The next OMP session replaces that file, and a Headroom child whose OMP process has died is stopped.
 - **Headroom no longer flattens tool descriptions.** Its compressor collapses every run of whitespace in a tool description, newlines included, which squashed the multi-line syntax of omp's `edit` tool; the model then wrote malformed edits (7 failed first edits in 6 runs, against 0 with Headroom off) and spent a turn retrying. The session gateway now returns the tool schemas exactly as sent. Messages are still compressed.
 - **One Headroom child per OMP process.** A subagent used to start its own Headroom proxy (about 500 MB) and a second dashboard listener on the fallback port. Sessions in one process now share a single child, and the last one to leave closes it.
 - **A failing `rtk rewrite` no longer blocks your command.** A timeout, crash or unexpected exit code leaves the bash command as typed. Only rtk's explicit deny (exit 2) blocks, and a missing rtk binary still does.

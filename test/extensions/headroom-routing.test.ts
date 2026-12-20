@@ -328,6 +328,15 @@ describe('pi providers from the agent catalog', () => {
     expect(models.providers.opencode?.models.map((entry) => entry.id)).toEqual(['beam-free']);
     expect(ensureAgentProviderRoute('pi')).toEqual({ ok: true, detail: '' });
   });
+
+  test('leaves a models.json it cannot parse untouched', () => {
+    const home = tempPiHome({});
+    const file = path.join(home, '.pi', 'agent', 'models.json');
+    const broken = '{ "providers": { "keep": { "apiKey": "k" } }, }';
+    writeFileSync(file, broken, 'utf8');
+    expect(ensureAgentProviderRoute('pi')).toEqual({ ok: false, detail: 'pi: headroom could not write the opencode block' });
+    expect(readFileSync(file, 'utf8')).toBe(broken);
+  });
 });
 
 describe('omp built-in providers', () => {
