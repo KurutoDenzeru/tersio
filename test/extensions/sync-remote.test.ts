@@ -253,7 +253,8 @@ describe('S3 signing', () => {
       new Date('2026-01-01T00:00:00Z'),
     );
     expect(
-      headers.authorization.endsWith('Signature=17dc1bea7594b2bab596aa7ae3f5c5942e2ff33e90076715c3caab453d2023c0'),
+      // Known SigV4 vector over fake credentials ('k'/'s'), not a secret.
+      headers.authorization.endsWith('Signature=17dc1bea7594b2bab596aa7ae3f5c5942e2ff33e90076715c3caab453d2023c0'), // ggignore
     ).toBe(true);
   });
 
