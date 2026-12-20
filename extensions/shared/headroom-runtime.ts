@@ -1,22 +1,22 @@
 // Headroom's runtime, not its configuration. A durable switch points an agent at the local proxy,
-import type {ChildProcess} from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 // so the proxy has to answer before the switch is written; otherwise the agent talks to a dead port.
-import {execFileSync, spawn} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type {HeadroomUpstreams} from './headroom-proxy.ts';
+import type { HeadroomUpstreams } from './headroom-proxy.ts';
 import {
-    HEADROOM_UPSTREAM_ENV,
-    HEADROOM_UPSTREAM_FLAG,
-    headroomProxyPort,
-    headroomProxyUrl,
-    ompRoutedModelsFiles,
-    UPSTREAM_DIALECTS,
-    upstreamEntries,
-    upstreamMismatches,
+  HEADROOM_UPSTREAM_ENV,
+  HEADROOM_UPSTREAM_FLAG,
+  headroomProxyPort,
+  headroomProxyUrl,
+  ompRoutedModelsFiles,
+  UPSTREAM_DIALECTS,
+  upstreamEntries,
+  upstreamMismatches,
 } from './headroom-proxy.ts';
-import {homeDir, tersioHome} from './utils.ts';
+import { homeDir, tersioHome } from './utils.ts';
 
 export { headroomProxyPort, headroomProxyUrl };
 
@@ -333,9 +333,21 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-/** Linux's start time of a process (clock ticks since boot): the one cheap value that tells a reused pid from the original. */
+/** A process's start time: the one cheap value that tells a reused pid from the original. Linux reads clock ticks since boot, macOS and the BSDs ask `ps`; Windows has no cheap source (null). */
 function processStartTime(pid: number): string | null {
-  if (process.platform !== 'linux') return null;
+  if (process.platform === 'win32') return null;
+  if (process.platform !== 'linux') {
+    try {
+      const started = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+        timeout: 3_000,
+        env: { ...process.env, LC_ALL: 'C' },
+      }).trim();
+      return started || null;
+    } catch {
+      return null;
+    }
+  }
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
     // The command name is parenthesised and may hold spaces; the fields after it start at the state (field 3).
