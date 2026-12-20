@@ -14,12 +14,16 @@ const requireOptional = createRequire(import.meta.url);
 interface Engine {
   kind: 'bun' | 'node';
   read(db: string, sql: string): unknown[][];
+  /** `sql` inside one BEGIN IMMEDIATE transaction; throws, committing nothing, on any failure. */
+  write(db: string, sql: string): void;
   exec(db: string, sql: string): void;
 }
 
 interface BunDatabase {
   query(sql: string): { values(): unknown[][] };
+  prepare(sql: string): { run(): unknown };
   exec(sql: string): void;
+  readonly inTransaction: boolean;
   close(): void;
 }
 
@@ -58,6 +62,23 @@ function engine(): Engine | null {
           d.close();
         }
       },
+      write: (db, sql) => {
+        const d = new Database(db);
+        try {
+          d.exec(WRITE_SETUP);
+          // Database.exec skips a statement still busy at the timeout and runs the rest; a prepared BEGIN throws instead.
+          d.prepare('BEGIN IMMEDIATE').run();
+          try {
+            d.exec(sql);
+            d.prepare('COMMIT').run();
+          } catch (error) {
+            if (d.inTransaction) d.exec('ROLLBACK');
+            throw error;
+          }
+        } finally {
+          d.close();
+        }
+      },
       exec: (db, sql) => {
         const d = new Database(db);
         try {
@@ -90,6 +111,15 @@ function engine(): Engine | null {
           const st = d.prepare(sql);
           st.setReturnArrays?.(true);
           return st.all();
+        } finally {
+          d.close();
+        }
+      },
+      write: (db, sql) => {
+        const d = new DatabaseSync(db);
+        try {
+          // A failed statement leaves the transaction open, and close() rolls it back.
+          d.exec(`${WRITE_SETUP}BEGIN IMMEDIATE;${sql};COMMIT;`);
         } finally {
           d.close();
         }
@@ -217,8 +247,24 @@ export function sqliteRead(db: string, sql: string): string {
 /** A write waits for the WAL lock instead of failing, and pays one fsync per checkpoint rather than one per commit. */
 const WRITE_SETUP = 'PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL; ';
 
-/** Run a script, creating the file if needed. Stops at the first error, so a failed INSERT leaves no DELETEs. */
+/**
+ * Run a script in one BEGIN IMMEDIATE transaction, creating the file if needed. Throws and commits nothing when a
+ * statement fails or the write lock stays busy past the timeout, so a caller never embeds its own BEGIN or COMMIT.
+ */
 export function sqliteExec(db: string, sql: string): void {
+  const e = engine();
+  if (e !== null) {
+    e.write(db, sql);
+    return;
+  }
+  execFileSync('sqlite3', ['-bail', db, `${WRITE_SETUP}BEGIN IMMEDIATE;${sql};COMMIT;`], {
+    stdio: ['ignore', 'ignore', 'ignore'],
+    timeout: TIMEOUT,
+  });
+}
+
+/** For what SQLite refuses inside a transaction: VACUUM, VACUUM INTO, journal_mode, wal_checkpoint. */
+export function sqliteExecNoTransaction(db: string, sql: string): void {
   const script = `${WRITE_SETUP}${sql}`;
   const e = engine();
   if (e !== null) {

@@ -1,5 +1,5 @@
 // Clears Tersio-owned stats only; transcripts and RTK data stay on disk.
-import {clearUsageLedger, markReset, readUsage} from '../extensions/shared/usage-ledger.ts';
+import {clearUsageLedger, readUsage} from '../extensions/shared/usage-ledger.ts';
 import {clearUsageDb} from '../extensions/shared/usage-store.ts';
 import {readRtkGain} from '../extensions/shared/rtk-gain.ts';
 
@@ -9,10 +9,10 @@ function resetCounts(): { rows: number; rtk: number } {
 }
 
 /** Clear usage and Trim-2 metrics, then hide the summary. Sessions, RTK history, and snapshots stay. */
-function resetStatistics(): { rows: number; db: number; ts: number } {
+function resetStatistics(): { rows: number; db: number } {
   const rows = clearUsageLedger();
   const db = clearUsageDb();
-  return { rows, db, ts: markReset() };
+  return { rows, db };
 }
 
 export { resetCounts, resetStatistics };

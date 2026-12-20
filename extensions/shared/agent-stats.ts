@@ -388,6 +388,12 @@ function readBlocks(db: string, queries: Array<[name: string, sql: string]>): Ma
   return map;
 }
 
+/** The reset watermark `clearUsageDb` writes, or 0 before any reset. */
+function resetAt(db: string): number {
+  const at = Number(readBlocks(db, [['reset', `SELECT v FROM meta WHERE k = 'reset_at'`]]).get('reset')?.[0]?.[0]);
+  return Number.isFinite(at) && at > 0 ? at : 0;
+}
+
 function tableColumns(db: string, table: string): Set<string> {
   try {
     const out = sqliteScript(db, `SELECT name FROM pragma_table_info('${table}');\n`);
@@ -2221,27 +2227,29 @@ export function readAgentStats(
     return stats;
   }
 
+  // A reset hides the rows before it from every usage figure. Quota windows and rtk are their own stores and keep the range.
+  const since = Math.max(cutoff, resetAt(db));
   // The bucket width depends on the span, so the bounds come first.
   const bounds = readBlocks(db, [
     [
       'bounds',
-      `SELECT MIN(${COL.timestamp}), MAX(${COL.timestamp}) FROM ${SOURCE} ${rangeWhere(cutoff, COL.timestamp)}`,
+      `SELECT MIN(${COL.timestamp}), MAX(${COL.timestamp}) FROM ${SOURCE} ${rangeWhere(since, COL.timestamp)}`,
     ],
   ]);
   const [firstTs, lastTs] = bounds.get('bounds')?.[0] ?? [];
   stats.bucketMs = bucketSize(range, numOrNull(firstTs), numOrNull(lastTs));
 
-  Object.assign(stats, readStatsDb(db, cutoff, stats.bucketMs, parts, offset, folderExpr(cols.has('cwd'))));
-  if (parts.has('seriesByProvider')) stats.seriesByProvider = readProviderSeries(db, cutoff, stats.bucketMs);
-  if (parts.has('modelSeries')) stats.modelSeries = readModelSeries(db, cutoff, stats.bucketMs);
-  if (parts.has('modelPerformance')) stats.modelPerformance = readModelPerformance(db, cutoff, stats.bucketMs);
+  Object.assign(stats, readStatsDb(db, since, stats.bucketMs, parts, offset, folderExpr(cols.has('cwd'))));
+  if (parts.has('seriesByProvider')) stats.seriesByProvider = readProviderSeries(db, since, stats.bucketMs);
+  if (parts.has('modelSeries')) stats.modelSeries = readModelSeries(db, since, stats.bucketMs);
+  if (parts.has('modelPerformance')) stats.modelPerformance = readModelPerformance(db, since, stats.bucketMs);
   if (parts.has('tools')) {
-    Object.assign(stats, readToolSeries(db, cutoff, stats.bucketMs));
+    Object.assign(stats, readToolSeries(db, since, stats.bucketMs));
     // rtk's own database is second, so a Tools page never fails on it.
     stats.rtk = readRtk(cutoff);
   }
   if (stats.byModel.length > 0) stats.topModels = stats.byModel.slice(0, 12);
-  if (parts.has('providerHourly')) stats.providerHourly = readProviderHourly(db, cutoff);
+  if (parts.has('providerHourly')) stats.providerHourly = readProviderHourly(db, since);
   if (parts.has('recent')) stats.requestStats = computeRequestStats(stats.recent, stats.overall);
   if (parts.has('windows')) {
     Object.assign(stats, computeWindows(readWindowSamples(cutoff), readProviderTokens(db, cutoff)));

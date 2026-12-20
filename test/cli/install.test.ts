@@ -27,9 +27,9 @@ import {
 } from '../../extensions/shared/plugin-settings.ts';
 import type {HostDefaultField} from '../../cli/profile.ts';
 import {saveHostDefaults, storedProfileSync} from '../../cli/profile.ts';
-import {readUsageDb, syncUsageDb} from '../../extensions/shared/usage-store.ts';
+import {syncUsageDb, usageDbPath} from '../../extensions/shared/usage-store.ts';
 import {ruleBodyProblem} from '../../extensions/shared/utils.ts';
-import {sqliteExec} from '../../extensions/shared/sqlite.ts';
+import {sqliteExec, sqliteRead} from '../../extensions/shared/sqlite.ts';
 import {cliEnv, fakeExecutable, fakeRtkBin, hasBun, hasSqlite, isWindows, withHome} from '../helpers/env.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -1143,16 +1143,19 @@ function assistantWithTools(
   };
 }
 
+/** One answer from usage.db, so a sync test asserts what the store holds. */
+function stored(sql: string): string {
+  return sqliteRead(usageDbPath(), sql).trim();
+}
+
 function withEnv(dir: string, fn: () => void): void {
   const previous = {
     db: process.env.TERSIO_USAGE_DB,
     sessions: process.env.TERSIO_SESSIONS_DIR,
     oc: process.env.TERSIO_OPENCODE_DB,
-    reset: process.env.TERSIO_RESET_FILE,
   };
   process.env.TERSIO_USAGE_DB = path.join(dir, 'usage.db');
   process.env.TERSIO_SESSIONS_DIR = path.join(dir, 'sessions');
-  process.env.TERSIO_RESET_FILE = path.join(dir, 'reset.json');
   try {
     fn();
   } finally {
@@ -1201,15 +1204,13 @@ test.runIf(hasSqlite())('sqlite message rows land in the ledger under the openco
     withEnv(dir, () => {
       process.env.TERSIO_OPENCODE_DB = db;
       expect(syncUsageDb()).toBe(true);
-      const tokens = readUsageDb()?.tokens;
-      expect(tokens?.messages).toBe(2);
-      expect(tokens?.byHost[MODEL_KEY]?.opencode?.input).toBe(300);
       // The msg id is the row primary key, so a request drawer can find the row.
-      expect(tokens?.recent.map((r: { id?: string }) => r.id).toSorted()).toEqual(['msg_a1', 'msg_a2']);
-      expect(tokens?.byModel[MODEL_KEY].input).toBe(300);
+      expect(stored('SELECT id, model, h, i FROM messages ORDER BY id;')).toBe(
+        `msg_a1\t${MODEL_KEY}\topencode\t100\nmsg_a2\t${MODEL_KEY}\topencode\t200`,
+      );
       // A second sync re-reads the overlap window only; the row count must not double.
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(2);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('2');
     });
   } finally {
     rmTree(dir);
@@ -1227,11 +1228,8 @@ test.runIf(hasSqlite())('session_message rows (current shape) land under the ope
     withEnv(dir, () => {
       process.env.TERSIO_OPENCODE_DB = db;
       expect(syncUsageDb()).toBe(true);
-      const tokens = readUsageDb()?.tokens;
       // The user row is skipped; one assistant row, id kept for the request drawer.
-      expect(tokens?.messages).toBe(1);
-      expect(tokens?.byModel[MODEL_KEY].input).toBe(300);
-      expect(tokens?.recent[0]?.id).toBe('msg_n1');
+      expect(stored('SELECT id, model, i FROM messages;')).toBe(`msg_n1\t${MODEL_KEY}\t300`);
     });
   } finally {
     rmTree(dir);
@@ -1246,10 +1244,10 @@ test.runIf(hasSqlite())('a zero-token message is skipped and a missing db is a n
     withEnv(dir, () => {
       process.env.TERSIO_OPENCODE_DB = db;
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(0);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('0');
       process.env.TERSIO_OPENCODE_DB = path.join(dir, 'absent.db');
       expect(syncUsageDb()).toBe(true);
-      expect(readUsageDb()?.tokens.messages).toBe(0);
+      expect(stored('SELECT count(*) FROM messages;')).toBe('0');
     });
   } finally {
     rmTree(dir);
@@ -1295,7 +1293,7 @@ test.runIf(hasSqlite())(
       withEnv(dir, () => {
         process.env.TERSIO_OPENCODE_DB = db;
         expect(syncUsageDb()).toBe(true);
-        expect(readUsageDb()?.tokens.messages).toBe(2500);
+        expect(stored('SELECT count(*) FROM messages;')).toBe('2500');
       });
     } finally {
       rmTree(dir);
@@ -1315,10 +1313,9 @@ test.runIf(hasSqlite())('tool names are read from content parts and backfill a s
     withEnv(dir, () => {
       process.env.TERSIO_OPENCODE_DB = db;
       expect(syncUsageDb()).toBe(true);
-      let tokens = readUsageDb()?.tokens;
-      expect(tokens?.messages).toBe(2);
+      const tools = "SELECT id, tools FROM messages ORDER BY id;";
       // Names come from the parts, not from the row the tokens live on.
-      expect(Object.keys(tokens?.byTool ?? {}).toSorted()).toEqual(['read', 'shell']);
+      expect(stored(tools)).toBe('msg_plain\t[]\nmsg_tools\t["shell","read"]');
 
       // Pre-tools store: every row at `[]` and the marker cleared; one sync must re-read and not double any row.
       const usageDb = process.env.TERSIO_USAGE_DB as string;
@@ -1327,9 +1324,7 @@ test.runIf(hasSqlite())('tool names are read from content parts and backfill a s
         `UPDATE messages SET tools='[]' WHERE h='opencode'; DELETE FROM meta WHERE k='opencode_tools';`,
       );
       expect(syncUsageDb()).toBe(true);
-      tokens = readUsageDb()?.tokens;
-      expect(tokens?.messages).toBe(2);
-      expect(Object.keys(tokens?.byTool ?? {}).toSorted()).toEqual(['read', 'shell']);
+      expect(stored(tools)).toBe('msg_plain\t[]\nmsg_tools\t["shell","read"]');
     });
   } finally {
     rmTree(dir);

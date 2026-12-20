@@ -9,6 +9,18 @@ import { withHome } from '../helpers/env.ts';
 
 afterEach(() => vi.unstubAllEnvs());
 
+// The cache rows live in usage.db, so a stamp keyed on its mtime changed with every cache write and every poll rebuilt.
+test('a repeat poll over an unchanged store reuses the built stats', () => {
+  withHome((home) => {
+    writeUsageStore(path.join(home, '.tersio', 'usage.db'), {
+      messages: [{ entry: 'one', model: 'm', session: sessionPath(home, 'project', 'session.jsonl'), ts: Date.now(), input: 10 }],
+    });
+    vi.stubEnv('TERSIO_AGENT_SESSIONS_DB', path.join(home, 'no-agent.db'));
+    const first = agentStats('24h', 'summary');
+    expect(agentStats('24h', 'summary')).toBe(first);
+  });
+});
+
 test('request comparisons price cache reads without inventing savings for unknown or unbilled requests', () => {
   withHome((home) => {
     const prices = path.join(home, 'prices.json');

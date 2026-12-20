@@ -1348,7 +1348,6 @@ test('dashboard --export writes a self-contained html file', () => {
       TERSIO_SESSIONS_DIR: path.join(dir, 'no-sessions'),
       TERSIO_RTK_DB: path.join(dir, 'no-rtk.db'),
       TERSIO_USAGE_DB: path.join(dir, 'no-usage.db'),
-      TERSIO_RESET_FILE: path.join(dir, 'reset.json'),
     },
   });
   expect(result.status, result.stderr).toBe(0);
@@ -1385,7 +1384,6 @@ test('doctor prints record store paths', () => {
       TERSIO_SESSIONS_DIR: path.join(dir, 'no-sessions'),
       TERSIO_RTK_DB: path.join(dir, 'no-rtk.db'),
       TERSIO_USAGE_DB: path.join(dir, 'no-usage.db'),
-      TERSIO_RESET_FILE: path.join(dir, 'reset.json'),
     },
   });
   expect(result.status, result.stderr).toBe(0);
@@ -1410,7 +1408,6 @@ test('dashboard --export bakes the agent empty states', () => {
       TERSIO_SESSIONS_DIR: path.join(dir, 'no-sessions'),
       TERSIO_RTK_DB: path.join(dir, 'no-rtk.db'),
       TERSIO_USAGE_DB: path.join(dir, 'no-usage.db'),
-      TERSIO_RESET_FILE: path.join(dir, 'reset.json'),
     },
   });
   expect(result.status, result.stderr).toBe(0);

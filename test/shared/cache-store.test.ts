@@ -77,3 +77,15 @@ test('legacy price overrides move into the settings store', async () => {
     expect(Object.keys(settings.prices ?? {})).toContain('legacy-override-model');
   });
 });
+// One JSON row held every state key, so two processes patching different keys overwrote each other's write.
+test('the single state row an older build wrote splits into one row per key', async () => {
+  await withHome(async () => {
+    const store = await import('../../extensions/shared/cache-store.ts');
+    const state = await import('../../extensions/shared/state.ts');
+    store.cachePut('state', JSON.stringify({ updateSkip: '9.9.9', diag: { ok: true }, reset: 5 }));
+    state.patchState({ updateSnoozeUntil: 7 });
+    expect(store.cacheGet('state')).toBe(null);
+    expect(store.cacheKeys('state.').toSorted()).toEqual(['state.diag', 'state.updateSkip', 'state.updateSnoozeUntil']);
+    expect(state.readState()).toEqual({ updateSkip: '9.9.9', diag: { ok: true }, updateSnoozeUntil: 7 });
+  });
+});

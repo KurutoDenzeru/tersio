@@ -159,4 +159,47 @@ describe.skipIf(!hasSqlite())('agent stats provider quota', () => {
     });
     expect(stats.byModel[0].costMix).toEqual(mix);
   });
+
+  // Reset only wrote a watermark that no dashboard read honoured, so every page kept its totals after a reset.
+  test('rows before the reset watermark stay out of every figure', () => {
+    const now = Date.now();
+    const session = sessionPath(dir, '-project', 'session.jsonl');
+    const statsDb = writeUsageStore(path.join(dir, 'usage.db'), {
+      messages: [
+        { session, entry: 'before-reset', model: 'gpt-5', ts: now - 50 * MINUTE, input: 100 },
+        { session, entry: 'after-reset', model: 'gpt-5', ts: now - 10 * MINUTE, input: 7 },
+      ],
+    });
+    sqliteExec(statsDb, `INSERT INTO meta (k, v) VALUES ('reset_at', ${now - 30 * MINUTE});`);
+
+    const stats = readAgentStats('1h', 'overview', now);
+
+    expect(stats.overall.requests).toBe(1);
+    expect(stats.overall.input).toBe(7);
+    expect(stats.recent.map((row) => row.entryId)).toEqual(['after-reset']);
+  });
+
+  // Codex stores its error body as written; a newline in it split one request into two rows, the second with no host.
+  test('a multi-line error note stays one request row', () => {
+    const now = Date.now();
+    writeUsageStore(path.join(dir, 'usage.db'), {
+      messages: [
+        {
+          session: sessionPath(dir, '-project', 'session.jsonl'),
+          entry: 'failed-call',
+          model: 'gpt-5',
+          ts: now - 30 * MINUTE,
+          input: 10,
+          stop: 'error',
+          error: 'unexpected status 400: {\n\t"error": 1}',
+        },
+      ],
+    });
+
+    const stats = readAgentStats('1h', 'errors', now);
+
+    expect(stats.errors.map((row) => [row.entryId, row.errorMessage])).toEqual([
+      ['failed-call', 'unexpected status 400: {  "error": 1}'],
+    ]);
+  });
 });

@@ -46,7 +46,6 @@ function serverEnv(home: string): NodeJS.ProcessEnv {
     TERSIO_PRICES_OVERRIDE_FILE: path.join(home, 'no-prices-override.json'),
     TERSIO_NO_WATCH: '1',
     TERSIO_WARM: '0',
-    TERSIO_RESET_FILE: path.join(home, 'reset.json'),
   };
 }
 

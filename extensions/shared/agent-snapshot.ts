@@ -5,6 +5,7 @@ import path from 'node:path';
 import { cacheDelete, cacheGet, cacheKeys, cachePut, cacheStamp } from './cache-store.ts';
 import { agentDbPath, readAgentStats, statsDbPath } from './agent-stats.ts';
 import type { AgentStats, AgentView, RangeKey } from './agent-types.ts';
+import { sqliteRead } from './sqlite.ts';
 import { tersioHome } from './utils.ts';
 import { syncUsageDb } from './usage-store.ts';
 
@@ -37,9 +38,24 @@ function fileStamp(file: string): string {
   }
 }
 
-/** Both sources: the usage store carries every host's rows, agent.db only omp's quota snapshots. */
+/**
+ * What the usage rows depend on: every meta marker (last sync, reset, migrations) and the row count. The cache rows
+ * live in the same file, so its mtime moved on every cache write and no poll ever reused a build.
+ */
+function usageStamp(): string {
+  try {
+    return sqliteRead(
+      statsDbPath(),
+      "SELECT (SELECT group_concat(k || '=' || v, ';') FROM (SELECT k, v FROM meta ORDER BY k)), (SELECT count(*) FROM messages);",
+    ).trim();
+  } catch {
+    return fileStamp(statsDbPath());
+  }
+}
+
+/** Both sources: the usage store carries every host's rows, agent.db only omp's quota snapshots; prices price them. */
 function storeStamp(): string {
-  return `${fileStamp(statsDbPath())}|${fileStamp(agentDbPath())}`;
+  return `${usageStamp()}|${fileStamp(agentDbPath())}|${cacheStamp('prices')}`;
 }
 
 /** Bumped when the payload shape changes, so a cached row from an older build is never read as the new shape. */
