@@ -426,7 +426,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
   const confirmed = (options.yes ?? yes) || shouldDryRun;
   // Ponytail ships with Tersio, so a full uninstall removes it.
   const shouldRemovePonytail = options.removePonytail ?? (removePonytail || !keepPonytail);
-  let shouldRemoveRtk = options.removeRtk ?? removeRtk;
+  const shouldRemoveRtk = options.removeRtk ?? removeRtk;
 
   console.log('\n=== Tersio Uninstall ===\n');
 
@@ -449,7 +449,6 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
             },
           ]
         : []),
-      ...(shouldRemoveRtk ? [] : [{ value: 'rtk', label: 'RTK binary', hint: 'the rtk CLI the hooks call' }]),
       { value: 'headroom', label: 'Headroom binary', hint: 'uninstalls headroom-ai through uv or pip' },
     ];
     const pick = await askInteractiveChoice('What should Tersio remove?', targets, targets[0].value);
@@ -458,7 +457,6 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
       return false;
     }
     hosts = [];
-    if (pick.value === 'rtk') shouldRemoveRtk = true;
     if (pick.value === 'headroom') shouldRemoveHeadroomBinary = true;
     if (pick.value === 'agents' && installed.length > 0) {
       const agentPick = await askInteractiveChoice(
@@ -472,7 +470,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
       );
       if (agentPick.status === 'selected') hosts = [agentPick.value as HostId];
     }
-    if (hosts.length === 0 && !shouldRemoveRtk && !shouldRemoveHeadroomBinary) {
+    if (hosts.length === 0 && !shouldRemoveHeadroomBinary) {
       console.log('Nothing selected.');
       closeRL();
       return false;
@@ -485,7 +483,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
       process.exit(1);
     }
   }
-  // Binaries picked without an agent get their own confirmation and their own removal; with a host the host's dialog already lists them.
+  // The Headroom binary picked without an agent gets its own confirmation and removal; with a host the host's dialog already lists it.
   if (shouldRemoveHeadroomBinary) {
     if (!confirmed && !(await confirmDestructive('Remove the Headroom binary?'))) {
       closeRL();
@@ -740,7 +738,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
       console.log(`  ${ponytailPkgDir} (ponytail plugin package)`);
     }
 
-    if (shouldRemoveRtk) console.log(`  ${path.join(extDir, 'rtk.ts')} (rtk OMP wiring)`);
+    console.log(`  ${path.join(extDir, 'rtk.ts')} (rtk OMP wiring)`);
 
     if (!confirmed && !(await confirmDestructive('Remove the listed Tersio files?'))) {
       results.push(false);

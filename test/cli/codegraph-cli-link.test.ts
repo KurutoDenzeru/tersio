@@ -76,9 +76,21 @@ describe('the CodeGraph CLI link', () => {
       const home = process.env.HOME!;
       const bin = fakeBundle(home);
       mkdirSync(path.dirname(linkPath(home)), { recursive: true });
-      symlinkSync('/tmp/gone-bundle/bin/codegraph', linkPath(home));
+      symlinkSync(path.join(home, '.tersio', 'codegraph', 'bundles', `${target}-0.0.1`, 'bin', 'codegraph'), linkPath(home));
       expect(await linkCodeGraphCli()).toBe('linked');
       expect(readlinkSync(linkPath(home))).toBe(bin);
+    });
+  });
+
+  test.skipIf(process.platform === 'win32')('never replaces a link to a codegraph outside the bundles', async () => {
+    await withHome(async () => {
+      const home = process.env.HOME!;
+      fakeBundle(home);
+      mkdirSync(path.dirname(linkPath(home)), { recursive: true });
+      const own = path.join(home, '.local', 'lib', 'node_modules', '@colbymchenry', 'codegraph', 'bin', 'codegraph');
+      symlinkSync(own, linkPath(home));
+      expect(await linkCodeGraphCli()).toBe('kept');
+      expect(readlinkSync(linkPath(home))).toBe(own);
     });
   });
 });

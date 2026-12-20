@@ -10,6 +10,12 @@
 - **Smaller prompt overhead.** The RTK guidance injected each turn is about 80% shorter (2,175 to 476 characters), and the MCP tool list is about 40% smaller (4,662 to 2,787 characters). `tersio_modes` now points to `tersio://settings` for the session-only Headroom note.
 
 ### Fixed
+- **Windows: tersio update works for a bun install, and the Codex hook no longer crashes** when `tersio` is an npm `.cmd` shim.
+- **`tersio update --host` no longer re-runs rtk's install script.** rtk updates itself; Tersio installs it only when missing, from the installer at a release tag instead of `master`.
+- **`tersio update` fails when the global install fails.** It used to print "Done" and exit 0; it now exits 1 before refreshing any agent, so the dashboard and `doctor --fix cli` report the failure.
+- **`tersio uninstall` shows everything it removes.** The OMP preview lists `extensions/rtk.ts`, and the menu no longer offers an "RTK binary" choice that removed nothing.
+- **Session defaults are saved even when the OMP plugin install fails** and the add-ons fall back to the agent folder.
+- **`tersio update` keeps your own `codegraph` command.** It replaces `~/.local/bin/codegraph` only when the link points into a CodeGraph bundle folder.
 - **`tersio doctor --fix headroom` no longer mistakes OMP's own Headroom children for a stranger.** A pid list left at `~/.tersio/headroom-session-children` by a pre-release build kept every session child unregistered, so the proxy start refused with "a headroom proxy is already running on another port". The next OMP session replaces that file, and a Headroom child whose OMP process has died is stopped.
 - **Headroom no longer flattens tool descriptions.** Its compressor collapses every run of whitespace in a tool description, newlines included, which squashed the multi-line syntax of omp's `edit` tool; the model then wrote malformed edits (7 failed first edits in 6 runs, against 0 with Headroom off) and spent a turn retrying. The session gateway now returns the tool schemas exactly as sent. Messages are still compressed.
 - **One Headroom child per OMP process.** A subagent used to start its own Headroom proxy (about 500 MB) and a second dashboard listener on the fallback port. Sessions in one process now share a single child, and the last one to leave closes it.

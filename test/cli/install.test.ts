@@ -732,15 +732,33 @@ test.skipIf(!hasBun() || isWindows())('a matching install still persists the leg
 test('without the plugin the agent tree is the fallback and keeps its copies', () => {
   const home = tempHome();
   try {
-    const result = runOmpInstall(home, noPackageManagers(home), '--yes');
+    const result = runOmpInstall(home, noPackageManagers(home), '--yes', '--caveman-default', 'off');
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/plugin registration failed — add-ons load from the agent tree/);
+    const stored = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8')) as Record<string, any>;
+    expect(stored.hosts?.omp?.cavemanDefault, 'the flag is saved without the plugin').toBe('off');
     for (const dir of RETIRED) {
       expect(existsSync(path.join(agentExtDir(home), dir)), `${dir} kept as the fallback`).toBe(true);
     }
     expect(existsSync(path.join(agentExtDir(home), 'rtk.ts')), 'rtk wiring kept').toBe(true);
   } finally {
     rmTree(home);
+  }
+});
+test.skipIf(isWindows())("an apply-update with rtk present never runs rtk's installer", () => {
+  const home = tempHome();
+  const stub = mkdtempSync(path.join(os.tmpdir(), 'tersio-rtk-curl-'));
+  try {
+    pluginPresent(home);
+    const marker = path.join(stub, 'curl-ran');
+    fakeExecutable(stub, 'curl', `touch "${marker}"; exit 1`, 'exit /b 1');
+    fakeExecutable(stub, 'npm', 'exit 0', 'exit /b 0');
+    const result = runOmpInstall(home, { PATH: [stub, process.env.PATH || ''].join(path.delimiter) }, '--apply-update', '--yes');
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(marker), 'rtk installer not run').toBe(false);
+  } finally {
+    rmTree(home);
+    rmTree(stub);
   }
 });
 
@@ -1669,6 +1687,7 @@ test('uninstall dry-run leaves backups in place', () => {
     const result = uninstallRun(home, 'uninstall', '--yes', '--dry-run');
 
     expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout, 'the preview lists the rtk wiring it removes').toMatch(/rtk\.ts \(rtk OMP wiring\)/);
     expect(
       existsSync(path.join(home, '.omp', 'agent', 'config.yml.bak')),
       'config.yml backup kept on dry run',

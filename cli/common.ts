@@ -1,12 +1,12 @@
 import {CODEGRAPH_SYNC_MODES} from '../extensions/shared/plugin-settings.ts';
 // cli/common.ts — shared foundation: CLI flags, paths, exec, file/config helpers.
 import {execFile} from 'node:child_process';
-import {existsSync, promises as fs} from 'node:fs';
+import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {promisify} from 'node:util';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
-import {findPackageRoot, ompAgentDir, ompPluginsDir, readTextIfExists} from '../extensions/shared/utils.ts';
+import {findPackageRoot, ompAgentDir, ompPluginsDir, readTextIfExists, shimCommand} from '../extensions/shared/utils.ts';
 import type {CurrencyCode} from './currency.ts';
 import {parseCurrencyFlag, readStoredCurrency} from './currency.ts';
 import {recordActivity, shortPath} from './activity.ts';
@@ -32,9 +32,9 @@ const requiredOmpAgentDir = (): string => requiredOmpPath(ompAgentDir());
 const requiredOmpPluginsDir = (): string => requiredOmpPath(ompPluginsDir());
 const BUN_BIN_DIR = path.join(HOME, '.bun', 'bin');
 const OMP_BIN = IS_WINDOWS ? 'omp.cmd' : 'omp';
-// npm and bun are `.cmd` shims on Windows, and CreateProcess spawns neither a bare name nor a shim, so the spawn name itself carries the extension the way `omp.cmd` does.
+// npm is a .cmd shim on Windows, so its spawn name carries the extension the way omp.cmd does; bun ships a real bun.exe.
 const NPM_BIN = IS_WINDOWS ? 'npm.cmd' : 'npm';
-const BUN_BIN = IS_WINDOWS ? 'bun.cmd' : 'bun';
+const BUN_BIN = IS_WINDOWS ? 'bun.exe' : 'bun';
 
 const PACKAGE_NAME = '@krtclcdy/tersio';
 const PACKAGE_BIN = 'tersio';
@@ -222,23 +222,6 @@ export interface ExecOptions {
   windowsHide?: boolean;
   shell?: boolean | string;
   env?: NodeJS.ProcessEnv;
-}
-
-/** Windows has no real `omp`, `npm`, or `pgrep`: `.cmd` shims throw EINVAL when spawned, so a bare name wraps through cmd.exe only when a `<name>.cmd` really sits on PATH. */
-export function shimCommand(cmd: string, argv: string[]): { cmd: string; args: string[] } {
-  if (!IS_WINDOWS) return { cmd, args: argv };
-  if (/\.(?:cmd|bat)$/i.test(cmd)) {
-    return { cmd: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', cmd, ...argv] };
-  }
-  if (hasCmdShim(cmd)) {
-    return { cmd: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', cmd, ...argv] };
-  }
-  return { cmd, args: argv };
-}
-
-function hasCmdShim(cmd: string): boolean {
-  if (cmd.includes('/') || cmd.includes('\\')) return false;
-  return (process.env.PATH || '').split(path.delimiter).some((dir) => dir && existsSync(path.join(dir, `${cmd}.cmd`)));
 }
 
 async function execP(cmd: string, argv: string[], opts: ExecOptions = {}): Promise<{ stdout: string; stderr: string }> {
@@ -495,6 +478,11 @@ function relTime(ageMs: number): string {
   return `${weeks} week${weeks === 1 ? '' : 's'} ago`;
 }
 
+/** The decisive line of a failed command: its stderr when it wrote one, else the message, capped for one [warn] line. */
+function shortError(e: unknown): string {
+  return ((e as Error & { stderr?: string }).stderr || (e as Error).message || '').trim().slice(0, 200);
+}
+
 function pad(s: string, n: number): string {
   return s.length >= n ? s : s + ' '.repeat(n - s.length);
 }
@@ -588,6 +576,7 @@ export {
   writeConfigLines,
   ensureExtensionInConfig,
   removeExtensionFromConfig,
+  shortError,
   readPonytailConfig,
   parseJsonObject,
   parsePonytailConfig,

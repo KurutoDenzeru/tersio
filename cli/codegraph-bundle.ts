@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { codegraphRegistry } from '../extensions/codegraph/install.ts';
-import { resolveCodeGraphLibrary } from '../extensions/codegraph/shared.ts';
+import { codegraphBundleRoots, resolveCodeGraphLibrary } from '../extensions/codegraph/shared.ts';
 import { homeDir } from '../extensions/shared/utils.ts';
 
 const UPSTREAM_PACKAGE = '@colbymchenry/codegraph';
@@ -41,16 +41,15 @@ export async function linkCodeGraphCli(): Promise<CodeGraphCliLink> {
   if (!fs.existsSync(bin)) return 'none';
   const dir = path.join(homeDir(), '.local', 'bin');
   const link = path.join(dir, 'codegraph');
-  // Replace only a symlink we own: a stale one points at a bundle version that update swept away.
+  // Replace only a symlink into a bundle folder: a stale one points at a version update swept away; any other link is the user's.
   try {
-    if (fs.readlinkSync(link) === bin) return 'current';
-    if (fs.lstatSync(link).isSymbolicLink()) {
-      fs.unlinkSync(link);
-      fs.symlinkSync(bin, link);
-      return 'linked';
-    }
-    // A regular file sits there: that is the user's own codegraph, never touched.
-    return 'kept';
+    const current = fs.readlinkSync(link);
+    if (current === bin) return 'current';
+    const target = path.resolve(dir, current);
+    if (!codegraphBundleRoots().some((root) => target.startsWith(root + path.sep))) return 'kept';
+    fs.unlinkSync(link);
+    fs.symlinkSync(bin, link);
+    return 'linked';
   } catch {
     /* no link yet, or a regular file readlink cannot name */
   }

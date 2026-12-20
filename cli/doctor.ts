@@ -12,7 +12,6 @@ import {
     OMP_BIN,
     PACKAGE_VERSION,
     relTime,
-    shimCommand,
     yes,
 } from './common.ts';
 import {CODEGRAPH_NPM_LATEST, installedCodegraphVersion} from './codegraph-bundle.ts';
@@ -65,6 +64,7 @@ import {
     resolveRtkBinary,
     RTK_RELEASE_API,
     ruleBodyProblem,
+    shimCommand,
 } from '../extensions/shared/utils.ts';
 import {sqliteScript, statsDbPath} from '../extensions/shared/agent-stats.ts';
 import {OMP_SUBAGENT_MARKER} from '../extensions/shared/session-state.ts';
