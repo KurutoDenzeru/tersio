@@ -550,9 +550,10 @@ const agentDir = (id: 'omp' | 'pi' | 'pig' | 'opencode' | 'dsh' | 'codex' | 'cla
 
 export function healthJson(): string {
   const rtkBin = resolveRtkBinary();
-  const rtkPresent = rtkBin !== null;
   const headroomBin = resolveHeadroomBinary();
-  const headroomPresent = headroomBin !== null;
+  // Each --version is a blocking child (headroom ~0.5 s), so each runs once per request.
+  const rtkVer = rtkBin ? rtkVersion(rtkBin) : null;
+  const headroomVer = headroomBin ? headroomVersion(headroomBin) : null;
   const detectedOmpPath = ompPath();
   const detectedPiPath = piPath();
   const detectedPigPath = pigPath();
@@ -587,21 +588,18 @@ export function healthJson(): string {
     dshDir: agentDir('dsh'),
     provider: ompDefaultModel(),
     rtk: {
-      present: rtkPresent,
-      version: rtkPresent ? rtkVersion(rtkBin as string) : null,
+      present: rtkBin !== null,
+      version: rtkVer,
       path: rtkBin || 'not found in PATH',
     },
     headroom: {
-      present: headroomPresent,
-      version: headroomPresent ? headroomVersion(headroomBin as string) : null,
+      present: headroomBin !== null,
+      version: headroomVer,
       path: headroomBin || 'not found in PATH',
     },
     // The shipped-build pins: what this dashboard's own tree carries, not what upstream released.
     modes: { caveman: CAVEMAN_PIN.replace(/^v/, ''), ponytail: ponytailVersion(), pstack: null },
-    modeVersions: modeVersions(
-      rtkPresent ? rtkVersion(rtkBin as string) : null,
-      headroomPresent ? headroomVersion(headroomBin as string) : null,
-    ),
+    modeVersions: modeVersions(rtkVer, headroomVer),
     home: tersioHome(),
   });
 }
@@ -1423,7 +1421,9 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
         json(res, 400, { ok: false, error: (caught as Error).message });
         return;
       }
-      saveSync({ config, passphrase: String(body.passphrase ?? '') });
+      const typed = String(body.passphrase ?? '');
+      // A blank field keeps the saved passphrase, like the secrets in applyTarget: the panel never receives it to send back.
+      saveSync({ config, passphrase: typed.trim() ? typed : readSync().passphrase });
       json(res, 200, { ok: true, target: syncTarget(config) });
       return;
     }
@@ -1657,9 +1657,6 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       if (file && refuseAgentFile(res, file)) return;
       const body = file && entry ? readAgentRequestEntry(file, entry) : emptyRequestEntry();
       json(res, 200, body);
-      return;
-    }
-    if (req.url?.startsWith('/export')) {
       return;
     }
     if (req.url === '/health') {

@@ -688,7 +688,9 @@ export async function runMcpServer(input: NodeJS.ReadableStream = process.stdin)
       /* a malformed line is dropped; the client's own timeout surfaces it */
     }
     // A client may call tools in parallel, and the printing tools patch the console, so one handler at a time; an overlapping patch could leak a print onto the wire.
-    if (message) queue = queue.then(() => handleMessage(message, mcpSend));
+    // A cancel prints nothing and must reach the call it names while that call still holds the queue.
+    if (message?.method === 'notifications/cancelled') void handleMessage(message, mcpSend);
+    else if (message) queue = queue.then(() => handleMessage(message, mcpSend));
   });
   // A closed stream ends the server, but the answers already queued are still owed to the client.
   lines.on('close', () => void queue.then(() => process.exit(0)));

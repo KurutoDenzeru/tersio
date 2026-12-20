@@ -315,6 +315,35 @@ test('dashboard saves CodeGraph defaults only for hosts that load its extension'
   }
 });
 
+test('saving the sync target with a blank passphrase keeps the saved one', async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-sync-passphrase-'));
+  const syncFile = path.join(home, '.tersio', 'sync.json');
+  try {
+    const { child, url } = await startDashboard(home, serverEnv(home), Boolean(bunRuntime()));
+    try {
+      const save = (passphrase: string) =>
+        fetch(`${url}/api/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'github',
+            passphrase,
+            target: { repository: 'me/backups', branch: 'main', folder: '', token: 'ghp_test' },
+          }),
+        });
+      expect((await save('first secret')).status).toBe(200);
+      expect((await save('')).status).toBe(200);
+      expect(JSON.parse(readFileSync(syncFile, 'utf8')).passphrase).toBe('first secret');
+      expect((await save('second secret')).status).toBe(200);
+      expect(JSON.parse(readFileSync(syncFile, 'utf8')).passphrase).toBe('second secret');
+    } finally {
+      await stopDashboard(child);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 25_000);
+
 type McpScenario = 'dashboard' | 'plain' | 'unavailable';
 
 async function exerciseMcp(

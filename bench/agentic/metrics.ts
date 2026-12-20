@@ -1,8 +1,8 @@
 // Pure helpers for the agentic A/B benchmark: omp session JSONL in, per-run metrics and a Markdown table out. No I/O.
 import { isRecord } from '../../extensions/shared/utils.ts';
 
-export const CONDITIONS = ['base', 'tersio', 'tersio-full', 'tersio-lite', 'tersio-off', 'tersio-nohr'] as const;
-/** base: omp without Tersio. tersio: the live setup. tersio-full / tersio-lite / tersio-off: the same with Caveman and Ponytail at full / lite / off; tersio-nohr: with Headroom off. */
+export const CONDITIONS = ['base', 'tersio', 'tersio-ultra', 'tersio-full', 'tersio-lite', 'tersio-off', 'tersio-nohr'] as const;
+/** base: omp without Tersio. tersio: the live setup. tersio-ultra / tersio-full / tersio-lite / tersio-off: the same with Caveman and Ponytail at ultra / full / lite / off; tersio-nohr: with Headroom off. */
 export type Condition = (typeof CONDITIONS)[number];
 
 /** One results.jsonl line, the shape run.sh appends; the aggregate reads the same records. */
@@ -12,6 +12,8 @@ export interface RunRecord {
   secs: number;
   pass: 'pass' | 'fail';
   testsEdited: 0 | 1;
+  /** omp's exit status; null when a signal ended it. */
+  exit: number | null;
 }
 
 /** Totals for one omp session file. */
@@ -44,6 +46,8 @@ export interface Summary {
   counted: Record<Condition, RunResult[]>;
   spent: number;
   advisorSpent: number;
+  /** Labels in results.jsonl whose folder holds no session file. */
+  skipped: string[];
 }
 
 interface Metric {
@@ -73,7 +77,7 @@ const METRICS: Metric[] = [
   { name: 'cache read tokens', value: (run) => run.cacheRead, format: count },
   { name: 'cache write tokens', value: (run) => run.cacheWrite, format: count },
   { name: 'total tokens', value: (run) => run.totalTokens, format: count },
-  { name: 'cost', value: (run) => run.cost, format: (value) => `$${value.toFixed(3)}` },
+  { name: 'cost', value: (run) => run.cost + run.advisorCost, format: (value) => `$${value.toFixed(3)}` },
   { name: 'wall seconds', value: (run) => run.secs, format: count },
   { name: 'tool calls', value: (run) => run.toolCalls, format: count },
   { name: 'bash calls', value: (run) => run.bashCalls, format: count },
@@ -83,6 +87,7 @@ const METRICS: Metric[] = [
 const TALLIES: Tally[] = [
   { name: 'target test green', hit: (run) => run.pass === 'pass' },
   { name: 'runs that edited a test file', hit: (run) => run.testsEdited === 1 },
+  { name: 'omp exited non-zero', hit: (run) => run.exit !== 0 },
 ];
 
 /** Sums one omp session. A line that does not parse is skipped: omp killed at max time leaves a truncated last one. */
@@ -157,7 +162,8 @@ function isRunRecord(value: unknown): value is RunRecord {
     typeof value.label === 'string' &&
     typeof value.secs === 'number' &&
     (value.pass === 'pass' || value.pass === 'fail') &&
-    (value.testsEdited === 0 || value.testsEdited === 1)
+    (value.testsEdited === 0 || value.testsEdited === 1) &&
+    (typeof value.exit === 'number' || value.exit === null)
   );
 }
 
@@ -203,8 +209,8 @@ export function deltaPct(base: number, other: number): number | null {
   return Number.isFinite(delta) ? delta : null;
 }
 
-/** Medians and tallies use the measured runs only. Spend covers every run, warm-ups and advisors included. */
-export function summarize(runs: readonly RunResult[]): Summary {
+/** Medians and tallies use the measured runs only. Spend covers every run, warm-ups and advisors included. `skipped` names runs with no session file. */
+export function summarize(runs: readonly RunResult[], skipped: readonly string[] = []): Summary {
   const measured = runs.filter((run) => !isWarmup(run.label));
   return {
     model: runs.find((run) => run.model !== null)?.model ?? null,
@@ -214,6 +220,7 @@ export function summarize(runs: readonly RunResult[]): Summary {
     >,
     spent: runs.reduce((total, run) => total + run.cost + run.advisorCost, 0),
     advisorSpent: runs.reduce((total, run) => total + run.advisorCost, 0),
+    skipped: [...skipped],
   };
 }
 
@@ -224,7 +231,10 @@ export function renderMarkdown(summary: Summary): string {
   const { counted } = summary;
   const lines = [
     `Model: ${summary.model ?? 'n/a'}. Counted runs: ${conds.map((cond) => `${cond} ${counted[cond].length}`).join(', ')}; warm-ups are not counted in the medians.`,
-    `Spend: $${summary.spent.toFixed(3)} across all runs, warm-ups included; $${summary.advisorSpent.toFixed(3)} of it advisor sub-sessions. Table rows are main sessions only.`,
+    `Spend: $${summary.spent.toFixed(3)} across all runs, warm-ups included; $${summary.advisorSpent.toFixed(3)} of it advisor sub-sessions. Table rows are main sessions only, except cost, which adds the advisor sub-sessions.`,
+    ...(summary.skipped.length > 0
+      ? [`Skipped ${summary.skipped.length} run${summary.skipped.length === 1 ? '' : 's'} with no session file: ${summary.skipped.join(', ')}.`]
+      : []),
     '',
     row('Median', ...conds, ...others.map((cond) => `Δ base->${cond}`)),
     row('---', ...conds.map(() => '---'), ...others.map(() => '---')),

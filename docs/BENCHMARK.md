@@ -194,10 +194,10 @@ bun run bench:agentic --aggregate /tmp/agentic-run   # re-print the table from a
 ```
 
 Other flags: `--runs <n>`, `--prompt <text>` and `--max-time <duration>` (per session, default `10m`).
-`--conditions base,tersio,tersio-full,tersio-lite,tersio-off,tersio-nohr` picks the arms (default `base,tersio`).
-`tersio-full`, `tersio-lite` and `tersio-off` run Tersio with Caveman and Ponytail at `full`, `lite` or `off`, and
+`--conditions base,tersio,tersio-ultra,tersio-full,tersio-lite,tersio-off,tersio-nohr` picks the arms (default `base,tersio`).
+`tersio-ultra`, `tersio-full`, `tersio-lite` and `tersio-off` run Tersio with Caveman and Ponytail at `ultra`, `full`, `lite` or `off`, and
 `tersio-nohr` runs Tersio with Headroom off, through a `TERSIO_HOME` that holds a copy of
-your settings, so your real settings stay untouched. Rounds rotate the order, so `--runs` a multiple of the arm
+your settings with the condition's changes and links every other entry of your Tersio home except the usage database, so your real settings stay untouched and CodeGraph and Headroom state match the `tersio` arm. On Windows, file links need Developer Mode or an administrator shell. Rounds rotate the order, so `--runs` a multiple of the arm
 count puts every arm in every position equally often.
 By default the output goes to a timestamped folder under `~/.cache/tersio-bench/`.
 
@@ -211,12 +211,12 @@ directory. That is not the one-session procedure above, so do not compare these 
 The fixture is a `git clone --no-hardlinks` of this repository, with `node_modules` symlinked from it.
 Unlike `The fixture repo` above, it runs no `bun install` and no build. The runner removes the `case 3:`
 line of `extensions/shared/rtk-rewrite.ts` and commits that, so HEAD carries the bug. Before any paid
-run, the RTK rewrite test must fail, or the run stops. Each run resets `extensions/` and `test/` with
-`git restore` and `git clean` first.
+run, the RTK rewrite test must fail, or the run stops. Each run first resets the whole clone to that commit with
+`git reset --hard` and `git clean -fd`; ignored files such as `node_modules` and `.codegraph/` stay.
 
 Output goes to `--out`: `results.jsonl`, `summary.md`, and one folder per run (`warm-base`, `base-1`,
 `tersio-1`, ...) with omp's session files, `stdout.txt` and `stderr.txt`. Sub-sessions such as the advisor
-are summed into the spend line and kept out of the table rows. The `target test green` row is the verify
+are summed into the spend line and into the `cost` row; the other rows are the main session only. A run whose folder holds no session file is listed on a `Skipped` line instead of stopping the summary, and `omp exited non-zero` counts runs whose `omp` failed. The `target test green` row is the verify
 result after the turn. A red run still counts for turns, time and cost, so check it before you read the
 cost row.
 

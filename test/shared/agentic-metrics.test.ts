@@ -103,7 +103,7 @@ describe('agentic benchmark metrics', () => {
       toolChars: 0,
     };
     const runs: RunResult[] = [
-      { ...session, cond: 'base', label: 'warm-base', secs: 45, pass: 'fail', testsEdited: 0, cost: 9, advisorCost: 0 },
+      { ...session, cond: 'base', label: 'warm-base', secs: 45, pass: 'fail', testsEdited: 0, exit: 0, cost: 9, advisorCost: 0 },
       {
         ...session,
         cond: 'tersio',
@@ -111,12 +111,13 @@ describe('agentic benchmark metrics', () => {
         secs: 60,
         pass: 'fail',
         testsEdited: 0,
+        exit: 0,
         cost: 9,
         advisorCost: 0,
       },
-      { ...session, cond: 'base', label: 'base-1', secs: 47, pass: 'fail', testsEdited: 0, cost: 0.2, advisorCost: 0 },
-      { ...session, cond: 'base', label: 'base-2', secs: 50, pass: 'fail', testsEdited: 0, cost: 0.3, advisorCost: 0 },
-      { ...session, cond: 'base', label: 'base-3', secs: 47, pass: 'fail', testsEdited: 0, cost: 0.4, advisorCost: 0 },
+      { ...session, cond: 'base', label: 'base-1', secs: 47, pass: 'fail', testsEdited: 0, exit: 0, cost: 0.2, advisorCost: 0 },
+      { ...session, cond: 'base', label: 'base-2', secs: 50, pass: 'fail', testsEdited: 0, exit: 0, cost: 0.3, advisorCost: 0 },
+      { ...session, cond: 'base', label: 'base-3', secs: 47, pass: 'fail', testsEdited: 0, exit: 0, cost: 0.4, advisorCost: 0 },
       {
         ...session,
         cond: 'tersio',
@@ -124,6 +125,7 @@ describe('agentic benchmark metrics', () => {
         secs: 54,
         pass: 'pass',
         testsEdited: 1,
+        exit: 0,
         cost: 0.1,
         advisorCost: 0,
       },
@@ -134,6 +136,7 @@ describe('agentic benchmark metrics', () => {
         secs: 56,
         pass: 'fail',
         testsEdited: 0,
+        exit: 0,
         cost: 0.2,
         advisorCost: 0,
       },
@@ -144,6 +147,7 @@ describe('agentic benchmark metrics', () => {
         secs: 43,
         pass: 'fail',
         testsEdited: 0,
+        exit: 0,
         cost: 0.3,
         advisorCost: 0,
       },
@@ -168,7 +172,7 @@ describe('agentic benchmark metrics', () => {
       model: 'm1', turns: 1, input: 1, output: 1, cacheRead: 1, cacheWrite: 1, totalTokens: 1, cost: 0.1, toolCalls: 1, bashCalls: 1, toolChars: 1,
     };
     const run = (cond: RunResult['cond'], cost: number): RunResult => ({
-      ...session, cond, label: `${cond}-1`, secs: 10, pass: 'pass', testsEdited: 0, cost, advisorCost: 0,
+      ...session, cond, label: `${cond}-1`, secs: 10, pass: 'pass', testsEdited: 0, exit: 0, cost, advisorCost: 0,
     });
     const table = renderMarkdown(summarize([run('base', 0.1), run('tersio', 0.2), run('tersio-off', 0.15)]));
     expect(table).toContain('| Median | base | tersio | tersio-off | Δ base->tersio | Δ base->tersio-off |');
@@ -176,9 +180,21 @@ describe('agentic benchmark metrics', () => {
   });
 
   test('parseRecords reads run.sh records and rejects anything else', () => {
-    expect(parseRecords('{"cond":"tersio","label":"tersio-1","secs":54,"pass":"pass","testsEdited":1}\n')).toEqual([
-      { cond: 'tersio', label: 'tersio-1', secs: 54, pass: 'pass', testsEdited: 1 },
+    expect(parseRecords('{"cond":"tersio","label":"tersio-1","secs":54,"pass":"pass","testsEdited":1,"exit":0}\n')).toEqual([
+      { cond: 'tersio', label: 'tersio-1', secs: 54, pass: 'pass', testsEdited: 1, exit: 0 },
     ]);
     expect(() => parseRecords('{"cond":"nope"}\n')).toThrow('not a run record');
+  });
+
+  test('the cost row adds advisor spend, and the summary names runs with no session file', () => {
+    const session: SessionMetrics = {
+      model: 'm1', turns: 1, input: 1, output: 1, cacheRead: 1, cacheWrite: 1, totalTokens: 1, cost: 0, toolCalls: 1, bashCalls: 1, toolChars: 1,
+    };
+    const run = (cond: RunResult['cond'], cost: number, advisorCost: number): RunResult => ({
+      ...session, cond, label: `${cond}-1`, secs: 10, pass: 'pass', testsEdited: 0, exit: 0, cost, advisorCost,
+    });
+    const table = renderMarkdown(summarize([run('base', 0.1, 0.05), run('tersio', 0.1, 0.1)], ['tersio-2']));
+    expect(table).toContain('| cost | $0.150 | $0.200 | +33.3% |');
+    expect(table).toContain('Skipped 1 run with no session file: tersio-2.');
   });
 });

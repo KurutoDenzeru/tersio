@@ -15,6 +15,9 @@
 - **Old plugin dependencies are really dropped.** `tersio install` removed `tersio-omp` and `oh-my-pi-token-saver` from the plugin's `package.json` only in memory when the version was already current; it now saves the change.
 - **Usage sync sees every agent.** The 2,000-file cap on session logs applies per folder, so a busy omp folder no longer hides Codex and Claude sessions.
 - **`tersio upstream --md` reports a write failure** and exits 1 instead of printing a report path that was never written.
+- **Saving the sync target keeps your passphrase.** A blank passphrase field used to erase the saved one, so the next backup failed and earlier backups could not be opened without retyping it. Blank now keeps it, like the other secrets.
+- **MCP cancel works.** Cancelling a slow `tersio_codegraph` or `tersio_headroom` call now stops it at once instead of waiting until it finished.
+- **Dashboard `/export` links no longer hang**; they open the dashboard. `/health` runs each tool's `--version` once, so it answers about half a second faster with Headroom installed.
 
 ## v2.25.30
 
