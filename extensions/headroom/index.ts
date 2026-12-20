@@ -20,7 +20,12 @@ import type {HostScope} from '../shared/plugin-settings.ts';
 import {readHeadroomDefault, readLitellmCompression, saveModeState} from '../shared/plugin-settings.ts';
 import {isRecord, resolveHeadroomBinary, setOmpHostPaths} from '../shared/utils.ts';
 import type {SessionGateway} from '../shared/headroom-session-gateway.ts';
-import {acquireSessionGateway, releaseSessionGateway} from '../shared/headroom-gateway-pool.ts';
+import {
+  acquireSessionGateway,
+  closeSessionDashboard,
+  openSessionDashboard,
+  releaseSessionGateway,
+} from '../shared/headroom-gateway-pool.ts';
 import type {HeadroomUpstreams} from '../shared/headroom-proxy.ts';
 import {
     headroomHostGateway,
@@ -129,9 +134,15 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
   let lastRepairedModel = '';
   // A gateway host gets a session-only Headroom child; provider ownership remains untouched.
   let sessionGateway: SessionGateway | null = null;
+  // This session's share of the pooled gateway: the child's hold count and the dashboard's users are kept per holder.
+  const poolHolder = {};
   let sessionGatewayStarting: Promise<{ ok: boolean; detail: string }> | undefined;
   let previousCodexWebsocket: { at: string | undefined } | null = null;
   let sessionContext: ExtensionCtx | undefined;
+
+  function closeDashboardForSession(): Promise<void> {
+    return sessionGateway ? closeSessionDashboard(sessionGateway, poolHolder) : Promise.resolve();
+  }
 
   function restoreCodexWebsocket(): void {
     if (!previousCodexWebsocket) return;
@@ -151,7 +162,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
 
   async function ensureSessionGateway(): Promise<{ ok: boolean; detail: string }> {
     if (sessionGateway && sessionGateway.alive?.() === false) {
-      await releaseSessionGateway(sessionGateway).catch(() => { });
+      await releaseSessionGateway(sessionGateway, poolHolder).catch(() => { });
       sessionGateway = null;
     }
     if (sessionGatewayStarting) return sessionGatewayStarting;
@@ -181,10 +192,13 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     sessionGatewayStarting = (async () => {
       try {
         if (!sessionGateway) {
-          const started = await acquireSessionGateway({
-            bin,
-            dashboardPort: ompDashboardPort(headroomProxyPort()),
-          });
+          const started = await acquireSessionGateway(
+            {
+              bin,
+              dashboardPort: ompDashboardPort(headroomProxyPort()),
+            },
+            poolHolder,
+          );
           if (!started.ok || !started.gateway) {
             restoreCodexWebsocket();
             return { ok: false, detail: started.detail };
@@ -192,7 +206,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
           if (started.warning) warnRoute(started.warning, sessionContext);
           sessionGateway = started.gateway;
         } else {
-          const warning = await sessionGateway.openDashboard?.();
+          const warning = await openSessionDashboard(sessionGateway, poolHolder);
           if (warning) warnRoute(warning, sessionContext);
         }
         return { ok: true, detail: `private session compression (Headroom child ${sessionGateway.childPid})` };
@@ -201,7 +215,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
         sessionGateway = null;
         if (gateway) {
           try {
-            await releaseSessionGateway(gateway);
+            await releaseSessionGateway(gateway, poolHolder);
           } catch {
             /* preserve the startup error */
           }
@@ -225,7 +239,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
           warnRoute(`Headroom: ${ready.detail}; requests are not compressed.`, ctx);
       });
     if (gatewayHost && normalized === 'off') {
-      void sessionGateway?.closeDashboard?.();
+      void closeDashboardForSession();
       restoreCodexWebsocket();
     }
     currentMode = normalized;
@@ -258,7 +272,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
       void ensureSessionGateway().then((ready) => {
         if (ready.ok && getSharedComboState().headroom === 'on') currentMode = 'on';
         else if (ready.ok) {
-          void sessionGateway?.closeDashboard?.();
+          void closeDashboardForSession();
         } else if (getSharedComboState().headroom === 'on') setSharedComboMode('headroom', DEFAULT_MODE);
       });
       return;
@@ -266,7 +280,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     if (mode) {
       currentMode = mode;
       if (gatewayHost && mode === 'off') {
-        void sessionGateway?.closeDashboard?.();
+        void closeDashboardForSession();
         restoreCodexWebsocket();
       }
     }
@@ -349,7 +363,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     currentMode =
       persisted || (alreadyChosen ? currentMode : normalizeMode('headroom', readHeadroomDefault(host))) || DEFAULT_MODE;
     if (gatewayHost && currentMode !== 'on') {
-      void sessionGateway?.closeDashboard?.();
+      void closeDashboardForSession();
       restoreCodexWebsocket();
     }
     announceStatus(ctx);
@@ -513,7 +527,7 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     if (sessionGatewayStarting) await sessionGatewayStarting;
     const gateway = sessionGateway;
     sessionGateway = null;
-    if (gateway) await releaseSessionGateway(gateway);
+    if (gateway) await releaseSessionGateway(gateway, poolHolder);
     restoreCodexWebsocket();
   });
 

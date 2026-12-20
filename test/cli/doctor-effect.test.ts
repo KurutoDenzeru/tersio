@@ -12,17 +12,27 @@ const servers: Server[] = [];
 const dirs: string[] = [];
 
 afterEach(() => {
+  seen.length = 0;
   for (const server of servers.splice(0)) server.close();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A loopback stand-in for headroom's /v1/compress that answers with `reply`. */
+/** What each stub proxy was asked, so a probe that moved to another method or path cannot pass by accident. */
+const seen: { method?: string; url?: string; body: string }[] = [];
+
+/** A loopback stand-in for headroom's /v1/compress that answers with `reply`; any other request is a 404. */
 async function proxy(status: number, reply: unknown): Promise<string> {
   const server = createServer((req, res) => {
-    req.resume();
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk: string) => {
+      body += chunk;
+    });
     req.on('end', () => {
-      res.writeHead(status, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(reply));
+      seen.push({ method: req.method, url: req.url, body });
+      const known = req.method === 'POST' && req.url === '/v1/compress';
+      res.writeHead(known ? status : 404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(known ? reply : { error: 'not found' }));
     });
   });
   servers.push(server);
@@ -31,10 +41,11 @@ async function proxy(status: number, reply: unknown): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
 }
 
-const answer = (before: number, after: number, text: string) => ({
+const answer = (before: number, after: number, text: string, transforms: string[] = ['router:log']) => ({
   tokens_before: before,
   tokens_after: after,
   messages: [{ role: 'user', content: text }],
+  transforms_applied: transforms,
 });
 
 test('headroom-effect passes when tokens drop and the sentinel line survives', async () => {
@@ -42,6 +53,15 @@ test('headroom-effect passes when tokens drop and the sentinel line survives', a
   const result = await headroomEffect(url);
   expect(result.kind).toBe('ok');
   expect(result).toMatchObject({ detail: expect.stringContaining('tokens 1000->300') });
+  // The probe posts the log payload, with its FATAL line, to the compress route and nothing else.
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toMatchObject({ method: 'POST', url: '/v1/compress' });
+  expect(JSON.parse(seen[0]!.body).messages[0].content).toContain(SENTINEL);
+});
+
+test('headroom-effect fails when tokens drop but no transform is reported', async () => {
+  const url = await proxy(200, answer(1000, 300, `kept\n${SENTINEL}`, []));
+  expect(await headroomEffect(url)).toMatchObject({ kind: 'fail', detail: expect.stringContaining('no transform') });
 });
 
 test('headroom-effect fails when the proxy did not shrink the payload', async () => {

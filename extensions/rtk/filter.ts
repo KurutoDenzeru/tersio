@@ -131,6 +131,7 @@ export default function rtkFilterExtension(pi: ExtensionApi): void {
     try {
       const rewritten = await rewriteThroughRtk(command, {
         bin,
+        host,
         signal: ctx?.signal,
         ...(exec
           ? {

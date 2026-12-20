@@ -10,8 +10,8 @@ import type { Socket } from 'node:net';
 import net from 'node:net';
 import { withResolvers } from './utils.ts';
 import {
+  reapSessionGatewayOrphans,
   registerSessionGatewayChild,
-  sessionGatewayChildPids,
   unregisterSessionGatewayChild,
 } from './headroom-runtime.ts';
 
@@ -345,6 +345,9 @@ function copyResponseHeaders(response: IncomingMessage): http.OutgoingHttpHeader
 }
 
 export async function startSessionGateway(options: SessionGatewayOptions): Promise<SessionGatewayResult> {
+  // A session whose OMP process died left its child running, perhaps on the very port asked for: stop those, and wait
+  // until they are gone, before the port preflight and before adding another child.
+  await reapSessionGatewayOrphans();
   // TCP loopback on a random port: own endpoint for inference, and Headroom's dashboard settings
   // still see a loopback peer when the dashboard bridge forwards to it.
   let port = 0;
@@ -375,9 +378,6 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
       return { ok: false, detail: `the Headroom gateway port ${port} is unavailable: ${(error as Error).message}` };
     }
   }
-
-  // A session whose OMP process died left its child running; stop those before adding another.
-  sessionGatewayChildPids();
 
   let child: ChildProcess;
   try {

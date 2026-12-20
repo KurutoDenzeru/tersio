@@ -1,4 +1,4 @@
-import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
@@ -161,6 +161,18 @@ describe('manual route parsing', () => {
     );
     expect(route.measured).toBe(false);
     expect(describeHeadroomRoute(route)).toContain('route unknown');
+    // Nothing is configured, so nothing can be routed: absent is not unreadable.
+    expect(route.unreadable).toBeUndefined();
+  });
+
+  test('marks a config that exists but cannot be read, so callers do not take it for an unconfigured host', () => {
+    const dir = tempAgentDir(MODELS, CONFIG);
+    // A directory where the file belongs: the read fails with something other than "not found".
+    rmSync(path.join(dir, 'models.yml'));
+    mkdirSync(path.join(dir, 'models.yml'));
+    const route = readHeadroomRoute('omp', PROXY);
+    expect(route.measured).toBe(false);
+    expect(route.unreadable).toBe(true);
   });
 });
 

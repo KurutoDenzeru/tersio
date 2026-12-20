@@ -435,11 +435,12 @@ async function fixOpencodeService(): Promise<void> {
   });
 }
 
-/** True when some agent's config points at the durable proxy; OMP's session transport needs none. An unreadable config counts as routed. */
+/** True when some agent's config points at the durable proxy; OMP's session transport needs none. A config that exists but cannot be read counts as routed. */
 function durableProxyWanted(): boolean {
   return detectHosts().some((host) => {
     try {
-      return readHeadroomRoute(host.id).routed || (host.id === 'omp' && ompRoutedModelsFiles().length > 0);
+      const route = readHeadroomRoute(host.id);
+      return route.routed || route.unreadable === true || (host.id === 'omp' && ompRoutedModelsFiles().length > 0);
     } catch {
       return true;
     }

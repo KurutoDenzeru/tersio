@@ -1,4 +1,6 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { request } from 'node:http';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -351,6 +353,34 @@ test('a fixed TCP port starts the owned child and rejects a conflicting listener
   });
   expect(await gate.compress({ messages: [] }, 'model')).toEqual({ messages: [] });
 });
+
+test.skipIf(process.platform !== 'linux')('a fixed port held by the orphaned child of a dead session is freed before the preflight', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-orphan-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const reservation = net.createServer();
+  await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
+  const port = (reservation.address() as net.AddressInfo).port;
+  await new Promise<void>((resolve) => reservation.close(() => resolve()));
+  // The dead session's child: it looks like a headroom proxy, owns the port and ignores nothing.
+  const code = `import socket, time; s = socket.socket(); s.bind(('127.0.0.1', ${port})); s.listen(); print('ready', flush=True); time.sleep(120)`;
+  const orphan = spawn('python3', ['-c', code, 'headroom.cli', 'proxy', '--port', String(port)], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  cleanup.push(() => void orphan.kill('SIGKILL'));
+  await once(orphan.stdout, 'data');
+  const owner = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
+  await once(owner, 'exit');
+  const registry = path.join(process.env.TERSIO_HOME!, 'headroom-session-children');
+  mkdirSync(registry, { recursive: true });
+  writeFileSync(path.join(registry, String(orphan.pid)), String(owner.pid));
+
+  const gate = await gateway(fakeHeadroom(dir), {
+    port,
+    ...(process.platform === 'linux' ? {} : { ownershipCheck: async () => 'owned' as const }),
+  });
+  expect(orphan.exitCode !== null || orphan.signalCode !== null).toBe(true);
+  expect(await gate.compress({ messages: [] }, 'model')).toEqual({ messages: [] });
+}, 20_000);
 
 test('dashboard exposes only read-only routes and a second session keeps its private child', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-dashboard-'));

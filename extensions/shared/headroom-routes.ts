@@ -372,10 +372,15 @@ export function routeDrifted(host: string, route: HeadroomRoute): boolean {
 }
 
 function saveRecords(host: NativeRouteHost, records: HeadroomRouteRecord[]): boolean {
-  const all = readState().headroomRoutes ?? {};
+  const before = readState().headroomRoutes;
+  const all = { ...before };
   if (records.length > 0) all[host] = records;
   else delete all[host];
-  return patchState({ headroomRoutes: all });
+  if (patchState({ headroomRoutes: all })) return true;
+  // A write that did not reach the store may still sit in the process-local copy, where a later route-off would
+  // read it as Tersio's own: put the previous value back.
+  patchState({ headroomRoutes: before });
+  return false;
 }
 
 interface Target {
@@ -741,9 +746,10 @@ export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = hea
       written += 1;
     }
   } catch (e) {
-    // Only an endpoint that could not be put back keeps its record.
+    // The endpoint whose write threw is included: a failed write may have changed it halfway. Only an endpoint
+    // that could not be put back keeps its record.
     const stranded: HeadroomRouteRecord[] = [];
-    for (let index = 0; index < written; index += 1) {
+    for (let index = 0; index <= written; index += 1) {
       const { target } = planned[index]!;
       try {
         target.write(target.original);

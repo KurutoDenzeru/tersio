@@ -1,4 +1,4 @@
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {chmodSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
 import type http from 'node:http';
@@ -180,7 +180,28 @@ hooks = true
         detail: 'pi: the route record could not be saved; no endpoint was changed',
       });
       expect(readFileSync(modelsFile, 'utf8')).toBe(before);
+      // The refused record must not linger in the process-local copy, where a later route-off would read it as ours.
+      expect(hasNativeRoute('pi')).toBe(false);
     }));
+
+  // A failed write may have changed the endpoint halfway, so it is rolled back too, and keeps its record when that fails as well.
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps the record of an endpoint whose write failed and could not be put back',
+    () =>
+      withHome((home) => {
+        piHome(home);
+        const modelsFile = path.join(home, '.pi', 'agent', 'models.json');
+        chmodSync(modelsFile, 0o444);
+        try {
+          expect(installNativeRoute('pi', PROXY).ok).toBe(false);
+          expect(hasNativeRoute('pi')).toBe(true);
+        } finally {
+          chmodSync(modelsFile, 0o644);
+        }
+        expect(removeNativeRoute('pi').ok).toBe(true);
+        expect(hasNativeRoute('pi')).toBe(false);
+      }),
+  );
 
   test('routes a Pi model that names its own endpoint', () =>
     withHome((home) => {

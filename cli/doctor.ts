@@ -144,19 +144,35 @@ function headroomEffectPayload(): string {
   return JSON.stringify({ model: 'gpt-4o', messages: [{ role: 'user', content }], config: {} });
 }
 
-type CompressAnswer = { before: number; after: number; messages: unknown[] };
+type CompressAnswer = { before: number; after: number; messages: unknown[]; transforms: unknown[] };
 
 function compressAnswer(body: unknown): CompressAnswer | null {
   if (typeof body !== 'object' || body === null) return null;
-  if (!('tokens_before' in body) || !('tokens_after' in body) || !('messages' in body)) return null;
-  const { tokens_before: before, tokens_after: after, messages } = body;
-  if (typeof before !== 'number' || typeof after !== 'number' || !Array.isArray(messages)) return null;
-  return { before, after, messages };
+  if (
+    !('tokens_before' in body) ||
+    !('tokens_after' in body) ||
+    !('messages' in body) ||
+    !('transforms_applied' in body)
+  )
+    return null;
+  const { tokens_before: before, tokens_after: after, messages, transforms_applied: transforms } = body;
+  if (
+    typeof before !== 'number' ||
+    typeof after !== 'number' ||
+    !Array.isArray(messages) ||
+    !Array.isArray(transforms)
+  )
+    return null;
+  return { before, after, messages, transforms };
 }
 
 type HeadroomEffect = { kind: 'ok' | 'fail'; detail: string } | { kind: 'skip'; reason: string };
 
-/** Compresses the §9 payload on a loopback headroom proxy. Only a readable answer can fail; anything else skips. */
+/**
+ * Compresses the §9 payload on a loopback headroom proxy. Only a readable answer can fail; anything else skips.
+ * The proxy records this call in its own request log, as it does every `/v1/compress`; it has no way to ask for an
+ * unrecorded one, so each `tersio doctor` run adds one entry to Headroom's history.
+ */
 async function headroomEffect(proxyUrl: string): Promise<HeadroomEffect> {
   let target: URL;
   try {
@@ -182,6 +198,8 @@ async function headroomEffect(proxyUrl: string): Promise<HeadroomEffect> {
   if (answer === null) return { kind: 'skip', reason: 'answer has no compress fields' };
   const counts = `tokens ${answer.before}->${answer.after}`;
   if (answer.after >= answer.before) return { kind: 'fail', detail: `${counts}, no drop` };
+  // Fewer tokens with no transform named is not compression Headroom claims to have done, so it cannot pass.
+  if (answer.transforms.length === 0) return { kind: 'fail', detail: `${counts}, no transform applied` };
   if (!JSON.stringify(answer.messages).includes(HEADROOM_SENTINEL))
     return { kind: 'fail', detail: `${counts}, sentinel line lost` };
   const saved = Math.round((1 - answer.after / answer.before) * 100);

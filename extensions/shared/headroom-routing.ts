@@ -29,6 +29,8 @@ export interface HeadroomRoute {
   provider: string | null;
   baseUrl: string | null;
   routed: boolean;
+  /** Set when a config exists but could not be read or parsed, so the route is unknown, not absent. */
+  unreadable?: boolean;
 }
 
 interface OmpEndpoint {
@@ -230,8 +232,23 @@ export function stripJsonComments(text: string): string {
   return out;
 }
 
-function emptyRoute(host: string, proxyUrl: string, failure: string): HeadroomRoute {
-  return { measured: false, failure, host, proxyUrl, model: '', provider: null, baseUrl: null, routed: false };
+function emptyRoute(host: string, proxyUrl: string, failure: string, unreadable = false): HeadroomRoute {
+  return {
+    measured: false,
+    failure,
+    host,
+    proxyUrl,
+    model: '',
+    provider: null,
+    baseUrl: null,
+    routed: false,
+    ...(unreadable ? { unreadable } : {}),
+  };
+}
+
+/** A failed read: a missing file means the host has no config yet; any other failure leaves the route unknown. */
+function unreadableRoute(host: string, proxyUrl: string, failure: string, error: unknown): HeadroomRoute {
+  return emptyRoute(host, proxyUrl, failure, (error as NodeJS.ErrnoException).code !== 'ENOENT');
 }
 
 /** The provider omp will call: a configured block wins, then its own cached catalog, then the block listing the id. */
@@ -258,7 +275,7 @@ function readOmpRoute(proxyUrl: string): HeadroomRoute {
     config = fs.readFileSync(ompConfigFile(), 'utf8');
     models = fs.readFileSync(ompModelsFile(), 'utf8');
   } catch (e) {
-    return emptyRoute('omp', proxyUrl, (e as Error).message);
+    return unreadableRoute('omp', proxyUrl, (e as Error).message, e);
   }
   const model = defaultOmpModel(config);
   if (!model) return emptyRoute('omp', proxyUrl, `${ompConfigFile()} has no modelRoles.default`);
@@ -304,7 +321,7 @@ function readOpencodeRoute(proxyUrl: string): HeadroomRoute {
     try {
       data = JSON.parse(stripJsonComments(fs.readFileSync(file, 'utf8'))) as Record<string, unknown>;
     } catch (e) {
-      return emptyRoute('opencode', proxyUrl, `${path.basename(file)} is not valid JSON: ${(e as Error).message}`);
+      return unreadableRoute('opencode', proxyUrl, `${path.basename(file)} is not valid JSON: ${(e as Error).message}`, e);
     }
     const model = typeof data.model === 'string' ? data.model : '';
     if (!model.includes('/')) return emptyRoute('opencode', proxyUrl, `${path.basename(file)} names no active model`);
@@ -390,7 +407,7 @@ function readCodexRoute(proxyUrl: string): HeadroomRoute {
   try {
     return codexRouteFrom(fs.readFileSync(codexConfigFile(), 'utf8'), proxyUrl);
   } catch (e) {
-    return emptyRoute('codex', proxyUrl, (e as Error).message);
+    return unreadableRoute('codex', proxyUrl, (e as Error).message, e);
   }
 }
 
@@ -402,7 +419,7 @@ export function piRouteFrom(settingsText: string, modelsText: string, host: stri
     settings = JSON.parse(settingsText) as Record<string, unknown>;
     models = JSON.parse(modelsText) as Record<string, unknown>;
   } catch (e) {
-    return emptyRoute(host, proxyUrl, `settings are not valid JSON: ${(e as Error).message}`);
+    return emptyRoute(host, proxyUrl, `settings are not valid JSON: ${(e as Error).message}`, true);
   }
   const model = typeof settings.defaultModel === 'string' ? settings.defaultModel : '';
   const named = typeof settings.defaultProvider === 'string' ? settings.defaultProvider : '';
@@ -577,7 +594,7 @@ function readPiRoute(host: 'pi' | 'pig', proxyUrl: string): HeadroomRoute {
     if (!catalog) return route;
     return { ...route, baseUrl: catalog.baseUrl, routed: sameProxyEndpoint(catalog.baseUrl, proxyUrl) };
   } catch (e) {
-    return emptyRoute(host, proxyUrl, (e as Error).message);
+    return unreadableRoute(host, proxyUrl, (e as Error).message, e);
   }
 }
 
@@ -599,7 +616,7 @@ function readDshRoute(proxyUrl: string): HeadroomRoute {
   try {
     settings = fs.readFileSync(path.join(homeDir(), '.dsh', 'settings.yaml'), 'utf8');
   } catch (e) {
-    return emptyRoute('dsh', proxyUrl, (e as Error).message);
+    return unreadableRoute('dsh', proxyUrl, (e as Error).message, e);
   }
   for (const file of dshProfileFiles()) {
     try {

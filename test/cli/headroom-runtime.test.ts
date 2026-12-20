@@ -18,6 +18,7 @@ import {
     inspectHeadroomProxyPids,
     liveHeadroomUpstreams,
     proxyArgsForDeployment,
+    reapSessionGatewayOrphans,
     registerSessionGatewayChild,
     sessionGatewayChildPids,
     withHeadroomRuntimeLock,
@@ -795,5 +796,96 @@ test('a legacy pid file at the registry path is replaced and the new child is li
     writeFileSync(dir, '999999\n');
     registerSessionGatewayChild(process.pid);
     expect(statSync(dir).isDirectory()).toBe(true);
+    expect(sessionGatewayChildPids()).toEqual([process.pid]);
+  }));
+
+/** A process that looks like a Headroom proxy to the registry (`python … headroom.cli proxy`) and sleeps. */
+async function proxyLookalike(ignoreTerm = false): Promise<ReturnType<typeof spawn>> {
+  const code = `${ignoreTerm ? 'import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); ' : ''}import sys, time; print('ready', flush=True); time.sleep(120)`;
+  const child = spawn('python3', ['-c', code, 'headroom.cli', 'proxy', '--port', '1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  await once(child.stdout!, 'data');
+  return child;
+}
+
+const exited = (child: ReturnType<typeof spawn>): boolean => child.exitCode !== null || child.signalCode !== null;
+
+function writeEntry(child: number, owner: string): string {
+  const dir = path.join(process.env.TERSIO_HOME!, 'headroom-session-children');
+  mkdirSync(dir, { recursive: true });
+  const entry = path.join(dir, String(child));
+  writeFileSync(entry, owner);
+  return entry;
+}
+
+/** The pid of a process that has already exited: an owner that is certainly gone. */
+async function deadPid(): Promise<number> {
+  const child = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
+  await once(child, 'exit');
+  return child.pid!;
+}
+
+test.skipIf(process.platform === 'win32')('reaping waits for an orphaned session child to exit and drops its entry', () =>
+  withHome(async () => {
+    const child = await proxyLookalike();
+    try {
+      const entry = writeEntry(child.pid!, String(await deadPid()));
+      await reapSessionGatewayOrphans();
+      expect(exited(child)).toBe(true);
+      expect(existsSync(entry)).toBe(false);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }), 20_000);
+
+test.skipIf(process.platform === 'win32')('an orphan that ignores SIGTERM is killed after the grace period, and stays listed until then', () =>
+  withHome(async () => {
+    const child = await proxyLookalike(true);
+    try {
+      const entry = writeEntry(child.pid!, String(await deadPid()));
+      expect(sessionGatewayChildPids()).toEqual([child.pid]);
+      // The entry is not deleted while the child lives, so a stubborn child is still tracked.
+      expect(existsSync(entry)).toBe(true);
+      expect(exited(child)).toBe(false);
+      await reapSessionGatewayOrphans();
+      expect(exited(child)).toBe(true);
+      expect(existsSync(entry)).toBe(false);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }), 20_000);
+
+test.skipIf(process.platform !== 'linux')('an owner pid that another process reuses does not keep an orphan alive', () =>
+  withHome(async () => {
+    const child = await proxyLookalike();
+    try {
+      // This process is alive, but its start time differs from the one recorded: the real owner is gone.
+      const entry = writeEntry(child.pid!, `${process.pid}:1`);
+      await reapSessionGatewayOrphans();
+      expect(exited(child)).toBe(true);
+      expect(existsSync(entry)).toBe(false);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }), 20_000);
+
+test.skipIf(process.platform === 'win32')('an entry for a live process that is not a proxy is dropped and the process left running', () =>
+  withHome(async () => {
+    const child = spawn('sleep', ['60'], { stdio: 'ignore' });
+    await once(child, 'spawn');
+    try {
+      const entry = writeEntry(child.pid!, String(await deadPid()));
+      expect(sessionGatewayChildPids()).toEqual([]);
+      expect(existsSync(entry)).toBe(false);
+      expect(exited(child)).toBe(false);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }));
+
+test.skipIf(process.platform !== 'linux')('a registered child records its owner with a start time', () =>
+  withHome(() => {
+    registerSessionGatewayChild(process.pid);
+    const entry = path.join(process.env.TERSIO_HOME!, 'headroom-session-children', String(process.pid));
+    expect(readFileSync(entry, 'utf8')).toMatch(new RegExp(`^${process.pid}:\\d+$`));
     expect(sessionGatewayChildPids()).toEqual([process.pid]);
   }));
