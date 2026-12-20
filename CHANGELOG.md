@@ -24,6 +24,18 @@
 - **Old plugin dependencies are really dropped.** `tersio install` removed `tersio-omp` and `oh-my-pi-token-saver` from the plugin's `package.json` only in memory when the version was already current; it now saves the change.
 - **Usage sync sees every agent.** The 2,000-file cap on session logs applies per folder, so a busy omp folder no longer hides Codex and Claude sessions.
 - **`tersio upstream --md` reports a write failure** and exits 1 instead of printing a report path that was never written.
+- **Usage reports pick up new transcripts again.** A cached snapshot no longer hides rows from a due sync, and cached time ranges expire after five minutes.
+- **A state migration no longer loses keys.** The old `state` row or file is removed only after every key is stored, and an older reset timestamp moves into the usage store instead of being dropped.
+- **A transcript that cannot be read no longer erases the rows already stored for it.**
+- **Concurrent OMP sessions share one Headroom child more safely:** a dead child gets one replacement, a new child waits for the old one to finish closing, and one session turning its dashboard off no longer closes it for the others.
+- **Headroom children left by a dead OMP session are waited for, then force-killed after a grace period,** before a new child starts, including when the port is fixed. A reused owner pid (Linux) is no longer taken for the session, and a child that cannot be identified keeps its registry entry.
+- **A failed route write rolls back the failing endpoint too,** and a refused route record no longer lingers in memory.
+- **`doctor --fix headroom` treats a config it cannot read as routed.** The `headroom-effect` probe requires a reported transform. Each doctor run adds one entry to Headroom's request log.
+- **MCP cancel reaches queued calls.** A cancel for a tool call still waiting behind another one now stops it before it starts.
+- **Dashboard currency follows the latest pick.** `/settings` reports the currency most recently saved from the picker, and a pick made while browser storage is blocked is no longer overwritten by the server default.
+- **`tersio update` fails when the CodeGraph runtime update fails.** It no longer reports success after a CodeGraph error.
+- **`tersio update` keeps a `codegraph` link made by the upstream installer.** It replaces `~/.local/bin/codegraph` only when the link points into Tersio's own bundle folder, including when `TERSIO_HOME` is relative.
+- **Dashboard traces under `$DSH_HOME` open.** Session transcripts under a relocated DeepSeek Harness home are now allowed.
 - **Saving the sync target keeps your passphrase.** A blank passphrase field used to erase the saved one, so the next backup failed and earlier backups could not be opened without retyping it. Blank now keeps it, like the other secrets.
 - **MCP cancel works.** Cancelling a slow `tersio_codegraph` or `tersio_headroom` call now stops it at once instead of waiting until it finished.
 - **Dashboard `/export` links no longer hang**; they open the dashboard. `/health` runs each tool's `--version` once, so it answers about half a second faster with Headroom installed.

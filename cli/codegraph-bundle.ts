@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { codegraphRegistry } from '../extensions/codegraph/install.ts';
-import { codegraphBundleRoots, resolveCodeGraphLibrary } from '../extensions/codegraph/shared.ts';
+import { resolveCodeGraphLibrary, tersioBundleRoot } from '../extensions/codegraph/shared.ts';
 import { homeDir } from '../extensions/shared/utils.ts';
 
 const UPSTREAM_PACKAGE = '@colbymchenry/codegraph';
@@ -41,12 +41,13 @@ export async function linkCodeGraphCli(): Promise<CodeGraphCliLink> {
   if (!fs.existsSync(bin)) return 'none';
   const dir = path.join(homeDir(), '.local', 'bin');
   const link = path.join(dir, 'codegraph');
-  // Replace only a symlink into a bundle folder: a stale one points at a version update swept away; any other link is the user's.
+  // Replace only a symlink into Tersio's own bundle folder: a stale one points at a version update swept away.
+  // A link into the upstream installer's bundles (or anywhere else) is the user's, and that installer keeps it current.
   try {
     const current = fs.readlinkSync(link);
     if (current === bin) return 'current';
-    const target = path.resolve(dir, current);
-    if (!codegraphBundleRoots().some((root) => target.startsWith(root + path.sep))) return 'kept';
+    // Both sides resolved: TERSIO_HOME may be relative, while the link target is absolute.
+    if (!path.resolve(dir, current).startsWith(path.resolve(tersioBundleRoot()) + path.sep)) return 'kept';
     fs.unlinkSync(link);
     fs.symlinkSync(bin, link);
     return 'linked';

@@ -312,10 +312,10 @@ async function stepRetireAgentCopies(extDir: string, options: InstallOptions): P
 }
 
 // The binary is machine-wide; hosts without a hook only rebind. rtk updates itself: Tersio installs it only when missing.
-/** rtk's installer at a release tag, never `master`, so the script that runs is one a release shipped; it checks the binary's SHA-256 against the release checksums. */
-const RTK_INSTALLER_TAG = 'v1.4.0';
+/** rtk's installer at the commit tag v1.4.0 points to, never `master` and never a movable tag, so the script that runs is the one reviewed; it checks the binary's SHA-256 against the release checksums. */
+const RTK_INSTALLER_COMMIT = '53db0fe8254ac6589b4c7f8ff8e4d00b880a3a56';
 /** Upstream's own quick installs: the curl script for macOS/Linux, winget for Windows. */
-const RTK_INSTALL_SH = `curl -fsSL https://raw.githubusercontent.com/${RTK_REPO}/${RTK_INSTALLER_TAG}/install.sh | sh`;
+const RTK_INSTALL_SH = `curl -fsSL https://raw.githubusercontent.com/${RTK_REPO}/${RTK_INSTALLER_COMMIT}/install.sh | sh`;
 const RTK_INSTALL_WINGET = [
   'install',
   '--id',

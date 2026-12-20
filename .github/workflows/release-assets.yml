@@ -58,6 +58,10 @@ jobs:
         run: |
           ref="${REF#refs/tags/}"
           version=$(tar -xzOf tersio-npm.tgz package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')
+          # A v-prefixed branch is not a release: publishing needs an actual tag ref in the checkout.
+          if [ "$PUBLISH" = true ]; then
+            git show-ref --verify --quiet "refs/tags/$ref" || { echo "publish needs a tag, and $ref is not one" >&2; exit 1; }
+          fi
           case "$ref" in
             v*) [ "$version" = "${ref#v}" ] || { echo "version mismatch: package $version, tag $ref" >&2; exit 1; } ;;
             *) [ "$PUBLISH" != true ] || { echo "publish needs a v* tag ref, got $ref" >&2; exit 1; } ;;

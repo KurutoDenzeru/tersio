@@ -123,7 +123,8 @@ async function readModeContext($: SettingsReader): Promise<ModeContext> {
     if (!(await $.fs.exists(path))) return {};
     const context = JSON.parse(String(await $.fs.read(path))) as ModeContext;
     // The file ships in git too, so it names the pstack folder by token, not by a machine path.
-    if (context.pstack) context.pstack = context.pstack.replaceAll('{CLAUDE_PLUGIN_ROOT}', plugin);
+    // A replacer function: a plain string would read `$&` and friends in the path as replacement patterns.
+    if (context.pstack) context.pstack = context.pstack.replaceAll('{CLAUDE_PLUGIN_ROOT}', () => plugin);
     modeContextCache = context;
     return modeContextCache;
   } catch {

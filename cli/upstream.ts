@@ -1093,6 +1093,21 @@ export function codexRuntimeFileMatches(rel: string, expected: string, installed
   return false;
 }
 
+/** An installed Claude `.mcp.json` is usable when it names a `tersio` server with a launch command; the command itself is per machine. */
+function mcpEntryUsable(text: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== 'object' || parsed === null || !('mcpServers' in parsed)) return false;
+    const servers = parsed.mcpServers;
+    if (typeof servers !== 'object' || servers === null || !('tersio' in servers)) return false;
+    const entry = servers.tersio;
+    if (typeof entry !== 'object' || entry === null || !('command' in entry) || !('args' in entry)) return false;
+    return typeof entry.command === 'string' && entry.command !== '' && Array.isArray(entry.args);
+  } catch {
+    return false;
+  }
+}
+
 /** Per host: does the tree each agent loads carry this build's bytes, and does its manifest load every entry? */
 async function checkHosts(): Promise<HostRow[]> {
   const rows: HostRow[] = [];
@@ -1159,8 +1174,15 @@ async function checkHosts(): Promise<HostRow[]> {
       const staleFiles: string[] = [];
       const missingFiles: string[] = [];
       for (const rel of CLAUDE_PLUGIN_FILES) {
-        // The installer resolves the MCP launch command per machine, so no packaged copy can match it.
-        if (rel === '.mcp.json') continue;
+        // The installer resolves the MCP launch command per machine, so no packaged copy can match it:
+        // the installed entry is checked for shape instead of text.
+        if (rel === '.mcp.json') {
+          const theirs = await readTextIfExists(path.join(host.dir, ...rel.split('/')));
+          if (theirs === null) missingFiles.push(rel);
+          else if (mcpEntryUsable(theirs)) matched++;
+          else staleFiles.push(rel);
+          continue;
+        }
         const expected = await readTextIfExists(path.join(claudePackagedPluginDir(), ...rel.split('/')));
         if (expected === null) continue;
         const theirs = await readTextIfExists(path.join(host.dir, ...rel.split('/')));

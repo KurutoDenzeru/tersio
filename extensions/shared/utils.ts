@@ -150,7 +150,7 @@ export function ompPluginsDir(): string | null {
   return path.join(dataDir === agentDir ? configRoot : dataDir, 'plugins');
 }
 
-/** Windows cannot spawn a `.cmd`/`.bat` shim, so one goes through cmd.exe: an explicit shim path, or a bare name whose `<name>.cmd` sits on PATH. A real `.exe` or POSIX binary passes through. */
+/** Windows cannot spawn a `.cmd`/`.bat` shim, so one goes through cmd.exe: an explicit shim path, or a bare name whose `<name>.cmd` or `<name>.bat` sits on PATH. A real `.exe` or POSIX binary passes through. */
 export function shimCommand(cmd: string, args: string[]): { cmd: string; args: string[] } {
   if (process.platform !== 'win32') return { cmd, args };
   if (/\.(?:cmd|bat)$/i.test(cmd) || hasCmdShim(cmd))
@@ -160,7 +160,9 @@ export function shimCommand(cmd: string, args: string[]): { cmd: string; args: s
 
 function hasCmdShim(cmd: string): boolean {
   if (cmd.includes('/') || cmd.includes('\\')) return false;
-  return (process.env.PATH || '').split(path.delimiter).some((dir) => dir && existsSync(path.join(dir, `${cmd}.cmd`)));
+  return (process.env.PATH || '')
+    .split(path.delimiter)
+    .some((dir) => dir !== '' && ['cmd', 'bat'].some((ext) => existsSync(path.join(dir, `${cmd}.${ext}`))));
 }
 
 /** rtk's own dirs: `config_dir()` for config.toml and `data_local_dir()` for history.db, which differ per platform; a guess here empties the Gain charts. */

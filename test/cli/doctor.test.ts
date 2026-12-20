@@ -1404,6 +1404,7 @@ test.skipIf(isWindows())('doctor leaves a linked omp plugin checkout alone', () 
       timeout: 30000,
       env: doctorEnv(home, { PATH: path.join(home, 'empty-bin') }),
     });
+    expect(fixed.status, fixed.stderr).toBe(0);
     expect(fixed.stdout).toMatch(/the omp plugin is linked to /);
     expect(readFileSync(path.join(checkout, 'extensions', 'combo', 'index.ts'), 'utf8')).toBe('CHECKOUT BODY\n');
   } finally {

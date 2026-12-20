@@ -478,9 +478,10 @@ function relTime(ageMs: number): string {
   return `${weeks} week${weeks === 1 ? '' : 's'} ago`;
 }
 
-/** The decisive line of a failed command: its stderr when it wrote one, else the message, capped for one [warn] line. */
+/** A failed command's stderr when it wrote one, else the message: newlines folded to spaces and capped, so it stays one [warn] line. */
 function shortError(e: unknown): string {
-  return ((e as Error & { stderr?: string }).stderr || (e as Error).message || '').trim().slice(0, 200);
+  const text = (e as Error & { stderr?: string }).stderr || (e as Error).message || '';
+  return text.replace(/\s*[\r\n]+\s*/g, ' ').trim().slice(0, 200);
 }
 
 function pad(s: string, n: number): string {

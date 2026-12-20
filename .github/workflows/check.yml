@@ -74,7 +74,8 @@ jobs:
       - name: Install rtk
         if: runner.os == 'Linux'
         run: |
-          curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/v1.4.0/install.sh \
+          # The script is fetched at the commit v1.4.0 points to (a tag can be moved); the binary is v1.4.0, checksum-verified by the script.
+          curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/53db0fe8254ac6589b4c7f8ff8e4d00b880a3a56/install.sh \
             | RTK_VERSION=v1.4.0 RTK_INSTALL_DIR="$HOME/.local/bin" sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # Windows builds the dashboard too: the export and drawer tests read

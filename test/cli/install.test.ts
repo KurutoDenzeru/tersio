@@ -530,7 +530,11 @@ function noPackageManagers(home: string): Record<string, string> {
   const stub = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-nopm-'));
   fakeExecutable(stub, 'npm', 'exit 1', 'exit /b 1');
   fakeExecutable(stub, 'bun', 'exit 1', 'exit /b 1');
-  return { PATH: [stub, process.env.PATH || ''].join(path.delimiter) };
+  // The installer spawns bun.exe on Windows, which a `bun.cmd` stub never shadows: drop the folders that hold the real one.
+  const rest = (process.env.PATH || '')
+    .split(path.delimiter)
+    .filter((dir) => !(isWindows() && dir && existsSync(path.join(dir, 'bun.exe'))));
+  return { PATH: [stub, ...rest].join(path.delimiter) };
 }
 
 test('dry run reports the retired copies and removes nothing', () => {
@@ -735,7 +739,9 @@ test('without the plugin the agent tree is the fallback and keeps its copies', (
     const result = runOmpInstall(home, noPackageManagers(home), '--yes', '--caveman-default', 'off');
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/plugin registration failed — add-ons load from the agent tree/);
-    const stored = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8')) as Record<string, any>;
+    const stored = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8')) as {
+      hosts?: { omp?: { cavemanDefault?: unknown } };
+    };
     expect(stored.hosts?.omp?.cavemanDefault, 'the flag is saved without the plugin').toBe('off');
     for (const dir of RETIRED) {
       expect(existsSync(path.join(agentExtDir(home), dir)), `${dir} kept as the fallback`).toBe(true);
@@ -1226,9 +1232,14 @@ test.runIf(hasSqlite())('sqlite message rows land in the ledger under the openco
       expect(stored('SELECT id, model, h, i FROM messages ORDER BY id;')).toBe(
         `msg_a1\t${MODEL_KEY}\topencode\t100\nmsg_a2\t${MODEL_KEY}\topencode\t200`,
       );
+      // Totals per host and model, as the dashboard's usage tables group them.
+      expect(stored('SELECT h, model, count(*), sum(i), sum(o), sum(cr) FROM messages GROUP BY h, model;')).toBe(
+        `opencode\t${MODEL_KEY}\t2\t300\t30\t500`,
+      );
       // A second sync re-reads the overlap window only; the row count must not double.
       expect(syncUsageDb()).toBe(true);
       expect(stored('SELECT count(*) FROM messages;')).toBe('2');
+      expect(stored('SELECT h, model, sum(i) FROM messages GROUP BY h, model;')).toBe(`opencode\t${MODEL_KEY}\t300`);
     });
   } finally {
     rmTree(dir);
@@ -1332,8 +1343,12 @@ test.runIf(hasSqlite())('tool names are read from content parts and backfill a s
       process.env.TERSIO_OPENCODE_DB = db;
       expect(syncUsageDb()).toBe(true);
       const tools = "SELECT id, tools FROM messages ORDER BY id;";
+      // The per-tool totals the dashboard's tool counts are read from.
+      const toolNames = 'SELECT je.value, count(*) FROM messages, json_each(messages.tools) je GROUP BY je.value ORDER BY je.value;';
       // Names come from the parts, not from the row the tokens live on.
       expect(stored(tools)).toBe('msg_plain\t[]\nmsg_tools\t["shell","read"]');
+      expect(stored(toolNames), 'one distinct name per tool, none duplicated').toBe('read\t1\nshell\t1');
+      expect(stored('SELECT count(*) FROM messages;')).toBe('2');
 
       // Pre-tools store: every row at `[]` and the marker cleared; one sync must re-read and not double any row.
       const usageDb = process.env.TERSIO_USAGE_DB as string;
@@ -1343,6 +1358,8 @@ test.runIf(hasSqlite())('tool names are read from content parts and backfill a s
       );
       expect(syncUsageDb()).toBe(true);
       expect(stored(tools)).toBe('msg_plain\t[]\nmsg_tools\t["shell","read"]');
+      expect(stored(toolNames)).toBe('read\t1\nshell\t1');
+      expect(stored('SELECT count(*) FROM messages;')).toBe('2');
     });
   } finally {
     rmTree(dir);

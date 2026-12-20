@@ -624,8 +624,15 @@ async function readResource(uri: string): Promise<{ uri: string; mimeType: strin
   throw new RpcError(-32602, `unknown resource: ${uri}`);
 }
 
-/** Handles one wire message; exposed so a test can drive the protocol without a process. Async because tools/call awaits the tool. */
-export async function handleMessage(message: WireMessage, send: (msg: unknown) => void): Promise<void> {
+/**
+ * Handles one wire message; exposed so a test can drive the protocol without a process. Async because tools/call awaits the tool.
+ * `controller` is registered by a caller that queues the request, so a cancel can reach it before it starts.
+ */
+export async function handleMessage(
+  message: WireMessage,
+  send: (msg: unknown) => void,
+  controller: AbortController = new AbortController(),
+): Promise<void> {
   const { id, method, params } = message;
   if (method === 'notifications/cancelled') {
     const requestId = (params as { requestId?: unknown } | undefined)?.requestId;
@@ -635,10 +642,14 @@ export async function handleMessage(message: WireMessage, send: (msg: unknown) =
   // A notification carries no id and wants no answer.
   const reply = id !== undefined && id !== null;
   const key = reply ? String(id) : '';
-  if (typeof method !== 'string' || method.startsWith('notifications/')) return;
-  const controller = new AbortController();
+  if (typeof method !== 'string' || method.startsWith('notifications/')) {
+    if (reply) inflight.delete(key);
+    return;
+  }
   if (reply) inflight.set(key, controller);
   try {
+    // Cancelled while it waited its turn: the tool never starts.
+    if (controller.signal.aborted) throw new RpcError(-32800, 'request cancelled');
     let result: unknown;
     if (method === 'initialize') {
       const asked = (params as { protocolVersion?: unknown } | undefined)?.protocolVersion;
@@ -690,7 +701,12 @@ export async function runMcpServer(input: NodeJS.ReadableStream = process.stdin)
     // A client may call tools in parallel, and the printing tools patch the console, so one handler at a time; an overlapping patch could leak a print onto the wire.
     // A cancel prints nothing and must reach the call it names while that call still holds the queue.
     if (message?.method === 'notifications/cancelled') void handleMessage(message, mcpSend);
-    else if (message) queue = queue.then(() => handleMessage(message, mcpSend));
+    else if (message) {
+      // Known to the cancel path from the moment it arrives, not only once its turn comes.
+      const controller = new AbortController();
+      if (message.id !== undefined && message.id !== null) inflight.set(String(message.id), controller);
+      queue = queue.then(() => handleMessage(message, mcpSend, controller));
+    }
   });
   // A closed stream ends the server, but the answers already queued are still owed to the client.
   lines.on('close', () => void queue.then(() => process.exit(0)));

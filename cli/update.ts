@@ -413,17 +413,20 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     process.env.PI_OFFLINE !== '1' &&
     !process.env.CODEGRAPH_LIB_PATH &&
     (!graphCurrent || (graphVersion !== undefined && newerThan(graphVersion, graphCurrent)));
-  const updateCodegraph = async (): Promise<void> => {
+  /** False when the CodeGraph runtime update failed, so the run does not report success. */
+  const updateCodegraph = async (): Promise<boolean> => {
     if (graphEnabled) await disableCodeGraphTelemetry();
-    if (!graphUpdate) return;
+    if (!graphUpdate) return true;
     try {
       const installed = await installCodeGraphBundle(graphVersion);
       console.log(`CodeGraph runtime ${installed} installed`);
       // A new bundle means a new bin path, so the ~/.local/bin link follows it.
       await linkCodeGraphCli();
+      return true;
     } catch (error) {
       console.error(`[fail] CodeGraph runtime: ${(error as Error).message}`);
       process.exitCode = 1;
+      return false;
     }
   };
   if (dryRun) {
@@ -449,10 +452,10 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
   }
   console.log(status.join('\n'));
   if (targets.length === 0 && !cliStale) {
-    await updateCodegraph();
+    const graphOk = await updateCodegraph();
     if (addonStale.length > 0)
       console.log('The CLI is up to date; extensions and add-ons refresh per agent: tersio update --host <agent>.');
-    return true;
+    return graphOk;
   }
   if (targets.length === 0) console.log('Updating Tersio');
 
@@ -538,7 +541,7 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     process.exitCode = 1;
     return false;
   }
-  await updateCodegraph();
+  const graphOk = await updateCodegraph();
 
   // No host: the global install above is the whole run, and the add-ons stay as they are.
   if (targets.length === 0) {
@@ -550,7 +553,7 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     } catch {
         /* pricing is best-effort; update already succeeded */
     }
-    return true;
+    return graphOk;
   }
 
   // Inherited stdio, no outer spinner; the quiet installer runs, so this parent owns the plan line and closing summary.
@@ -585,6 +588,6 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     process.exitCode = 1;
     return false;
   }
-  return true;
+  return graphOk;
 }
 export { checkForUpdate, newerThan, runLatestUpdate };

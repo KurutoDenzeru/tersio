@@ -296,7 +296,8 @@ export function agentSessionFileAllowed(file: string): boolean {
   } catch {
     return false;
   }
-  return [...sessionsDirs(), path.join(homeDir(), '.dsh', 'sessions')].some((root) => {
+  // DeepSeek Harness keeps sessions under $DSH_HOME when set, and the usage reader scans ~/.dsh too.
+  return [...sessionsDirs(), path.join(dshHome(), 'sessions'), path.join(homeDir(), '.dsh', 'sessions')].some((root) => {
     try {
       const rel = path.relative(realpathSync(root), real);
       return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
@@ -1277,6 +1278,8 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
     return;
   }
   requireDashboardBundle();
+  // What /settings reports: the launch choice until a picker saves another, so a second browser opens in the latest pick.
+  let servedCurrency: CurrencyCode = options.currency;
   const server = http.createServer(async (req, res) => {
     if (!dashboardRequestAllowed(req)) {
       json(res, 403, { ok: false, error: 'Dashboard request is not authorized.' });
@@ -1562,7 +1565,7 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
           accent: profile.accent,
           sidebarWidth: profile.sidebarWidth,
           sidebarOpen: profile.sidebarOpen,
-          currency: options.currency,
+          currency: servedCurrency,
         });
       });
       return;
@@ -1588,6 +1591,7 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       if (saved === null) {
         json(res, 400, { ok: false, error: 'unknown currency' });
       } else {
+        servedCurrency = saved;
         json(res, 200, { ok: true, currency: saved });
       }
       return;

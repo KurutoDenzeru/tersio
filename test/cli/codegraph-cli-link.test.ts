@@ -82,6 +82,28 @@ describe('the CodeGraph CLI link', () => {
     });
   });
 
+  test.skipIf(process.platform === 'win32')('relinks a stale link when TERSIO_HOME is a relative path', async () => {
+    await withHome(async (home) => {
+      const bin = fakeBundle(home);
+      process.env.TERSIO_HOME = path.relative(process.cwd(), path.join(home, '.tersio'));
+      mkdirSync(path.dirname(linkPath(home)), { recursive: true });
+      symlinkSync(path.join(home, '.tersio', 'codegraph', 'bundles', `${target}-0.0.1`, 'bin', 'codegraph'), linkPath(home));
+      expect(await linkCodeGraphCli()).toBe('linked');
+      expect(readlinkSync(linkPath(home))).toBe(bin);
+    });
+  });
+
+  test.skipIf(process.platform === 'win32')("leaves a link into the upstream installer's bundles to that installer", async () => {
+    await withHome(async (home) => {
+      fakeBundle(home);
+      mkdirSync(path.dirname(linkPath(home)), { recursive: true });
+      const upstream = path.join(home, '.codegraph', 'bundles', `${target}-0.0.1`, 'bin', 'codegraph');
+      symlinkSync(upstream, linkPath(home));
+      expect(await linkCodeGraphCli()).toBe('kept');
+      expect(readlinkSync(linkPath(home))).toBe(upstream);
+    });
+  });
+
   test.skipIf(process.platform === 'win32')('never replaces a link to a codegraph outside the bundles', async () => {
     await withHome(async () => {
       const home = process.env.HOME!;

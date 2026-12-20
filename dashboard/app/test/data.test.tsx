@@ -1,10 +1,11 @@
 import {afterEach, expect, test, vi} from "vitest"
-import {cleanup, renderHook, waitFor} from "@testing-library/react"
+import {act, cleanup, renderHook, waitFor} from "@testing-library/react"
 import {useFx, useSessionTrace} from "../src/lib/data"
 
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   localStorage.clear()
 })
 
@@ -21,12 +22,38 @@ test("a browser with no saved currency opens in the server's default", async () 
   expect(result.current.money(1)).toBe("€0.92")
 })
 
-test("a refused session read leaves no trace, so the page shows its empty state", async () => {
+test("a currency picked while storage is blocked is not overwritten by the server's default", async () => {
+  const settings = Promise.withResolvers<{ ok: boolean; json: () => Promise<unknown> }>()
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error: "Session file not found." }) })),
+    vi.fn((url: string) =>
+      url === "/settings" ? settings.promise : Promise.resolve({ ok: true, json: async () => ({}) }),
+    ),
   )
+  vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+    throw new Error("blocked")
+  })
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new Error("blocked")
+  })
+  const { result } = renderHook(() => useFx())
+  act(() => result.current.applyCurrency("JPY"))
+  settings.resolve({ ok: true, json: async () => ({ currency: "EUR" }) })
+  await settings.promise
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(result.current.fx.cur).toBe("JPY")
+})
+
+test("a refused session read leaves no trace, so the page shows its empty state", async () => {
+  const answer = Promise.withResolvers<{ ok: boolean; status: number; json: () => Promise<unknown> }>()
+  const fetchMock = vi.fn(() => answer.promise)
+  vi.stubGlobal("fetch", fetchMock)
   const { result } = renderHook(() => useSessionTrace("/gone/session.jsonl"))
+  // The request is in flight: the read has started, and nothing has been decided yet.
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("api/agent/session?file=%2Fgone%2Fsession.jsonl"))
+  expect(result.current.loading).toBe(true)
+  answer.resolve({ ok: false, status: 404, json: async () => ({ ok: false, error: "Session file not found." }) })
   await waitFor(() => expect(result.current.loading).toBe(false))
+  // The refusal's body is not a trace: before the status check it was stored as one.
   expect(result.current.trace).toBeNull()
 })

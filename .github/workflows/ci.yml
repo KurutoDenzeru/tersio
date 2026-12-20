@@ -37,6 +37,7 @@ jobs:
           filters: |
             code:
               - '**'
+              # Root files only: Markdown under extensions/, plugins/ and skills/ ships (rules, commands) and tests read it.
               - '!*.md'
               - '!docs/**'
               - '!LICENSE'

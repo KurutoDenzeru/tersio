@@ -149,6 +149,8 @@ export function claudeLocalPluginFiles(): Record<string, string> {
     [`${CLAUDE_PLUGIN_NAME}/commands/help.md`]: readPackaged('commands/help.md'),
     [`${CLAUDE_PLUGIN_NAME}/commands/update.md`]: readPackaged('commands/update.md'),
   };
+  // The pstack skill comes from extensions/pstack, not from plugins/claude/skills/pstack: that folder holds git
+  // symlinks for the native marketplace (a git clone), and `bun pm pack` drops symlinks. Nothing reads it from the tarball.
   for (const [rel, text] of Object.entries(pstackPluginFiles())) {
     files[`${CLAUDE_PLUGIN_NAME}/skills/pstack/${rel === 'rule.md' ? 'SKILL.md' : rel}`] = text;
   }

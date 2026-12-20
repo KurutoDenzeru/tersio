@@ -1,5 +1,5 @@
 // Data contract mirroring cli/usage.ts; snapshots ride window.__TERSIO_SNAP for file://.
-import {useCallback, useEffect, useState} from "react"
+import {useCallback, useEffect, useRef, useState} from "react"
 import {FX_SNAPSHOT, fxMoney, isCurrencyCode} from "./format"
 import type {
     AgentHeadroom,
@@ -633,6 +633,9 @@ export function useFx(): {
     return { cur, rates, live: false }
   })
 
+  // A pick made on this page, kept apart from localStorage, which may be blocked.
+  const picked = useRef(false)
+
   // No pick saved in this browser: the server's currency (--currency, then the stored setting) stands, so a new port keeps it.
   useEffect(() => {
     if (isFileExport() || typeof fetch !== "function" || savedCurrency()) return
@@ -642,7 +645,7 @@ export function useFx(): {
       .then((d: { currency?: unknown } | null) => {
         const code = d?.currency
         // A pick made while this read was in flight wins.
-        if (!live || typeof code !== "string" || !isCurrencyCode(code) || savedCurrency()) return
+        if (!live || typeof code !== "string" || !isCurrencyCode(code) || picked.current || savedCurrency()) return
         setFx((f) => ({ ...f, cur: code }))
       })
       .catch(() => {
@@ -682,6 +685,7 @@ export function useFx(): {
 
   const applyCurrency = useCallback((code: string) => {
     if (!isCurrencyCode(code)) return
+    picked.current = true
     setFx((f) => ({ ...f, cur: code }))
     try {
       localStorage.setItem("tersio-fx-cur", code)

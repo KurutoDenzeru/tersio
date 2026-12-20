@@ -10,7 +10,8 @@ import { resolveRtkBinary } from '../../extensions/shared/utils.ts';
 const bin = resolveRtkBinary();
 // The fallback list snapshots one rtk release, the one CI installs (.github/workflows/check.yml); another version skips.
 const RTK_CONTRACT = 'rtk 1.4.0';
-const version = bin ? spawnSync(bin, ['--version'], { encoding: 'utf8' }).stdout.trim() : '';
+// Bounded like the production probe: a stalled binary must skip the test, not hang the run before it.
+const version = bin ? spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 5000 }).stdout?.trim() ?? '' : '';
 
 test('without a binary the fallback list stands', () => {
   expect([...eligibleHeads(null)].toSorted()).toEqual([...FALLBACK_ELIGIBLE_HEADS].toSorted());
