@@ -16,6 +16,7 @@ import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {agentStats} from '../../extensions/shared/agent-snapshot.ts';
 
 import {
     appendTrim2Stat,
@@ -198,6 +199,39 @@ test.skipIf(!hasSqlite())('a restore puts a readable snapshot back over the live
     // The snapshot predates the reset marker, so restoring it brings the rows back into view.
     expect(restoreDataBackup(made.name)).toBe(true);
     expect(readAgentStats('all', 'summary').overall.requests).toBe(1);
+  } finally {
+    cleanup();
+  }
+});
+
+// A built snapshot is reused while the store is unchanged, so the due sync has to run before that lookup or new
+// transcript rows never reach a report.
+test.skipIf(!hasSqlite())('a cached snapshot never hides rows a due sync imports', () => {
+  const { cleanup } = sandbox();
+  try {
+    rmSync(usageDbPath(), { force: true });
+    mkdirSync(process.env.TERSIO_SESSIONS_DIR!, { recursive: true });
+    const row = (id: string, ms: number): string =>
+      JSON.stringify({
+        timestamp: new Date(ms).toISOString(),
+        type: 'message',
+        id,
+        message: { role: 'assistant', model: 'm', usage: { input: 10, output: 1 } },
+      });
+    process.env.TERSIO_AGENT_STATS_DB = usageDbPath();
+    const start = Date.UTC(2026, 8, 1, 10);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(start);
+      writeFileSync(path.join(process.env.TERSIO_SESSIONS_DIR!, 'a.jsonl'), `${row('a', start)}\n`, 'utf8');
+      expect(agentStats('all', 'summary').overall.requests).toBe(1);
+      writeFileSync(path.join(process.env.TERSIO_SESSIONS_DIR!, 'b.jsonl'), `${row('b', start + 1000)}\n`, 'utf8');
+      // Past the 60 s sync throttle and the 30 s memo, inside the cache's own age limit.
+      vi.setSystemTime(start + 90_000);
+      expect(agentStats('all', 'summary').overall.requests).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   } finally {
     cleanup();
   }

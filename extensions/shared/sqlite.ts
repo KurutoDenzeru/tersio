@@ -119,7 +119,8 @@ function engine(): Engine | null {
         const d = new DatabaseSync(db);
         try {
           // A failed statement leaves the transaction open, and close() rolls it back.
-          d.exec(`${WRITE_SETUP}BEGIN IMMEDIATE;${sql};COMMIT;`);
+          // The newline keeps a script ending in a `--` comment from swallowing the COMMIT.
+          d.exec(`${WRITE_SETUP}BEGIN IMMEDIATE;${sql}\n;COMMIT;`);
         } finally {
           d.close();
         }
@@ -257,7 +258,7 @@ export function sqliteExec(db: string, sql: string): void {
     e.write(db, sql);
     return;
   }
-  execFileSync('sqlite3', ['-bail', db, `${WRITE_SETUP}BEGIN IMMEDIATE;${sql};COMMIT;`], {
+  execFileSync('sqlite3', ['-bail', db, `${WRITE_SETUP}BEGIN IMMEDIATE;${sql}\n;COMMIT;`], {
     stdio: ['ignore', 'ignore', 'ignore'],
     timeout: TIMEOUT,
   });

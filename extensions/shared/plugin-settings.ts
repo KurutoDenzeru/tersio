@@ -1,6 +1,6 @@
 // One settings file for every host; parse failure reads as {} with per-caller defaults, and every write refuses it.
 
-import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {homeDir, tersioHome} from './utils.ts';
 
@@ -245,7 +245,12 @@ function writeSettingsFile(file: string, value: Record<string, unknown>): void {
   mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.tmp`;
   try {
-    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+    // The replacement keeps the mode of the file it replaces, so a 0600 store is never widened; a new file takes the umask default.
+    const mode = statSync(file, { throwIfNoEntry: false })?.mode;
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, {
+      encoding: 'utf8',
+      ...(mode === undefined ? {} : { mode: mode & 0o777 }),
+    });
     renameSync(temporary, file);
   } catch (error) {
     rmSync(temporary, { force: true });

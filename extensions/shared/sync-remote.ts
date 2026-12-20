@@ -179,12 +179,21 @@ function hmac(key: Buffer | string, data: string): Buffer {
   return createHmac('sha256', key).update(data).digest();
 }
 
+/** A URL path segment as its raw text; a malformed escape (a literal `%` the URL left alone) stays as typed. */
+function decodeSegment(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+}
+
 /** Each path segment is decoded from the URL's own encoding, then encoded once the S3 way, so the slashes stay and spaces stay %20. */
 function canonicalPath(pathname: string): string {
   return pathname
     .split('/')
     .map((part) =>
-      encodeURIComponent(decodeURIComponent(part)).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`),
+      encodeURIComponent(decodeSegment(part)).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`),
     )
     .join('/');
 }

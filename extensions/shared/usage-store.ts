@@ -919,8 +919,7 @@ export function syncUsageDb(): boolean {
     if (
       !push(
         `INSERT INTO files (path, mtime, size) VALUES (${esc(file)},0,${entry.size})` +
-          ` ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime,size=excluded.size;` +
-          `DELETE FROM messages WHERE file_id=(SELECT id FROM files WHERE path=${esc(file)});`,
+          ` ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime,size=excluded.size;`,
       )
     )
       return false;
@@ -929,7 +928,9 @@ export function syncUsageDb(): boolean {
     for (const file of changed) {
       // zstd transcripts are decompressed here; a plain JSONL reads as its own bytes.
       const text = readSessionText(file);
+      // An unreadable transcript keeps the rows it already has; it is retried when the file changes again.
       if (text !== null) {
+        if (!push(`DELETE FROM messages WHERE file_id=(SELECT id FROM files WHERE path=${esc(file)});`)) return false;
         for (const r of parseFile(text, hostOfSessionFile(file), file, agentOfSessionText(text))) {
           if (!push(insertSql(file, r))) return false;
         }

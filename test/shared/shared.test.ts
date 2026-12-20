@@ -378,6 +378,18 @@ function heldConnection(db: string): { exec(sql: string): void; rows(sql: string
   return { exec: (sql) => d.exec(sql), rows: (sql) => d.prepare(sql).all().length, close: () => d.close() };
 }
 
+// A script whose last line is a `--` comment must not comment out the COMMIT the adapter appends.
+test.skipIf(!hasSqlite())('a write script ending in a line comment still commits', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-comment-commit-'));
+  const db = path.join(dir, 'usage.db');
+  try {
+    sqliteExec(db, 'CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1); -- trailing note');
+    expect(sqliteRead(db, 'SELECT count(*) FROM t;').trim()).toBe('1');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // A reader must not block a writer and the write path must not move the store out of WAL: the pragma that flipped the mode made a sync throw after its rows had committed, and guarding it left the store in a mode where the next write never landed.
 test.skipIf(sqliteEngine() !== 'bun' && sqliteEngine() !== 'node')(
   'a write commits while another connection holds a read transaction',
@@ -409,7 +421,7 @@ test.skipIf(sqliteEngine() !== 'bun' && sqliteEngine() !== 'node')(
 
 // Bun's Database.exec skipped a statement still busy at the timeout and ran the rest: a sync chunk ending in COMMIT
 // reported success with none of its rows. Bun is spawned because Vitest's workers run on Node.
-test.skipIf(!hasBun() || !hasSqlite())('a Bun write that cannot take the lock throws and commits nothing', () => {
+test.skipIf(!hasBun() || (sqliteEngine() !== 'bun' && sqliteEngine() !== 'node'))('a Bun write that cannot take the lock throws and commits nothing', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-bun-lock-'));
   const db = path.join(dir, 'usage.db');
   try {

@@ -2,7 +2,7 @@
 // Each case imports the module dynamically on purpose: the pricing and cache modules read the data home at
 // call time and memoize their last answer, so a static import would freeze the first test's directory.
 import { expect, test } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -75,6 +75,47 @@ test('legacy price overrides move into the settings store', async () => {
       prices?: Record<string, unknown>;
     };
     expect(Object.keys(settings.prices ?? {})).toContain('legacy-override-model');
+  });
+});
+// A reset timestamp the old state held is the watermark the usage views read today.
+test('a legacy reset timestamp moves into the usage store instead of being dropped', async () => {
+  await withHome(async (dir) => {
+    const store = await import('../../extensions/shared/cache-store.ts');
+    const state = await import('../../extensions/shared/state.ts');
+    const { sqliteRead } = await import('../../extensions/shared/sqlite.ts');
+    store.cachePut('state', JSON.stringify({ updateSkip: '1.0.0', reset: 1_700_000_000_000 }));
+    // A watermark already in the store stays when it is later.
+    state.readState();
+    expect(sqliteRead(path.join(dir, 'usage.db'), "SELECT v FROM meta WHERE k = 'reset_at';").trim()).toBe(
+      '1700000000000',
+    );
+    store.cachePut('state', JSON.stringify({ reset: 5 }));
+    state.readState();
+    expect(sqliteRead(path.join(dir, 'usage.db'), "SELECT v FROM meta WHERE k = 'reset_at';").trim()).toBe(
+      '1700000000000',
+    );
+  });
+});
+
+// The legacy copy is the only one until every key is stored, and a row a later writer made is newer than it.
+test('the legacy state row survives a failed split and never overwrites a newer key', async () => {
+  await withHome(async () => {
+    const store = await import('../../extensions/shared/cache-store.ts');
+    const state = await import('../../extensions/shared/state.ts');
+    store.cachePut('state', JSON.stringify({ updateSkip: '1.0.0', diag: 'old' }));
+    store.cachePut('state.diag', JSON.stringify('new'));
+    state.readState();
+    expect(store.cacheGet('state'), 'split done: legacy row removed').toBe(null);
+    expect(state.readState()).toEqual({ updateSkip: '1.0.0', diag: 'new' });
+  });
+  await withHome(async (dir) => {
+    const store = await import('../../extensions/shared/cache-store.ts');
+    const state = await import('../../extensions/shared/state.ts');
+    // A directory where the store belongs: every write fails, so the legacy copy has to stay.
+    mkdirSync(path.join(dir, 'usage.db'));
+    store.cachePut('state', JSON.stringify({ updateSkip: '1.0.0' }));
+    state.readState();
+    expect(store.cacheGet('state')).toBe(JSON.stringify({ updateSkip: '1.0.0' }));
   });
 });
 // One JSON row held every state key, so two processes patching different keys overwrote each other's write.

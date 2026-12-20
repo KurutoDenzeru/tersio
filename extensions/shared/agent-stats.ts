@@ -639,6 +639,7 @@ function readStatsDb(
   parts: Set<string>,
   offset = 0,
   folder = COL.folder,
+  resetFloor = 0,
 ): Partial<AgentStats> {
   const where = rangeWhere(cutoff, COL.timestamp);
   const errorWhere = `WHERE ${COL.stopReason} = 'error'${cutoff > 0 ? ` AND ${COL.timestamp} >= ${Math.floor(cutoff)}` : ''}`;
@@ -690,9 +691,9 @@ function readStatsDb(
       .map(([name, sql]) => [name, sql] as [string, string]),
   );
 
-  // Models and tools are keyed by root, so a child outside the window still folds into its session.
-  const traceModels = readTraceModels(db);
-  const traceTools = readTraceToolCounts(db);
+  // Models and tools are keyed by root, so a child outside the window still folds into its session; only a reset cuts them.
+  const traceModels = readTraceModels(db, resetFloor);
+  const traceTools = readTraceToolCounts(db, resetFloor);
   const traces = foldTraces(
     (out.get('traces') ?? []).map((r) => {
       // Both readers are keyed by root, so every file of a session reads the session's totals.
@@ -942,14 +943,14 @@ function readToolSeries(db: string, cutoff: number, bucketMs: number): Partial<A
   };
 }
 
-/** Tool calls per root session, with every child transcript folded in. */
-function readTraceToolCounts(db: string): Map<string, number> {
+/** Tool calls per root session, with every child transcript folded in. Rows before the reset watermark stay out. */
+function readTraceToolCounts(db: string, resetFloor: number): Map<string, number> {
   const counts = new Map<string, number>();
   try {
     const names = `CASE WHEN m.tools LIKE '[%' THEN m.tools ELSE '[]' END`;
     const out = sqliteScript(
       db,
-      `SELECT ${COL.session}, COUNT(*) FROM ${SOURCE}, json_each(${names}) te GROUP BY 1;\n`,
+      `SELECT ${COL.session}, COUNT(*) FROM ${SOURCE}, json_each(${names}) te ${rangeWhere(resetFloor, COL.timestamp)} GROUP BY 1;\n`,
     );
     for (const line of out.split('\n')) {
       if (!line.trim()) continue;
@@ -964,11 +965,14 @@ function readTraceToolCounts(db: string): Map<string, number> {
   return counts;
 }
 
-/** Distinct models per root session, with every child transcript folded in. */
-function readTraceModels(db: string): Map<string, string[]> {
+/** Distinct models per root session, with every child transcript folded in. Rows before the reset watermark stay out. */
+function readTraceModels(db: string, resetFloor: number): Map<string, string[]> {
   const models = new Map<string, Set<string>>();
   try {
-    const out = sqliteScript(db, `SELECT ${COL.session}, ${COL.model} FROM ${SOURCE} GROUP BY 1, 2;\n`);
+    const out = sqliteScript(
+      db,
+      `SELECT ${COL.session}, ${COL.model} FROM ${SOURCE} ${rangeWhere(resetFloor, COL.timestamp)} GROUP BY 1, 2;\n`,
+    );
     for (const line of out.split('\n')) {
       if (!line.trim()) continue;
       const [file, model] = line.split('\t');
@@ -2228,7 +2232,8 @@ export function readAgentStats(
   }
 
   // A reset hides the rows before it from every usage figure. Quota windows and rtk are their own stores and keep the range.
-  const since = Math.max(cutoff, resetAt(db));
+  const reset = resetAt(db);
+  const since = Math.max(cutoff, reset);
   // The bucket width depends on the span, so the bounds come first.
   const bounds = readBlocks(db, [
     [
@@ -2239,7 +2244,7 @@ export function readAgentStats(
   const [firstTs, lastTs] = bounds.get('bounds')?.[0] ?? [];
   stats.bucketMs = bucketSize(range, numOrNull(firstTs), numOrNull(lastTs));
 
-  Object.assign(stats, readStatsDb(db, since, stats.bucketMs, parts, offset, folderExpr(cols.has('cwd'))));
+  Object.assign(stats, readStatsDb(db, since, stats.bucketMs, parts, offset, folderExpr(cols.has('cwd')), reset));
   if (parts.has('seriesByProvider')) stats.seriesByProvider = readProviderSeries(db, since, stats.bucketMs);
   if (parts.has('modelSeries')) stats.modelSeries = readModelSeries(db, since, stats.bucketMs);
   if (parts.has('modelPerformance')) stats.modelPerformance = readModelPerformance(db, since, stats.bucketMs);

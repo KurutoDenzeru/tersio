@@ -179,6 +179,24 @@ describe.skipIf(!hasSqlite())('agent stats provider quota', () => {
     expect(stats.recent.map((row) => row.entryId)).toEqual(['after-reset']);
   });
 
+  // A session's models and tool calls are session-wide, but the part from before a reset is hidden like every other row.
+  test('a trace after the reset watermark lists only the models and tools used since', () => {
+    const now = Date.now();
+    const session = sessionPath(dir, '-project', 'session.jsonl');
+    const statsDb = writeUsageStore(path.join(dir, 'usage.db'), {
+      messages: [
+        { session, entry: 'old', model: 'old-model', ts: now - 50 * MINUTE, input: 100, tools: ['read', 'shell'] },
+        { session, entry: 'new', model: 'new-model', ts: now - 10 * MINUTE, input: 7, tools: ['read'] },
+      ],
+    });
+    sqliteExec(statsDb, `INSERT INTO meta (k, v) VALUES ('reset_at', ${now - 30 * MINUTE});`);
+
+    const [trace] = readAgentStats('1h', 'traces', now).traces;
+
+    expect(trace.models).toEqual(['new-model']);
+    expect(trace.toolCalls).toBe(1);
+  });
+
   // Codex stores its error body as written; a newline in it split one request into two rows, the second with no host.
   test('a multi-line error note stays one request row', () => {
     const now = Date.now();

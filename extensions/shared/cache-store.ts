@@ -18,7 +18,8 @@ const memory = new Map<string, Map<string, string>>();
 /** Tables created this process; a read must not take a write lock just to re-assert its own schema. */
 const ready = new Set<string>();
 
-function dbFile(): string {
+/** The ledger file the cache rows live in; the usage store opens the same file. */
+export function dbFile(): string {
   return path.join(tersioHome(), 'usage.db');
 }
 

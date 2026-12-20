@@ -256,4 +256,18 @@ describe('S3 signing', () => {
       headers.authorization.endsWith('Signature=17dc1bea7594b2bab596aa7ae3f5c5942e2ff33e90076715c3caab453d2023c0'),
     ).toBe(true);
   });
+
+  // A prefix typed with a bare `%` stays in the URL as typed; it must sign as `%25`, not throw before the request.
+  test('a literal percent in the path signs like its escaped form', () => {
+    const sign = (url: string): string =>
+      sigV4(
+        'GET',
+        new URL(url),
+        Buffer.alloc(0),
+        { region: 'us-east-1', accessKey: 'k', secret: 's' },
+        {},
+        new Date('2026-01-01T00:00:00Z'),
+      ).authorization;
+    expect(sign('https://b.s3.amazonaws.com/50%/a.tsb')).toBe(sign('https://b.s3.amazonaws.com/50%25/a.tsb'));
+  });
 });
