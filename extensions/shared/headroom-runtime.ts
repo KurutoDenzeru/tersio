@@ -1,22 +1,22 @@
 // Headroom's runtime, not its configuration. A durable switch points an agent at the local proxy,
-import type { ChildProcess } from 'node:child_process';
+import type {ChildProcess} from 'node:child_process';
 // so the proxy has to answer before the switch is written; otherwise the agent talks to a dead port.
-import { execFileSync, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {execFileSync, spawn} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import type { HeadroomUpstreams } from './headroom-proxy.ts';
+import type {HeadroomUpstreams} from './headroom-proxy.ts';
 import {
-  HEADROOM_UPSTREAM_ENV,
-  HEADROOM_UPSTREAM_FLAG,
-  headroomProxyPort,
-  headroomProxyUrl,
-  ompRoutedModelsFiles,
-  UPSTREAM_DIALECTS,
-  upstreamEntries,
-  upstreamMismatches,
+    HEADROOM_UPSTREAM_ENV,
+    HEADROOM_UPSTREAM_FLAG,
+    headroomProxyPort,
+    headroomProxyUrl,
+    ompRoutedModelsFiles,
+    UPSTREAM_DIALECTS,
+    upstreamEntries,
+    upstreamMismatches,
 } from './headroom-proxy.ts';
-import { homeDir, tersioHome } from './utils.ts';
+import {homeDir, tersioHome} from './utils.ts';
 
 export { headroomProxyPort, headroomProxyUrl };
 

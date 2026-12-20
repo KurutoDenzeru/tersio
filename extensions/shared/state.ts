@@ -73,8 +73,8 @@ function moveReset(value: unknown): boolean {
     sqliteExec(
       db,
       `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);` +
-      `INSERT INTO meta (k, v) VALUES ('reset_at', ${Math.floor(value)})` +
-      ` ON CONFLICT(k) DO UPDATE SET v = MAX(CAST(v AS INTEGER), CAST(excluded.v AS INTEGER));`,
+        `INSERT INTO meta (k, v) VALUES ('reset_at', ${Math.floor(value)})` +
+        ` ON CONFLICT(k) DO UPDATE SET v = MAX(CAST(v AS INTEGER), CAST(excluded.v AS INTEGER));`,
     );
     return true;
   } catch {

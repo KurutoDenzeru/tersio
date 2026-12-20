@@ -1,9 +1,9 @@
 // Machine caches live inside the usage ledger, beside the data they describe, so the data home keeps its loose files for user config and human reports.
-import { mkdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import {mkdirSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import path from 'node:path';
-import { tersioDataPath } from './utils.ts';
-import { sqliteAvailable, sqliteExec, sqliteRead } from './sqlite.ts';
+import {tersioDataPath} from './utils.ts';
+import {sqliteAvailable, sqliteExec, sqliteRead} from './sqlite.ts';
 
 /** zlib costs about 8MB of resident memory on bun, so a process that never caches never pays for it. */
 let zlibModule: typeof import('node:zlib') | null = null;
@@ -61,7 +61,7 @@ function ensure(file: string): boolean {
   if (!sqliteAvailable()) return false;
   try {
     // A fresh machine has no data home yet; SQLite will not create the folder.
-    mkdirSync(path.dirname(file), { recursive: true });
+    mkdirSync(path.dirname(file), {recursive: true});
     sqliteExec(
       file,
       'CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);',
