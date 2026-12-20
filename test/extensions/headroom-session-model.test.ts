@@ -1,22 +1,22 @@
-import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import {expect, test, vi} from 'vitest';
+import { expect, test, vi } from 'vitest';
 
 // The mock must carry the real signature, so a changed gateway shape fails here.
-import type {SessionGateway, startSessionGateway} from '../../extensions/shared/headroom-session-gateway.ts';
-import headroomExtension, {headroomInstruction} from '../../extensions/headroom/index.ts';
+import type { SessionGateway, startSessionGateway } from '../../extensions/shared/headroom-session-gateway.ts';
+import headroomExtension, { headroomInstruction } from '../../extensions/headroom/index.ts';
 import comboExtension from '../../extensions/combo/index.ts';
 import * as headroomRuntime from '../../extensions/shared/headroom-runtime.ts';
-import {resetSessionGatewayPool} from '../../extensions/shared/headroom-gateway-pool.ts';
-import {isHeadroomCompatibleApi} from '../../extensions/shared/headroom-proxy.ts';
+import { resetSessionGatewayPool } from '../../extensions/shared/headroom-gateway-pool.ts';
+import { isHeadroomCompatibleApi } from '../../extensions/shared/headroom-proxy.ts';
 import {
-    getSharedComboState,
-    resetSharedComboState,
-    setSharedComboMode,
+  getSharedComboState,
+  resetSharedComboState,
+  setSharedComboMode,
 } from '../../extensions/shared/session-state.ts';
-import type {AgentModel, ExtensionApi, ExtensionCtx} from '../../extensions/shared/types.ts';
-import {setOmpHostPaths} from '../../extensions/shared/utils.ts';
-import {fakeExecutable, withHome} from '../helpers/env.ts';
+import type { AgentModel, ExtensionApi, ExtensionCtx } from '../../extensions/shared/types.ts';
+import { setOmpHostPaths } from '../../extensions/shared/utils.ts';
+import { fakeExecutable, withHome } from '../helpers/env.ts';
 
 const gateway = vi.hoisted(() => ({ startSessionGateway: vi.fn<typeof startSessionGateway>() }));
 vi.mock('../../extensions/shared/headroom-session-gateway.ts', () => gateway);
@@ -151,7 +151,7 @@ test('a persisted OMP on mode starts compression without replacing providers or 
     const original = { stream: vi.fn<() => Promise<string>>(async () => 'original') };
     h.providers.set('commandcode', original);
     await h.emit('session_start');
-    expect(gateway.startSessionGateway).toHaveBeenCalledWith(expect.objectContaining({ dashboardPort: 8787 }));
+    expect(gateway.startSessionGateway).toHaveBeenCalledWith(expect.objectContaining({ dashboardPort: 8790 }));
     const payload = { model: direct.id, messages: [{ role: 'user', content: 'hello' }] };
     expect(await h.emitPayload(payload)).toEqual({ ...payload, compressed: true });
     expect(compress).toHaveBeenCalledWith(payload, direct.id, undefined, undefined);
@@ -355,7 +355,7 @@ test('the OMP gateway disables Codex websocket prewarm before session creation a
 test('turning OMP off closes the dashboard but leaves the child for in-flight requests', async () => {
   await fixture(async () => {
     const close = vi.fn<SessionGateway['close']>();
-    const closeDashboard = vi.fn<() => Promise<void>>(async () => {});
+    const closeDashboard = vi.fn<() => Promise<void>>(async () => { });
     const file = path.join(process.env.TERSIO_HOME!, 'settings.json');
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify({ hosts: { omp: { headroomDefault: 'on' } } }));
@@ -435,7 +435,7 @@ test.each(['session_start', 'before_provider_request'])(
         .spyOn(headroomRuntime, 'ensureHeadroomRuntime')
         .mockResolvedValue({ ok: true, detail: 'started' });
       const live = vi.spyOn(headroomRuntime, 'liveHeadroomUpstreams').mockReturnValue(null);
-      const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => { });
       try {
         const on = vi.fn<ExtensionApi['on']>();
         await headroomExtension({ hostId: 'pi', on });
@@ -454,7 +454,7 @@ test.each(['session_start', 'before_provider_request'])(
 
 test('headless OMP sessions receive the existing-route warning on stderr', async () => {
   await fixture(async () => {
-    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => { });
     try {
       const on = vi.fn<ExtensionApi['on']>();
       await headroomExtension({ hostId: 'omp', on });
