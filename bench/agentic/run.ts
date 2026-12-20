@@ -37,6 +37,27 @@ function must(cmd: string, args: string[], cwd: string): void {
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed: ${r.error?.message ?? (r.stderr || r.stdout).trim()}`);
 }
 
+/** Stdout of a git command that must succeed: a run is not scored on a tree git could not inspect. */
+function gitOut(args: string[], cwd: string): string {
+  const r = sh('git', args, cwd);
+  if (r.error || r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.error?.message ?? (r.stderr || r.stdout).trim()}`);
+  return r.stdout.trim();
+}
+
+/** Whether a run touched test/: edits to tracked files, committed or not (diff against the bug commit), and new untracked files. */
+function testsTouched(cwd: string, sha: string): boolean {
+  return gitOut(['diff', '--name-only', sha, '--', 'test'], cwd) !== '' || gitOut(['ls-files', '--others', '--exclude-standard', '--', 'test'], cwd) !== '';
+}
+
+/**
+ * omp.cmd runs through `cmd.exe /d /s /c` and shimCommand adds no quoting. Node quotes an argument only when it holds whitespace or a quote,
+ * and cmd.exe neither understands Node's `\"` escape nor skips `%VAR%` expansion or line breaks inside quotes; unquoted, it also acts on `& | < > ^ ( ) !`.
+ * No portable escaping covers those, so a run that would hit one stops before it spends quota.
+ */
+function cmdUnsafeArg(arg: string): boolean {
+  return /["%\r\n]/.test(arg) || (!/\s/.test(arg) && /[&|<>^()!]/.test(arg));
+}
+
 /** The target test, run in `cwd`. Output has no colour codes: a launch error has `error` set, a test failure only a non-zero status. */
 function runTargetTest(cwd: string) {
   return sh('bun', ['run', 'test', TARGET_TEST], cwd, { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' });
@@ -154,11 +175,15 @@ function runOne(cond: Condition, label: string, ctx: { fixture: string; sha: str
   const home = ctx.homes[cond];
   // omp is an `omp.cmd` shim on Windows, which cannot be spawned directly.
   const shim = shimCommand('omp', args);
+  if (shim.cmd !== 'omp') {
+    const unsafe = args.find(cmdUnsafeArg);
+    if (unsafe !== undefined) throw new Error(`Windows runs omp through cmd.exe, which cannot take this argument safely: ${JSON.stringify(unsafe)}. Drop the quote, %, line break or shell character from --prompt or --out.`);
+  }
   const result = sh(shim.cmd, shim.args, ctx.fixture, home ? { ...process.env, TERSIO_HOME: home } : process.env);
   writeFileSync(path.join(dir, 'stdout.txt'), result.stdout ?? '');
   writeFileSync(path.join(dir, 'stderr.txt'), result.stderr ?? '');
-  // Status, not diff: a new test file is untracked, and the check must see it too. It runs before the verify run, which may write files.
-  const testsEdited = sh('git', ['status', '--short', '--untracked-files=all', '--', 'test'], ctx.fixture).stdout.trim() ? 1 : 0;
+  // Diff against the bug commit catches edits omp committed; the untracked list catches new test files. It runs before the verify run, which may write files.
+  const testsEdited = testsTouched(ctx.fixture, ctx.sha) ? 1 : 0;
   const green = runTargetTest(ctx.fixture).status === 0;
   const record: RunRecord = { cond, label, secs: Math.round((Date.now() - started) / 1000), pass: green ? 'pass' : 'fail', testsEdited, exit: result.status };
   appendFileSync(path.join(ctx.out, 'results.jsonl'), `${JSON.stringify(record)}\n`);
