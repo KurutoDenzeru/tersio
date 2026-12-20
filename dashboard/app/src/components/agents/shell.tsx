@@ -32,8 +32,6 @@ import {NAV, NAV_ITEMS} from "./nav"
 import {OMP_SESSION_ONLY_DISCLOSURE} from "./pipeline-model"
 import brandLogo from "@/assets/brand.webp"
 
-export const DEFAULT_RANGE: AgentRange = "24h"
-
 /** The rail's drag handle; browser storage bridges a reload, tersio settings bridge a new port. */
 const SIDEBAR_WIDTH_KEY = "tersio-sidebar-width"
 const SIDEBAR_OPEN_KEY = "tersio-sidebar-open"

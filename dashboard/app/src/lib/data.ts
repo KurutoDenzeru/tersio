@@ -46,25 +46,6 @@ export type {
 export type AgentRange = RangeKey
 export type RtkVerbRow = RtkRow
 
-export interface RecentRequestRow {
-  m: string
-  i: number
-  o: number
-  t: number
-  d?: number
-  /** Which agent ran the session: pi, agent, opencode. */
-  h?: string
-  cr?: number
-  cw?: number
-  usd?: number
-  st: "completed" | "aborted" | "error"
-  code?: number
-  note?: string
-  est: number
-  /** Message id when the host provides one. */
-  id?: string
-}
-
 export interface RtkGain {
   commands: number
   input: number
@@ -81,12 +62,6 @@ export interface RtkAdoption {
   rtkCalls: number
   missedCalls: number
   adoptionPct: number
-}
-
-export interface RtkRecallDiagnostics {
-  mode: "sqlite" | "tee" | "disabled" | "unknown"
-  entries: number
-  available: boolean
 }
 
 export const AGENT_RANGES: readonly AgentRange[] = ["1h", "24h", "7d", "30d", "90d", "all"]
@@ -351,7 +326,7 @@ export interface HeadroomRouteState {
   endpoint?: string
   /** The port every routed agent points at. */
   port?: number
-  /** Where the OMP session bridge serves its dashboard when the durable proxy holds the shared port; null while none answers. */
+  /** Where the OMP session bridge serves its dashboard; null while none answers. */
   sessionBridgePort?: number | null
   /** Who compresses LiteLLM-provider models; native models are never part of this decision. */
   litellm?: LitellmCompressionState
@@ -615,6 +590,8 @@ export function isFileExport(): boolean {
 
 async function getJSON<T>(path: string): Promise<T> {
   const res = await fetch(path)
+  // A refusal (404 for a gone session, 403 outside the session folders) is not data.
+  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`)
   return (await res.json()) as T
 }
 
@@ -624,7 +601,17 @@ export interface FxState {
   live: boolean
 }
 
-export function useFx(serverDefault?: string | null): {
+/** The currency this browser picked, or null when it never picked one or storage is blocked. */
+function savedCurrency(): string | null {
+  try {
+    const saved = localStorage.getItem("tersio-fx-cur")
+    return saved && isCurrencyCode(saved) ? saved : null
+  } catch {
+    return null
+  }
+}
+
+export function useFx(): {
   fx: FxState
   money: (v: number) => string
   applyCurrency: (code: string) => void
@@ -634,8 +621,8 @@ export function useFx(serverDefault?: string | null): {
     let cur = snap()?.currency ?? "USD"
     let rates = { ...FX_SNAPSHOT }
     try {
-      const saved = localStorage.getItem("tersio-fx-cur")
-      if (saved && isCurrencyCode(saved)) cur = saved
+      const saved = savedCurrency()
+      if (saved) cur = saved
       const savedFx = JSON.parse(localStorage.getItem("tersio-fx") ?? "null") as {
         rates?: Record<string, number>
       } | null
@@ -643,9 +630,28 @@ export function useFx(serverDefault?: string | null): {
     } catch {
       // Private mode: snapshot defaults stand.
     }
-    if (cur === "USD" && serverDefault && isCurrencyCode(serverDefault)) cur = serverDefault
     return { cur, rates, live: false }
   })
+
+  // No pick saved in this browser: the server's currency (--currency, then the stored setting) stands, so a new port keeps it.
+  useEffect(() => {
+    if (isFileExport() || typeof fetch !== "function" || savedCurrency()) return
+    let live = true
+    fetch("/settings")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d: { currency?: unknown } | null) => {
+        const code = d?.currency
+        // A pick made while this read was in flight wins.
+        if (!live || typeof code !== "string" || !isCurrencyCode(code) || savedCurrency()) return
+        setFx((f) => ({ ...f, cur: code }))
+      })
+      .catch(() => {
+        // No server answer: the currency shown stays.
+      })
+    return () => {
+      live = false
+    }
+  }, [])
 
   useEffect(() => {
     if (typeof fetch !== "function" || typeof AbortController === "undefined") return
@@ -724,15 +730,6 @@ export async function postDoctorFix(): Promise<{ ok: boolean; failed: string[] }
     return (await res.json()) as { ok: boolean; failed: string[] }
   } catch {
     return null
-  }
-}
-
-export async function postReset(): Promise<boolean> {
-  try {
-    const res = await fetch("reset", { method: "POST" })
-    return res.ok
-  } catch {
-    return false
   }
 }
 

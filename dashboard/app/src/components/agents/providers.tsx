@@ -554,7 +554,7 @@ function PeakHoursCard({
     const hasData = shown.some((name) => perHour[name][peak] > 0)
     const rows = Array.from({ length: 24 }, (_, hour) => {
       const row: Record<string, number> = { hour }
-      for (const name of shown) row[name] = perHour[name][hour]
+      for (const [i, name] of shown.entries()) row[`p${i}`] = perHour[name][hour]
       return row
     })
     return { rows, output, requests, peak, hasData, perHour }
@@ -562,8 +562,8 @@ function PeakHoursCard({
 
   const spec = useMemo<SeriesSpec[]>(
     () =>
-      shown.map((name) => ({
-        key: name,
+      shown.map((name, i) => ({
+        key: `p${i}`,
         label: name,
         color: colors.get(name) ?? providerColor(name),
         value: hours.perHour[name]?.reduce((total, v) => total + v, 0) ?? 0,
@@ -607,7 +607,7 @@ function PeakHoursCard({
       {spec.length > 1 && <Legend items={spec} className="mt-3" valueFmt={fmtShort} />}
       <p className="mono mt-2 text-[11px] text-dim">
         {hours.hasData
-          ? `Peak hour: ${fmt(shown.reduce((acc, name) => acc + hours.rows[hours.peak][name], 0))} tokens, ${fmt(hours.output[hours.peak])} output across ${fmt(hours.requests[hours.peak])} requests.`
+          ? `Peak hour: ${fmt(shown.reduce((acc, name) => acc + hours.perHour[name][hours.peak], 0))} tokens, ${fmt(hours.output[hours.peak])} output across ${fmt(hours.requests[hours.peak])} requests.`
           : "No activity in this range."}
       </p>
     </Card>
