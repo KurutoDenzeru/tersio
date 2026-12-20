@@ -252,9 +252,13 @@ function fakeCodemode(crashOnCall = false, muteCalls = false) {
           }
           const result = message.method === 'initialize'
             ? {}
-            : { content: [{ text: message.params?.name === 'codemode_execute'
+            : {
+              content: [{
+                text: message.params?.name === 'codemode_execute'
               ? JSON.stringify({ result: 'trimmed' })
-              : 'recovered' }] };
+                  : 'recovered'
+              }]
+            };
           queueMicrotask(() => stdout.write(`${JSON.stringify({ id: message.id, result })}\n`));
         }
         callback();
@@ -275,7 +279,10 @@ async function waitForWrite(
   index: number,
   fragment: string,
 ): Promise<void> {
-  for (let i = 0; i < 200; i++) {
+  // A deadline, not a loop count: hashing and spawning do real file I/O, which a slow runner takes far more than 200 ticks for.
+  // setImmediate on purpose: some tests fake setTimeout, and the immediate queue still lets pending I/O complete between turns.
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
     if (processes[index]?.writes.some((line) => line.includes(fragment))) return;
     await yieldEventLoop();
   }
