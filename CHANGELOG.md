@@ -25,7 +25,6 @@
 - **A failing `rtk rewrite` no longer blocks your command.** A timeout, crash or unexpected exit code leaves the bash command as typed. Only rtk's explicit deny (exit 2) blocks, and a missing rtk binary still does.
 - **The dashboard no longer crashes or leaks files.** A malformed `%` in the session `file` parameter answers 404 instead of throwing. The session and entry routes read only files inside the agent session folders; any other path gets 403, symlinks included. A missing session file is now a 404. `/health` reports the `TERSIO_HOME` you set.
 - **Old plugin dependencies are really dropped.** `tersio install` removed `tersio-omp` and `oh-my-pi-token-saver` from the plugin's `package.json` only in memory when the version was already current; it now saves the change.
-- **Usage sync sees every agent.** The 2,000-file cap on session logs applies per folder, so a busy omp folder no longer hides Codex and Claude sessions.
 - **`tersio upstream --md` reports a write failure** and exits 1 instead of printing a report path that was never written.
 - **Usage reports pick up new transcripts again.** A cached snapshot no longer hides rows from a due sync, and cached time ranges expire after five minutes.
 - **A state migration no longer loses keys.** The old `state` row or file is removed only after every key is stored, and an older reset timestamp moves into the usage store instead of being dropped.
@@ -44,6 +43,21 @@
 - **Saving the sync target keeps your passphrase.** A blank passphrase field used to erase the saved one, so the next backup failed and earlier backups could not be opened without retyping it. Blank now keeps it, like the other secrets.
 - **MCP cancel works.** Cancelling a slow `tersio_codegraph` or `tersio_headroom` call now stops it at once instead of waiting until it finished. A cancel names only the request with the same id type: `1` and `"1"` are different requests.
 - **Dashboard `/export` links no longer hang**; they open the dashboard. `/health` runs each tool's `--version` once, so it answers about half a second faster with Headroom installed.
+- **A malformed `settings.json` is refused, never replaced**, and a save changes only the keys you chose.
+- **Uninstalling one agent keeps the other agents' settings**, and declining an uninstall changes nothing.
+- **Backups no longer copy omp's login database**, and every snapshot is readable only by you. A restore never touches that database.
+- **Headroom keeps each agent's own upstream across restarts**, and refuses to start when two agents need different ones.
+- **Install and doctor delete only files Tersio shipped.**
+- **Codex hooks and OMP plugins from other tools survive** a malformed file or a shared hook group.
+- **DeepSeek Harness runs `rtk_run` in the session directory**, not in your home.
+- **Claude's RTK hook follows the resolved setting**, including `inherit` and `doctor --fix`.
+- **Claude and Codex usage is counted once per response.** The next sync re-reads transcripts, so totals can drop.
+- **Retention holds** when an old session grows, and transcripts past the first 2,000 are counted.
+- **`tersio update` from a source checkout installs nothing** and says how to update.
+- **OpenCode sessions keep their own modes**, and a finished subagent no longer stops CodeGraph for its parent.
+- **OpenCode and DeepSeek Harness installs fail loudly** when nothing was mounted.
+- **Trim-2 and the OpenCode hooks work on Node 20.**
+- **Dashboard cost shares are right for totals under $1.**
 
 ## v2.25.30
 

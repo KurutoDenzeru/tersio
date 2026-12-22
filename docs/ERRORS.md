@@ -22,6 +22,7 @@ Reviewed 2026-10-11. Each entry below is resolved in the repo, so its log entry 
 | A type-import split dropped an existing type import | `bun run build` runs `tsc`, and `bun run verify` runs the build, so a dropped name fails the build |
 | Two edits rewrote a span they only half re-emitted | the same `tsc` step; the half-rewritten interface and the dropped field are compile errors |
 | Backticks nested inside a template-literal code generator | the generator is gone; no tracked script writes markdown from a template literal |
+| The linked-checkout guard looked only at a symlinked bin, so an update started from the dashboard could still install globally | update.test.ts asserts that a checkout entry is recognised without a symlink, and dashboard-update.test.ts that apply refuses one |
 
 ## 2026-11-03 — A probe command changed the user's agent model
 **What happened:** to prove a switcher rewrites `~/.pi/agent/models.json`, I ran `magpie pi <model>`. The switcher read that as "take magpie out" and set Pi's `defaultProvider` to `commandcode`, so the route I had just installed read as bypassed.

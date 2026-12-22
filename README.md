@@ -220,7 +220,7 @@ Shared, and identical for every host:
 
 The installer writes `<file>.bak` before it replaces a source. `tersio doctor --fix extensions` restores a damaged tree, and `doctor --fix registrations` drops retired or duplicate `config.yml` entries.
 
-Settings → **Data** holds snapshots, the backup schedule, retention (7 days to Forever; older usage rows drop on the next sync; transcripts stay), and Reset behind Advanced. Restore saves the current state first, then copies the snapshot over the live files; delete never touches live data. Both ask first, name what they change, and leave files outside the snapshot untouched. Reset confirms, clears the usage ledger, Trim-2 metrics, and RTK rows, hides the summary, and keeps transcripts, RTK history, and prices.
+Settings → **Data** holds snapshots, the backup schedule, retention (7 days to Forever; older usage rows drop on the next sync; transcripts stay), and Reset behind Advanced. Restore saves the current state first, then copies the snapshot over the live files; delete never touches live data. Snapshots leave out omp's login database, and a restore never touches it. Both ask first, name what they change, and leave files outside the snapshot untouched. Reset confirms, clears the usage ledger, Trim-2 metrics, and RTK rows, hides the summary, and keeps transcripts, RTK history, and prices.
 
 Active modes reassert after Ponytail's prompt block on every top-level turn, including after history compaction.
 
