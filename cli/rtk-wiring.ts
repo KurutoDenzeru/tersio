@@ -2,7 +2,7 @@
 import {existsSync, promises as fs} from 'node:fs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
-import {ompAgentDir, piAgentDir, pigAgentDir, shimCommand} from '../extensions/shared/utils.ts';
+import {ompAgentDir, piAgentDir, pigAgentDir, shimCommand, withResolvers} from '../extensions/shared/utils.ts';
 import type {HostId} from '../extensions/shared/host-caps.ts';
 import {hostCap} from '../extensions/shared/host-caps.ts';
 
@@ -21,7 +21,7 @@ function shortError(e: unknown): string {
 }
 
 function run(cmd: string, args: string[], timeout: number): Promise<void> {
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const { promise, resolve, reject } = withResolvers<void>();
   const shim = shimCommand(cmd, args);
   execFile(shim.cmd, shim.args, { timeout, encoding: 'utf8' }, (err, _stdout, stderr) => {
     if (err) {

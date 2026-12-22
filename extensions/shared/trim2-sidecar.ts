@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 
-import {httpsDownload, tersioHome} from './utils.ts';
+import {httpsDownload, tersioHome, withResolvers} from './utils.ts';
 
 /** Kept in step with CAVEMAN_PIN in cli/upstream.ts by hand; update TRIM2_DIGESTS with the pin. */
 export const TRIM2_PIN = 'v5.1.0';
@@ -215,7 +215,7 @@ class CodemodeClient {
     if (!proc?.stdin?.writable) return Promise.reject(new Error('codemode not running'));
     const id = this.nextId++;
     const line = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
-    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    const { promise, resolve, reject } = withResolvers<unknown>();
     const timer = setTimeout(() => {
       const error = new Error('codemode call timed out');
       if (this.proc === proc) {
