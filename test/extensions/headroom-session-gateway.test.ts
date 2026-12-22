@@ -436,13 +436,33 @@ test('dashboard exposes only read-only routes and a second session keeps its pri
   });
   expect(second.ok, second.detail).toBe(true);
   cleanup.push(() => second.gateway!.close());
-  expect(second.warning).toContain('dashboard may show another session');
+  expect(second.warning, 'a sibling Tersio session holding the port is normal').toBeUndefined();
   expect(await second.gateway!.compress({ messages: [] }, 'model')).toEqual({ messages: [] });
   await first.gateway!.closeDashboard!();
   expect(await second.gateway!.openDashboard!()).toBeUndefined();
   expect((await fetch(`${url}/stats`)).status).toBe(200);
   await second.gateway!.closeDashboard!();
   expect(await first.gateway!.openDashboard!()).toBeUndefined();
+});
+
+test('a foreign program on the dashboard port is reported, and compression still works', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tersio-gateway-foreign-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const stranger = net.createServer((socket) => socket.end('HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n'));
+  const { promise: listening, resolve } = Promise.withResolvers<void>();
+  stranger.listen(0, '127.0.0.1', resolve);
+  await listening;
+  cleanup.push(() => void stranger.close());
+  const started = await startSessionGateway({
+    bin: fakeHeadroom(dir),
+    dashboardPort: (stranger.address() as net.AddressInfo).port,
+    ownershipCheck: async () => 'owned',
+    readyTimeoutMs: 8_000,
+  });
+  expect(started.ok, started.detail).toBe(true);
+  cleanup.push(() => started.gateway!.close());
+  expect(started.warning).toContain('is taken by another program');
+  expect(await started.gateway!.compress({ messages: [] }, 'model')).toEqual({ messages: [] });
 });
 
 test('Linux ownership rejects missing and ambiguous tuples', async () => {

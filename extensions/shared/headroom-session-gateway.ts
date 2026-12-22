@@ -12,6 +12,7 @@ import { withResolvers } from './utils.ts';
 import {
   reapSessionGatewayOrphans,
   registerSessionGatewayChild,
+  tersioBridgeOn,
   unregisterSessionGatewayChild,
 } from './headroom-runtime.ts';
 
@@ -710,7 +711,9 @@ export async function startSessionGateway(options: SessionGatewayOptions): Promi
       server.listen(dashboardPort, '127.0.0.1', () => resolve(null));
     });
     if (error) {
-      return `Headroom dashboard port ${dashboardPort} is unavailable; this session uses its private proxy and the dashboard may show another session`;
+      // A sibling Tersio session holding the port is normal; only a foreign program is worth a warning.
+      if (error.code === 'EADDRINUSE' && (await tersioBridgeOn(dashboardPort))) return undefined;
+      return `Headroom dashboard port ${dashboardPort} is taken by another program; this session runs without its dashboard (set TERSIO_OMP_HEADROOM_DASHBOARD_PORT to move it)`;
     }
     dashboard = server;
     server.unref();

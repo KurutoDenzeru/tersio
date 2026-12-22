@@ -232,7 +232,7 @@ Active modes reassert after Ponytail's prompt block on every top-level turn, inc
 
 **Headroom installed somewhere unusual:** point Tersio at the binary with `TERSIO_HEADROOM_BIN=/path/to/headroom`; the install and the routing both read it.
 
-**Headroom dashboard port taken:** the durable proxy owns `8787`. An OMP session's Headroom dashboard never binds it: it always listens on `TERSIO_OMP_HEADROOM_DASHBOARD_PORT` (default `8790`). When that port is taken, for example by another OMP session, the session warns and runs without its own dashboard; compression is unaffected.
+**Headroom dashboard port taken:** the durable proxy owns `8787`. An OMP session's Headroom dashboard never binds it: it always listens on `TERSIO_OMP_HEADROOM_DASHBOARD_PORT` (default `8790`). When that port is taken, the session runs without its own dashboard and compression is unaffected; it warns only when the holder is another program, not a sibling Tersio session.
 
 **RTK savings and adoption:** the Gain numbers read rtk's own `history.db` (`%LOCALAPPDATA%\rtk` on Windows), so pi and OpenCode runs are already in them. The adoption row counts executed Bash calls from the omp and pi transcripts and OpenCode's v2 sqlite or pre-v2 JSON tree. The eligible list comes from `rtk rewrite`, cached per binary version. Native tool calls (`read`/`edit`/`eval`) and exact bytes bypass RTK.
 

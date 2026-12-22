@@ -258,7 +258,7 @@ test('the session bridge is reported only when it answers as Tersio, not from an
     const previousPort = process.env.TERSIO_OMP_HEADROOM_DASHBOARD_PORT;
     try {
       piHome(home);
-      // The bridge's read allowlist has no /api/headroom/route, so the probe must go to /dashboard/.
+      // The probe reads `/`: the real bridge refuses it with 403 but still sets its identity header.
       process.env.TERSIO_OMP_HEADROOM_DASHBOARD_PORT = String(bridgePort);
       const ours = collector();
       await handleHeadroomRoutes(
