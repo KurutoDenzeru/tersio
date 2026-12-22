@@ -7,7 +7,7 @@ import { deriveLevel, normalizeInputCommand, normalizeMode } from './session-sta
 import { formatStatus } from './status.ts';
 import { readCodegraphDefault, readPluginSettings } from './plugin-settings.ts';
 import { CODEX_PLUGIN_FILES, codexHome, codexPackagedPluginDir } from './codex-state.ts';
-import { ruleDir, tersioHome } from './utils.ts';
+import { isRecord, ruleDir, tersioHome } from './utils.ts';
 
 export {
   CODEX_MARKETPLACE_NAME,
@@ -432,18 +432,49 @@ export interface CodexUserHookResult {
   detail: string;
 }
 
-function hookGroups(value: unknown): Array<Record<string, unknown>> {
-  if (!Array.isArray(value)) return [];
-  return value.filter((group): group is Record<string, unknown> => Boolean(group) && typeof group === 'object');
+function isTersioHook(entry: unknown): boolean {
+  return isRecord(entry) && typeof entry.command === 'string' && entry.command.includes(CODEX_HOOK_MARKER);
 }
 
-/** True when this group's commands already carry Tersio's hook. */
-function isTersioGroup(group: Record<string, unknown>): boolean {
-  const hooks = Array.isArray(group.hooks) ? group.hooks : [];
-  return hooks.some((entry) => {
-    const command = (entry as Record<string, unknown> | null)?.command;
-    return typeof command === 'string' && command.includes(CODEX_HOOK_MARKER);
+/** A missing or empty file is a first install. Anything unreadable throws, so it is never replaced. */
+function readUserHooks(file: string): {
+  data: Record<string, unknown>;
+  hooks: Record<string, unknown>;
+  groups: unknown[];
+  text: string | null;
+} {
+  let text: string | null = null;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  let data: unknown = {};
+  if (text?.trim()) {
+    try {
+      data = JSON.parse(text.replace(/^\uFEFF/, ''));
+    } catch {
+      throw new Error('not valid JSON; fix or delete it');
+    }
+  }
+  const hooks = isRecord(data) ? (data.hooks ?? {}) : null;
+  const groups = isRecord(hooks) ? (hooks.UserPromptSubmit ?? []) : null;
+  if (!isRecord(data) || !isRecord(hooks) || !Array.isArray(groups))
+    throw new Error('unexpected hooks layout; fix or delete it');
+  return { data, hooks, groups, text };
+}
+
+/** Drops Tersio's entries only; a group goes when nothing else was in it. */
+function withoutTersioHook(groups: unknown[]): { kept: unknown[]; removed: boolean } {
+  let removed = false;
+  const kept = groups.flatMap((group) => {
+    if (!isRecord(group) || !Array.isArray(group.hooks)) return [group];
+    const hooks = group.hooks.filter((entry) => !isTersioHook(entry));
+    if (hooks.length === group.hooks.length) return [group];
+    removed = true;
+    return hooks.length > 0 ? [{ ...group, hooks }] : [];
   });
+  return { kept, removed };
 }
 
 /**
@@ -451,35 +482,14 @@ function isTersioGroup(group: Record<string, unknown>): boolean {
  * plugin hooks, so the copy inside the plugin never runs; this file is the surface that still does.
  */
 export function ensureCodexUserHook(command: string, file = codexUserHooksFile(), dryRun = false): CodexUserHookResult {
-  let parsed: Record<string, unknown> = {};
   try {
-    const text = readFileSync(file, 'utf8');
-    const value = JSON.parse(text) as unknown;
-    parsed = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-  } catch {
-    // A missing file is the normal first install; a corrupt one is replaced, because Codex cannot read it either.
-    parsed = {};
-  }
-  const hooks =
-    parsed.hooks && typeof parsed.hooks === 'object' && !Array.isArray(parsed.hooks)
-      ? (parsed.hooks as Record<string, unknown>)
-      : {};
-  const groups = hookGroups(hooks.UserPromptSubmit).filter((group) => !isTersioGroup(group));
-  groups.push({ hooks: [{ type: 'command', command, statusMessage: 'Refreshing Tersio modes' }] });
-  const next = { ...parsed, hooks: { ...hooks, UserPromptSubmit: groups } };
-  const text = `${JSON.stringify(next, null, 2)}\n`;
-  const existing = (() => {
-    try {
-      return readFileSync(file, 'utf8');
-    } catch {
-      return null;
-    }
-  })();
-  if (existing === text) return { ok: true, changed: false, detail: file };
-  if (dryRun) return { ok: true, changed: false, detail: file };
-  try {
+    const { data, hooks, groups, text } = readUserHooks(file);
+    const { kept } = withoutTersioHook(groups);
+    kept.push({ hooks: [{ type: 'command', command, statusMessage: 'Refreshing Tersio modes' }] });
+    const next = `${JSON.stringify({ ...data, hooks: { ...hooks, UserPromptSubmit: kept } }, null, 2)}\n`;
+    if (text === next || dryRun) return { ok: true, changed: false, detail: file };
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, text, 'utf8');
+    writeFileSync(file, next, 'utf8');
     return { ok: true, changed: true, detail: file };
   } catch (error) {
     return { ok: false, changed: false, detail: (error as Error).message };
@@ -488,27 +498,14 @@ export function ensureCodexUserHook(command: string, file = codexUserHooksFile()
 
 /** Drop only Tersio's own entry, leaving every other tool's hook in place. */
 export function removeCodexUserHook(file = codexUserHooksFile(), dryRun = false): CodexUserHookResult {
-  let parsed: Record<string, unknown>;
   try {
-    parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-  } catch {
-    return { ok: true, changed: false, detail: file };
-  }
-  const hooks =
-    parsed.hooks && typeof parsed.hooks === 'object' && !Array.isArray(parsed.hooks)
-      ? (parsed.hooks as Record<string, unknown>)
-      : null;
-  if (!hooks) return { ok: true, changed: false, detail: file };
-  const groups = hookGroups(hooks.UserPromptSubmit);
-  const kept = groups.filter((group) => !isTersioGroup(group));
-  if (kept.length === groups.length) return { ok: true, changed: false, detail: file };
-  const nextHooks: Record<string, unknown> = { ...hooks };
-  if (kept.length > 0) nextHooks.UserPromptSubmit = kept;
-  else delete nextHooks.UserPromptSubmit;
-  const next = { ...parsed, hooks: nextHooks };
-  if (dryRun) return { ok: true, changed: false, detail: file };
-  try {
-    writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    const { data, hooks, groups } = readUserHooks(file);
+    const { kept, removed } = withoutTersioHook(groups);
+    if (!removed || dryRun) return { ok: true, changed: false, detail: file };
+    const nextHooks: Record<string, unknown> = { ...hooks };
+    if (kept.length > 0) nextHooks.UserPromptSubmit = kept;
+    else delete nextHooks.UserPromptSubmit;
+    writeFileSync(file, `${JSON.stringify({ ...data, hooks: nextHooks }, null, 2)}\n`, 'utf8');
     return { ok: true, changed: true, detail: file };
   } catch (error) {
     return { ok: false, changed: false, detail: (error as Error).message };
