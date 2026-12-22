@@ -245,6 +245,53 @@ test('opencode sessions restore modes independently', async () => {
   }
 });
 
+/** A fresh TERSIO_HOME with empty settings, so no saved default leaks into the sessions under test. */
+async function withEmptyStore(work: () => Promise<void>): Promise<void> {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-oc-home-'));
+  const previous = process.env.TERSIO_HOME;
+  try {
+    process.env.TERSIO_HOME = path.join(home, '.tersio');
+    mkdirSync(process.env.TERSIO_HOME, { recursive: true });
+    writeFileSync(path.join(process.env.TERSIO_HOME, 'settings.json'), '{}', 'utf8');
+    await work();
+  } finally {
+    if (previous === undefined) delete process.env.TERSIO_HOME;
+    else process.env.TERSIO_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test("one opencode session cannot change another session's prompt", async () => {
+  await withEmptyStore(async () => {
+    const { ctx, hooks, commands, store } = fakeCtx();
+    await setup(ctx);
+    await commands.get('caveman')?.execute({ sessionID: 'ses-a', prompt: { text: '/caveman ultra' } } as never);
+    store.set('entries:ses-b', [{ type: 'custom', customType: 'caveman-mode', data: { mode: 'off' } }]);
+    await fire(hooks, 'prompt', { sessionID: 'ses-b', prompt: { text: 'hi' } });
+
+    const systemOf = async (sessionID: string): Promise<string> => {
+      const event = { sessionID, system: [] as Array<{ type: string; text: string }> };
+      await fire(hooks, 'context', event);
+      return event.system.map((part) => part.text).join('\n');
+    };
+    expect(await systemOf('ses-a')).toContain('Caveman ultra active');
+    expect(await systemOf('ses-b')).not.toContain('Caveman ultra active');
+  });
+});
+
+test('an off phrase is stored in its own opencode session', async () => {
+  await withEmptyStore(async () => {
+    const { ctx, hooks, commands, store } = fakeCtx();
+    await setup(ctx);
+    await commands.get('caveman')?.execute({ sessionID: 'ses-a', prompt: { text: '/caveman ultra' } } as never);
+    await fire(hooks, 'prompt', { sessionID: 'ses-a', prompt: { text: 'stop caveman' } });
+    const modes = ((store.get('entries:ses-a') ?? []) as Array<{ customType?: string; data?: { mode?: string } }>)
+      .filter((entry) => entry.customType === 'caveman-mode')
+      .map((entry) => entry.data?.mode);
+    expect(modes.at(-1)).toBe('off');
+  });
+});
+
 // rtk ships an OpenCode plugin of its own. Tersio does the rewrite here instead, so the host loads one plugin.
 test('the bash hook rewrites a command through the resolved rtk binary', async () => {
   await withFakeRtk(
@@ -257,6 +304,27 @@ test('the bash hook rewrites a command through the resolved rtk binary', async (
       store.set('entries:ses-on', [{ type: 'custom', customType: 'rtk-mode', data: { enabled: true } }]);
       const event = { tool: 'bash', sessionID: 'ses-on', input: { command: 'git status' } };
       await fire(hooks, 'execute.before', event);
+      expect(event.input.command).toBe('rtk compact git status');
+    },
+  );
+});
+
+test('the bash hook works on a runtime without Promise.withResolvers', async () => {
+  await withFakeRtk(
+    '#!/bin/sh\nprintf \'{"command":"rtk compact %s"}\\n\' "$3"\n',
+    'echo {"command":"rtk compact %~3"}',
+    async () => {
+      const { ctx, hooks, store } = fakeCtx();
+      await setup(ctx);
+      store.set('entries:ses-on', [{ type: 'custom', customType: 'rtk-mode', data: { enabled: true } }]);
+      const event = { tool: 'bash', sessionID: 'ses-on', input: { command: 'git status' } };
+      const native = Object.getOwnPropertyDescriptor(Promise, 'withResolvers');
+      Reflect.deleteProperty(Promise, 'withResolvers');
+      try {
+        await fire(hooks, 'execute.before', event);
+      } finally {
+        if (native) Object.defineProperty(Promise, 'withResolvers', native);
+      }
       expect(event.input.command).toBe('rtk compact git status');
     },
   );
