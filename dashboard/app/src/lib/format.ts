@@ -435,6 +435,11 @@ export function pct(v: number, digits = 1): string {
   return `${(v * 100).toFixed(digits)}%`
 }
 
+/** A part of a total as 0..1. Money totals can sit under 1, so the guard is zero, never a floor of 1. */
+export function shareOf(part: number, total: number): number {
+  return total > 0 ? part / total : 0
+}
+
 /** A bucket read as a word, so a description can name it. */
 export function bucketWord(bucketMs: number): string {
   if (bucketMs < 3_600_000) return "5 minutes"
@@ -480,16 +485,6 @@ export function tsFull(ts: number, bucketMs: number): string {
 /** The hour axis on the Providers page reads in local time, matching the reference. */
 export function hourLabel(hour: number): string {
   return `${String(hour).padStart(2, "0")}:00`
-}
-
-/** Middle value, ignoring nulls. Used where the mean hides the shape: latency. */
-export function median(values: Array<number | null | undefined>): number {
-  const nums = values
-    .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
-    .sort((a, b) => a - b)
-  if (nums.length === 0) return 0
-  const mid = nums.length >> 1
-  return nums.length % 2 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2
 }
 
 export function tokensPerSecond(outputTokens: number, ms: number | null): number {

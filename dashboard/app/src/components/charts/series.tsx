@@ -304,7 +304,7 @@ function BarRow({
       >
         <div
           className="h-full rounded-full"
-          style={{ width: `${(row.value / max) * 100}%`, background: row.color ?? "var(--accent)" }}
+          style={{ width: `${max > 0 ? (row.value / max) * 100 : 0}%`, background: row.color ?? "var(--accent)" }}
         />
       </div>
     </>
@@ -335,7 +335,7 @@ export function BarList({
   onSelect?: (key: string) => void
 }) {
   const shown = limit > 0 ? rows.slice(0, limit) : rows
-  const max = Math.max(1, ...shown.map((r) => r.value))
+  const max = Math.max(0, ...shown.map((r) => r.value))
   if (shown.length === 0) return null
   return (
     <ul className={cn("flex flex-col gap-2", className)}>

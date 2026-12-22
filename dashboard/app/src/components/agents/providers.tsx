@@ -24,6 +24,7 @@ import {
 import {EmptyState, Picker} from "@/components/common"
 import {TopUsedCards, type TopUsedEntry} from "./top-hero"
 import {
+    bucketWord,
     coverageNote,
     fmt,
     fmtShort,
@@ -149,8 +150,7 @@ export function ProvidersPage({
   const totals = agent.overall
   const unpriced = totals.unpricedRequests
   const burnFmt = metric === "cost" ? money : fmtShort
-  const bucketWord =
-    agent.bucketMs < 3_600_000 ? "5 minutes" : agent.bucketMs < 86_400_000 ? "hour" : "day"
+  const word = bucketWord(agent.bucketMs)
   const topProvider = useMemo(
     () =>
       agent.byProvider.reduce<AgentRow | null>(
@@ -239,8 +239,8 @@ export function ProvidersPage({
           icon="flame"
           description={
             metric === "cost" && unpriced > 0
-              ? `API-equivalent estimate per ${agent.bucketMs < 86_400_000 ? "hour" : "day"}; excludes unpriced subscription requests`
-              : `Per ${bucketWord}, top ${TOP_PROVIDERS} providers stacked`
+              ? `API-equivalent estimate per ${word}; excludes unpriced subscription requests`
+              : `Per ${word}, top ${TOP_PROVIDERS} providers stacked`
           }
           actions={
             <Segmented
@@ -544,13 +544,11 @@ function PeakHoursCard({
       requests[point.hour] += point.requests
     }
     let peak = 0
-    const totals = perHour[Object.keys(perHour)[0] ?? ""] ?? Array.from({ length: 24 }, () => 0)
     for (let hour = 1; hour < 24; hour++) {
       const sum = shown.reduce((acc, name) => acc + perHour[name][hour], 0)
       const top = shown.reduce((acc, name) => acc + perHour[name][peak], 0)
       if (sum > top) peak = hour
     }
-    void totals
     const hasData = shown.some((name) => perHour[name][peak] > 0)
     const rows = Array.from({ length: 24 }, (_, hour) => {
       const row: Record<string, number> = { hour }

@@ -10,8 +10,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { ChartContainer } from "@/components/ui/chart"
-import { Bar, BarChart, XAxis, YAxis } from "recharts"
 import { TooltipSurface } from "@/components/ui/tooltip-surface"
 import { Badge } from "@/components/ui/badge"
 import { ProviderMark, VendorMark } from "@/components/brand"
@@ -285,36 +283,6 @@ export function Picker({
         </SelectGroup>
       </SelectContent>
     </Select>
-  )
-}
-
-// One horizontal share bar for table cells, drawn with the shadcn chart primitives.
-export function ShareBar({ value, label }: { value: number; label?: string }) {
-  const v = Math.max(0, Math.min(100, value))
-  return (
-    <ChartContainer
-      config={{ share: { label: label ?? "Share", color: "var(--accent)" } }}
-      className="h-[26px] w-full"
-    >
-      <BarChart
-        data={[{ share: v }]}
-        layout="vertical"
-        margin={{ top: 0, right: 0, bottom: 0, left: 0 }}
-      >
-        <XAxis type="number" domain={[0, 100]} hide />
-        <YAxis type="category" dataKey="share" hide />
-        <Bar
-          dataKey="share"
-          fill="var(--color-share)"
-          radius={[4, 4, 4, 4]}
-          barSize={8}
-          isAnimationActive={false}
-          background={{ fill: "var(--track)", radius: 4 }}
-          aria-label={`${Math.round(v)}%`}
-          role="img"
-        />
-      </BarChart>
-    </ChartContainer>
   )
 }
 

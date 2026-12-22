@@ -19,6 +19,7 @@ import {Button} from "@/components/ui/button"
 import {Icon} from "@/components/icon"
 import {
     agentTypeLabel,
+    bucketWord,
     fmt,
     fmtMs,
     fmtShort,
@@ -95,8 +96,7 @@ export function OverviewPage({
   const o = agent.overall
   const windowLabel = WINDOW[agent.range]
   const points = agent.series
-  const bucket =
-    agent.bucketMs < 3_600_000 ? "5 minutes" : agent.bucketMs < 86_400_000 ? "hour" : "day"
+  const bucket = bucketWord(agent.bucketMs)
 
   const chartData = points.map((b) => ({
     ts: b.ts,

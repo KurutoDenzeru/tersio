@@ -16,7 +16,7 @@ import {
 } from "@/components/charts"
 import type {AgentCostMix, AgentRow, AgentStats} from "@/lib/data"
 import {AGENT_RANGE_LABEL} from "@/lib/data"
-import {fmt, fmtShort, PALETTE, pct, tsFull, tsLabel} from "@/lib/format"
+import {bucketWord, fmt, fmtShort, PALETTE, pct, shareOf, tsFull, tsLabel} from "@/lib/format"
 
 type SplitMode = "model" | "total"
 
@@ -30,13 +30,6 @@ const MODEL_LIMIT = 6
 
 const DAY_MS = 86_400_000
 const OTHER_COLOR = "var(--dim)"
-
-/** The bucket reads as a word, so a chart description can name it. */
-function bucketWord(bucketMs: number): string {
-  if (bucketMs < 3_600_000) return "5 minutes"
-  if (bucketMs < 86_400_000) return "hour"
-  return "day"
-}
 
 /** The billing components, in the order a bill lists them. */
 const COST_PARTS: ReadonlyArray<{
@@ -281,10 +274,10 @@ export function CostsPage({ agent, money }: { agent: AgentStats; money: (v: numb
         key: "share",
         header: "Share",
         align: "right",
-        sort: (row) => (view.totalCost > 0 ? row.costUsd / view.totalCost : 0),
+        sort: (row) => shareOf(row.costUsd, view.totalCost),
         render: (row) =>
           row.costUsd > 0 ? (
-            <span className="tabular-nums">{pct(row.costUsd / Math.max(1, view.totalCost))}</span>
+            <span className="tabular-nums">{pct(shareOf(row.costUsd, view.totalCost))}</span>
           ) : (
             <span className="text-dim">–</span>
           ),

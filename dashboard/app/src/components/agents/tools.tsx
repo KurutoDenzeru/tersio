@@ -30,7 +30,7 @@ import {
     postCodeGraphSync,
     postHeadroomRuntime,
 } from "@/lib/data"
-import {fmt, fmtShort, PALETTE, pct, providerColor, relAge, tsFull, tsLabel} from "@/lib/format"
+import {bucketWord, fmt, fmtShort, PALETTE, pct, providerColor, relAge, shareOf, tsFull, tsLabel} from "@/lib/format"
 import {cn} from "cn"
 import {Spinner} from "@/components/ui/spinner"
 
@@ -51,13 +51,6 @@ const OTHER_COLOR = "var(--dim)"
 
 /** The sentinel both pickers use for "no filter", so a real tool named `all` could never collide. */
 const ALL = "\u0000all"
-
-/** The bucket reads as a word, so a chart description can name it. */
-function bucketWord(bucketMs: number): string {
-  if (bucketMs < 3_600_000) return "5 minutes"
-  if (bucketMs < 86_400_000) return "hour"
-  return "day"
-}
 
 interface ToolTotals {
   calls: number
@@ -340,11 +333,11 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
         render: (row) => (
           <span
             className="flex items-center justify-end gap-2"
-            title={`${pct(row.costShare / Math.max(1, view.totals.cost))} of attributed cost`}
+            title={`${pct(shareOf(row.costShare, view.totals.cost))} of attributed cost`}
           >
             <span className="tabular-nums">{money(row.costShare)}</span>
             <span className="text-dim">
-              {pct(row.costShare / Math.max(1, view.totals.cost), 0)}
+              {pct(shareOf(row.costShare, view.totals.cost), 0)}
             </span>
           </span>
         ),

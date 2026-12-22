@@ -46,24 +46,6 @@ export type {
 export type AgentRange = RangeKey
 export type RtkVerbRow = RtkRow
 
-export interface RtkGain {
-  commands: number
-  input: number
-  saved: number
-  avgPct: number
-  totalMs: number
-  byCommand: RtkVerbRow[]
-}
-
-export interface RtkAdoption {
-  sessions: number
-  bashCalls: number
-  eligibleCalls: number
-  rtkCalls: number
-  missedCalls: number
-  adoptionPct: number
-}
-
 export const AGENT_RANGES: readonly AgentRange[] = ["1h", "24h", "7d", "30d", "90d", "all"]
 
 export const AGENT_RANGE_LABEL: Record<AgentRange, string> = {
@@ -78,8 +60,6 @@ export const AGENT_RANGE_LABEL: Record<AgentRange, string> = {
 export function isAgentRange(v: unknown): v is AgentRange {
   return typeof v === "string" && (AGENT_RANGES as readonly string[]).includes(v)
 }
-
-/** One session row on the Traces page: a root session with its child transcripts folded in. */
 
 /** The three payloads the request drawer renders: the output message, the journal entry, and the stats row. */
 export interface AgentRequestPayload {
@@ -103,24 +83,6 @@ const EMPTY_AGENT_PAYLOAD: AgentRequestPayload = {
   messageRole: "",
   agent: { model: null, thinkingLevel: null, mode: null, fallback: null },
 }
-
-/** One folded rtk verb: `rtk read`, `rtk grep`, with the bytes it kept and how many full commands it hides. */
-
-/** rtk's own savings and adoption. `measured: false` means "not measured", never "saved nothing". */
-
-export const AGENT_VIEWS: readonly AgentView[] = [
-  "all",
-  "overview",
-  "models",
-  "providers",
-  "costs",
-  "carbon",
-  "requests",
-  "errors",
-  "traces",
-  "tools",
-  "projects",
-]
 
 /** One snapshot per window and view, so returning to a page is instant. */
 const agentCache = new Map<string, AgentStats>()
