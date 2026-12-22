@@ -233,9 +233,9 @@ export function sessionsDirs(): string[] {
 }
 
 /** DeepSeek Harness keeps one zstd-compressed JSONL per session, under a workspace/session tree. */
-export function dshSessionFiles(cap = 2000): string[] {
+export function dshSessionFiles(): string[] {
   const out: string[] = [];
-  walkJsonl(path.join(homeDir(), '.dsh', 'sessions'), out, cap, '.zstd');
+  walkJsonl(path.join(homeDir(), '.dsh', 'sessions'), out, '.zstd');
   return out;
 }
 
@@ -436,7 +436,7 @@ function opencodeFileBash(file: string): { commands: string[]; sessionId: string
     return { commands: [], sessionId: '' };
   }
 }
-export function walkJsonl(dir: string, out: string[], cap: number, ext = '.jsonl'): void {
+export function walkJsonl(dir: string, out: string[], ext = '.jsonl'): void {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -444,16 +444,15 @@ export function walkJsonl(dir: string, out: string[], cap: number, ext = '.jsonl
     return;
   }
   for (const e of entries) {
-    if (out.length >= cap) return;
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) walkJsonl(full, out, cap, ext);
+    if (e.isDirectory()) walkJsonl(full, out, ext);
     else if (e.isFile() && e.name.endsWith(ext)) out.push(full);
   }
 }
-/** Session transcripts across every host folder. The cap applies per folder, so one busy host cannot starve the others. */
-export function sessionJsonlFiles(perDir = 2000): string[] {
+/** Session transcripts across every host folder. */
+export function sessionJsonlFiles(): string[] {
   const files: string[] = [];
-  for (const dir of sessionsDirs()) walkJsonl(dir, files, files.length + perDir);
+  for (const dir of sessionsDirs()) walkJsonl(dir, files);
   return files;
 }
 const FREE_SUFFIX = /(?::free|-free)$/i;
@@ -566,6 +565,8 @@ export interface SessionLine {
   ms?: number;
   /** The host's own message id, when the transcript carries one. */
   id?: string;
+  /** Claude Code's response id: every content block of one response repeats it, with the same usage. */
+  responseId?: string;
 }
 
 /** What a DeepSeek Harness transcript reveals across lines: the active model and each step's start. */
@@ -734,6 +735,7 @@ export function classifySessionLine(
     toolFacts,
     // Claude names the turn on the row and the response on the message; either is a stable entry id.
     id: typeof row.uuid === 'string' && row.uuid ? row.uuid : typeof msg.id === 'string' && msg.id ? msg.id : undefined,
+    responseId: row.type === 'assistant' && typeof msg.id === 'string' && msg.id ? msg.id : undefined,
   };
 }
 /**
@@ -1060,8 +1062,8 @@ export function readRtkAdoption(): RtkAdoption {
   }
   const ocFiles: string[] = [];
   if (process.env.TERSIO_SESSIONS_DIR === undefined || process.env.TERSIO_OPENCODE_DIR !== undefined) {
-    walkJsonl(opencodeSessionsDir(), ocFiles, 5000, '.json');
-    for (const file of ocFiles) {
+    walkJsonl(opencodeSessionsDir(), ocFiles, '.json');
+    for (const file of ocFiles.slice(0, 5000)) {
       const parsed = opencodeFileBash(file);
       countBashCommands(parsed.commands, eligible, opencode);
       if (parsed.sessionId) opencodeSessions.add(parsed.sessionId);

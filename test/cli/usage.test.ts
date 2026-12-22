@@ -3,12 +3,14 @@ import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
 import {type ChildProcess, spawn, spawnSync} from 'node:child_process';
 import fs, {
     appendFileSync,
+    chmodSync,
     existsSync,
     mkdirSync,
     mkdtempSync,
     readdirSync,
     readFileSync,
     rmSync,
+    statSync,
     utimesSync,
     writeFileSync,
 } from 'node:fs';
@@ -41,7 +43,8 @@ import {
     syncUsageDb,
     usageDbPath,
 } from '../../extensions/shared/usage-store.ts';
-import {errorSignature, readAgentStats, readSessionTrace} from '../../extensions/shared/agent-stats.ts';
+import {errorSignature, readAgentRequestEntry, readAgentStats, readSessionTrace} from '../../extensions/shared/agent-stats.ts';
+import {parseCodexTranscript} from '../../extensions/shared/codex-transcript.ts';
 import {sqliteAvailable, sqliteExec, sqliteRead} from '../../extensions/shared/sqlite.ts';
 import {
     BACKUP_KEEP,
@@ -866,6 +869,138 @@ function seedSessions(dir: string): void {
   );
 }
 
+function withStore(prefix: string, fn: (dir: string) => void): void {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  try {
+    withEnv(dir, () => fn(dir));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test.skipIf(!hasSqlite())('a Claude response split over several lines counts once', () => {
+  withStore('tersio-claude-fold-', (dir) => {
+    const file = path.join(dir, 'sessions', '.claude', 'projects', 'p', 's.jsonl');
+    mkdirSync(path.dirname(file), { recursive: true });
+    const line = (uuid: string, second: number, id: string | undefined, usage: object, content: object[]): string =>
+      JSON.stringify({
+        type: 'assistant',
+        uuid,
+        timestamp: `2026-09-01T10:00:0${second}.000Z`,
+        message: { role: 'assistant', model: 'claude-x', id, usage, content },
+      });
+    const full = { input_tokens: 10, output_tokens: 40, cache_read_input_tokens: 5 };
+    writeFileSync(
+      file,
+      [
+        line('u1', 1, 'm1', { ...full, output_tokens: 1 }, [{ type: 'toolCall', name: 'read' }]),
+        line('u2', 2, 'm1', full, [{ type: 'toolCall', name: 'edit' }]),
+        line('u3', 3, 'm1', full, []),
+        line('u4', 4, undefined, { input_tokens: 7, output_tokens: 2 }, []),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    expect(syncUsageDb()).toBe(true);
+    expect(stored('SELECT id,i,o,cr,tools FROM messages ORDER BY t;')).toBe(
+      'u3\t10\t40\t5\t["read","edit"]\nu4\t7\t2\t0\t[]',
+    );
+    expect(readAgentRequestEntry(file, 'u3')?.entry).toMatchObject({ uuid: 'u3' });
+
+    // A store written before the fold: extra rows, no marker, an older parser.
+    for (let n = 1; n <= 5; n += 1)
+      sqliteExec(
+        usageDbPath(),
+        `INSERT INTO messages (file_id,t,model,i,o,cr,cw,st,h,id) SELECT file_id,t,model,i,o,cr,cw,st,h,'old-${n}' FROM messages WHERE id='u3';`,
+      );
+    sqliteExec(usageDbPath(), `DELETE FROM meta WHERE k='claude_requests';`);
+    sqliteExec(usageDbPath(), `UPDATE meta SET v='18' WHERE k='parser_version';`);
+    expect(syncUsageDb()).toBe(true);
+    expect(stored('SELECT count(*) FROM messages;')).toBe('2');
+    expect(reparseGuardReport()).toBe(null);
+  });
+});
+
+const CODEX_USAGE = { input_tokens: 100, output_tokens: 10, total_tokens: 110 };
+
+function codexCount(second: number, total: number | null): string {
+  return JSON.stringify({
+    type: 'event_msg',
+    timestamp: `2026-09-01T10:00:0${second}.000Z`,
+    payload: {
+      type: 'token_count',
+      info: { last_token_usage: CODEX_USAGE, total_token_usage: total === null ? null : { total_tokens: total } },
+    },
+  });
+}
+
+test('a re-emitted Codex token_count is not a new request', () => {
+  const text = [110, 110, 220, null, 50].map((total, at) => codexCount(at + 1, total)).join('\n');
+  expect(parseCodexTranscript(text).requests).toHaveLength(4);
+});
+
+test('a Codex record, its event and a re-emit are one request', () => {
+  const record = JSON.stringify({
+    type: 'token_usage_record',
+    timestamp: '2026-09-01T10:00:00.000Z',
+    payload: { response_id: 'r1', usage: CODEX_USAGE },
+  });
+  const { requests } = parseCodexTranscript([record, codexCount(1, 110), codexCount(2, 110)].join('\n'));
+  expect(requests.map((request) => request.id)).toEqual(['r1']);
+});
+
+test.skipIf(!hasSqlite())('retention keeps old turns out when a session grows', () => {
+  withStore('tersio-retention-', (dir) => {
+    writeFileSync(path.join(dir, 'settings.json'), '{"retentionDays":7}', 'utf8');
+    const file = path.join(dir, 'sessions', 's.jsonl');
+    mkdirSync(path.dirname(file), { recursive: true });
+    const row = (id: string, timestamp?: number): string =>
+      `${JSON.stringify({
+        type: 'message',
+        id,
+        ...(timestamp === undefined ? {} : { timestamp: new Date(timestamp).toISOString() }),
+        message: { role: 'assistant', model: 'm', usage: { input: 10, output: 1 } },
+      })}\n`;
+    const ids = (): string => stored('SELECT id FROM messages ORDER BY id;');
+    writeFileSync(file, row('old', Date.now() - 30 * 86_400_000) + row('new', Date.now()) + row('undated'), 'utf8');
+    expect(syncUsageDb()).toBe(true);
+    expect(ids()).toBe('new\nundated');
+    appendFileSync(file, row('newer', Date.now()), 'utf8');
+    expect(syncUsageDb()).toBe(true);
+    expect(ids()).toBe('new\nnewer\nundated');
+  });
+});
+
+test.skipIf(!hasSqlite())('retention holds for an idle OpenCode database', () => {
+  withStore('tersio-retention-oc-', (dir) => {
+    writeFileSync(path.join(dir, 'settings.json'), '{"retentionDays":7}', 'utf8');
+    const ocDb = path.join(dir, 'opencode.db');
+    const created = Date.now() - 30 * 86_400_000;
+    sqliteExec(
+      ocDb,
+      'CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);',
+    );
+    sqliteExec(
+      ocDb,
+      `INSERT INTO session_message VALUES ('r1','s','assistant',1,${created},${created},'${JSON.stringify({
+        model: { providerID: 'kimi', id: 'kimi-k2.5' },
+        tokens: { input: 40, output: 25, cache: { read: 15, write: 0 } },
+        time: { created },
+      })}');`,
+    );
+    const previous = process.env.TERSIO_OPENCODE_DB;
+    process.env.TERSIO_OPENCODE_DB = ocDb;
+    try {
+      for (let pass = 0; pass < 2; pass += 1) {
+        expect(syncUsageDb()).toBe(true);
+        expect(stored("SELECT count(*) FROM messages WHERE h='opencode';")).toBe('0');
+      }
+    } finally {
+      if (previous === undefined) delete process.env.TERSIO_OPENCODE_DB;
+      else process.env.TERSIO_OPENCODE_DB = previous;
+    }
+  });
+});
+
 test.skipIf(!hasSqlite())('usage-store fixtures isolate retention and snapshot sources', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-usage-isolation-'));
   const home = path.join(dir, 'home');
@@ -891,7 +1026,7 @@ test.skipIf(!hasSqlite())('usage-store fixtures isolate retention and snapshot s
           .map((source) => source.source)
           .toSorted(),
       ).toEqual(
-        ['usage.db', 'usage.jsonl.trim2', 'settings.json', 'stats.db', 'agent.db', 'rtk.db']
+        ['usage.db', 'usage.jsonl.trim2', 'settings.json', 'stats.db', 'rtk.db']
           .map((name) => path.join(fixture, name))
           .toSorted(),
       );
@@ -1716,7 +1851,7 @@ test("the transcript walk covers both hosts' session directories", () => {
   }
 });
 
-test('the session cap applies per folder, so a busy host cannot starve the others', () => {
+test('every transcript in a busy host folder is found', () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-cap-'));
   const keys = ['HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'TERSIO_SESSIONS_DIR', 'PI_CODING_AGENT_DIR'] as const;
   const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
@@ -1725,7 +1860,8 @@ test('the session cap applies per folder, so a busy host cannot starve the other
     const claude = path.join(home, 'claude', 'projects');
     mkdirSync(codex, { recursive: true });
     mkdirSync(claude, { recursive: true });
-    for (let i = 0; i < 5; i++) writeFileSync(path.join(codex, `rollout-${i}.jsonl`), '', 'utf8');
+    for (let i = 0; i <= 2000; i++)
+      writeFileSync(path.join(codex, `rollout-${String(i).padStart(4, '0')}.jsonl`), '', 'utf8');
     writeFileSync(path.join(claude, 'a.jsonl'), '', 'utf8');
     writeFileSync(path.join(claude, 'b.jsonl'), '', 'utf8');
     process.env.HOME = home;
@@ -1734,8 +1870,9 @@ test('the session cap applies per folder, so a busy host cannot starve the other
     process.env.PI_CODING_AGENT_DIR = path.join(home, '.pi', 'agent');
     delete process.env.TERSIO_SESSIONS_DIR;
 
-    const files = sessionJsonlFiles(3);
-    expect(files.filter((f) => f.startsWith(codex))).toHaveLength(3);
+    const files = sessionJsonlFiles();
+    expect(files.filter((f) => f.startsWith(codex))).toHaveLength(2001);
+    expect(files).toContain(path.join(codex, 'rollout-2000.jsonl'));
     expect(files.filter((f) => f.startsWith(claude))).toHaveLength(2);
   } finally {
     for (const k of keys) {
@@ -1820,6 +1957,40 @@ describe('data backups', () => {
     expect(made.members.every((entry) => entry.source.startsWith(dataBackupsDir))).toBe(true);
     // Listing reads the snapshot alone, so nothing sits beside it.
     expect(readdirSync(backupDir()).filter((name) => name.startsWith('data-'))).toEqual([path.basename(made.path)]);
+  });
+
+  test('restoring an old snapshot leaves the omp login database alone', () => {
+    const folder = path.join(backupDir(), 'data-20260101000000000');
+    mkdirSync(folder, { recursive: true });
+    const ledger = process.env.TERSIO_USAGE_DB!;
+    const login = process.env.TERSIO_AGENT_SESSIONS_DB!;
+    writeFileSync(path.join(folder, 'usage.db'), 'old ledger');
+    writeFileSync(path.join(folder, 'agent.db'), 'old login');
+    writeFileSync(
+      path.join(folder, 'manifest.json'),
+      JSON.stringify([
+        { label: 'Usage ledger', source: ledger },
+        { label: 'Agent quota windows', source: login },
+      ]),
+    );
+    writeFileSync(login, 'live login');
+    createDataBackup();
+    expect(restoreDataBackup('data-20260101000000000.snap')).toBe(true);
+    expect(readFileSync(ledger, 'utf8')).toBe('old ledger');
+    expect(readFileSync(login, 'utf8')).toBe('live login');
+  });
+
+  test.skipIf(process.platform === 'win32')('snapshots are private and a restore keeps the live mode', () => {
+    const ledger = process.env.TERSIO_USAGE_DB!;
+    const mode = (file: string): number => statSync(file).mode & 0o777;
+    chmodSync(ledger, 0o640);
+    const made = createDataBackup();
+    expect(mode(made.path)).toBe(0o600);
+    chmodSync(made.path, 0o644);
+    listDataBackups();
+    expect(mode(made.path)).toBe(0o600);
+    expect(restoreDataBackup(path.basename(made.path))).toBe(true);
+    expect(mode(ledger)).toBe(0o640);
   });
 
   test('only the newest snapshots are kept', () => {

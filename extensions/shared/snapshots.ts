@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-import { agentDbPath, statsDbPath } from './agent-stats.ts';
+import { statsDbPath } from './agent-stats.ts';
 import { rtkDbPath } from './rtk-gain.ts';
 import { sqliteExecNoTransaction } from './sqlite.ts';
 import { clearTrim2StatsCache, ledgerPath } from './usage-ledger.ts';
@@ -88,7 +88,6 @@ export function dataSources(): BackupFile[] {
     ['Trim2 statistics', `${ledgerPath()}.trim2`],
     ['Settings', path.join(tersioHome(), 'settings.json')],
     ['Agent stats', statsDbPath()],
-    ['Agent quota windows', agentDbPath()],
     ['Command history', rtkDbPath()],
   ];
   const byPath = new Map<string, BackupFile>();
@@ -98,6 +97,28 @@ export function dataSources(): BackupFile[] {
     else byPath.set(source, { label, source, bytes: sizeOf(source) });
   }
   return [...byPath.values()];
+}
+
+/** Older snapshots carry omp's login database. By name, since a synced snapshot's paths belong to another machine. */
+const OMP_DB = /^agent\.db(?:-wal|-shm)?$/;
+
+/** Best effort: Windows has no such modes, and some filesystems refuse them. */
+function setMode(file: string, mode: number): void {
+  if (process.platform === 'win32') return;
+  try {
+    fs.chmodSync(file, mode);
+  } catch {
+    /* the data matters more than its mode */
+  }
+}
+
+/** The mode a restored file takes: the live file's own, or owner-only for a new one. */
+function modeFor(file: string): number {
+  try {
+    return fs.statSync(file).mode & 0o777;
+  } catch {
+    return 0o600;
+  }
 }
 
 function hash(body: Buffer): string {
@@ -126,11 +147,16 @@ function vacuumInto(from: string, to: string): boolean {
 /** One source as stored members: a vacuumed database, or the file set when no engine can read it. */
 function collect(source: BackupFile): Staged[] {
   const name = path.basename(source.source);
-  const spare = path.join(os.tmpdir(), `tersio-snap-${process.pid}-${Math.random().toString(36).slice(2)}.db`);
-  if (vacuumInto(source.source, spare)) {
-    const body = fs.readFileSync(spare);
-    fs.rmSync(spare, { force: true });
-    return [{ member: member(name, source.label, source.source, source.source, body), body }];
+  // A private directory protects the copy whatever mode SQLite gives it.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tersio-snap-'));
+  try {
+    const spare = path.join(dir, 'copy.db');
+    if (vacuumInto(source.source, spare)) {
+      const body = fs.readFileSync(spare);
+      return [{ member: member(name, source.label, source.source, source.source, body), body }];
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
   const staged: Staged[] = [];
   for (const suffix of ['', ...SIDECARS]) {
@@ -158,7 +184,8 @@ function writeSnap(file: string, staged: Staged[], createdAt: string): void {
   length.writeUInt32LE(head.length);
   // A crash mid-write must not leave a half snapshot in the listing.
   const tmp = `${file}.tmp`;
-  const fd = fs.openSync(tmp, 'w');
+  fs.rmSync(tmp, { force: true });
+  const fd = fs.openSync(tmp, 'w', 0o600);
   try {
     fs.writeFileSync(fd, Buffer.concat([length, head, body]));
     fs.fsyncSync(fd);
@@ -250,6 +277,7 @@ export function listDataBackups(): DataBackup[] {
       continue;
     }
     if (stat.isDirectory()) continue;
+    if ((name.endsWith(EXT) || LEGACY.test(name)) && (stat.mode & 0o077) !== 0) setMode(full, 0o600);
     const entry = name.endsWith(EXT)
       ? describe(full, name, stat.mtimeMs, stat.size, false)
       : LEGACY.test(name)
@@ -290,11 +318,15 @@ export function restoreSnapshotMember(backup: DataBackup, name: string): boolean
 
 /** Put one member back, replacing any sidecar it owns so a stale log cannot outlive it. */
 function writeMember(entry: BackupMember, body: Buffer): boolean {
+  const tmp = `${entry.target}.tmp`;
   try {
     fs.mkdirSync(path.dirname(entry.target), { recursive: true });
+    const mode = modeFor(entry.target);
+    fs.rmSync(tmp, { force: true });
+    fs.writeFileSync(tmp, body, { mode });
+    setMode(tmp, mode);
+    // Only once the replacement is on disk: a full disk must not cost the live write-ahead log.
     for (const suffix of SIDECARS) fs.rmSync(`${entry.target}${suffix}`, { force: true });
-    const tmp = `${entry.target}.tmp`;
-    fs.writeFileSync(tmp, body);
     fs.renameSync(tmp, entry.target);
     clearTrim2StatsCache();
     // VACUUM INTO writes the delete journal; the store wants its own mode back.
@@ -543,7 +575,7 @@ export function restoreDataBackup(name: string): boolean {
       return false;
     }
   }
-  return staged.every((entry) => writeMember(entry.member, entry.body));
+  return staged.filter((entry) => !OMP_DB.test(entry.member.name)).every((entry) => writeMember(entry.member, entry.body));
 }
 
 /** Remove one snapshot. Only ever touches a path inside the backup directory. */

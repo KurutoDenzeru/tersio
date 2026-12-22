@@ -41,7 +41,7 @@ import { headroomProxyPort } from './headroom-proxy.ts';
 import { describeHeadroomRoute, readHeadroomRoute } from './headroom-routing.ts';
 import type { RtkAdoption } from './usage-ledger.ts';
 import { hostOfSessionFile, readRtkAdoption, readSessionText, usdCost } from './usage-ledger.ts';
-import { codexModelIdentity, looksLikeCodexTranscript, parseCodexTranscript } from './codex-transcript.ts';
+import { codexModelIdentity, codexTotalKey, looksLikeCodexTranscript, parseCodexTranscript } from './codex-transcript.ts';
 
 export const RANGES: readonly RangeKey[] = ['1h', '24h', '7d', '30d', '90d', 'all'];
 
@@ -2043,6 +2043,7 @@ function codexRequestEntry(
   let direct: Record<string, unknown> | null = null;
   let directPriority = -1;
   let model = '';
+  let lastTotal = '';
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let row: Record<string, unknown>;
@@ -2081,7 +2082,10 @@ function codexRequestEntry(
       if (String(completedItem.type) === 'AgentMessage' && Number.isFinite(ts))
         assistants.push({ ts, message: completedItem });
     }
-    if ((type === 'token_usage_record' || payloadType === 'token_count') && Number.isFinite(ts)) {
+    const total = payloadType === 'token_count' ? codexTotalKey(payload) : '';
+    const repeated = total !== '' && total === lastTotal;
+    if (total !== '') lastTotal = total;
+    if (!repeated && (type === 'token_usage_record' || payloadType === 'token_count') && Number.isFinite(ts)) {
       tokens.push({ ts, id: String(payload.response_id ?? ''), row });
     }
   }

@@ -134,9 +134,9 @@ function isDowngrade(stored: string | null): boolean {
   return Number.isFinite(storedNum) && Number.isFinite(currentNum) && storedNum > currentNum;
 }
 
-function countMessages(db: string): number {
+function countMessages(db: string, where = ''): number {
   try {
-    const rows = query(db, `SELECT COUNT(*) FROM messages;`);
+    const rows = query(db, `SELECT COUNT(*) FROM messages${where};`);
     return Number(rows[0]?.[0]) || 0;
   } catch {
     return 0;
@@ -173,7 +173,7 @@ function newestBackupMatches(stored: string | null): boolean {
   if (!body) return false;
   const copy = path.join(os.tmpdir(), `tersio-guard-${process.pid}.db`);
   try {
-    fs.writeFileSync(copy, body);
+    fs.writeFileSync(copy, body, { mode: 0o600 });
     const out = query(copy, `SELECT v FROM meta WHERE k='parser_version';`);
     return out.length > 0 && out[0][0] === stored;
   } catch {
@@ -265,13 +265,24 @@ const TTFT_VERSION = '1';
 /** Tool-facts marker: rows written before it carry names only, so one backfill fills sizes and errors. */
 const TOOL_FACTS_VERSION = '1';
 /** Codex facts gained cwd, tool timing, and request status; one transcript re-read fills them. */
-const CODEX_FACTS_VERSION = '2';
+const CODEX_FACTS_VERSION = '3';
+/** Claude rows are one per response, not one per content block; one transcript re-read folds them. */
+const CLAUDE_REQUESTS_VERSION = '1';
 const USD_ESTIMATE_VERSION = '1';
 
 function toolFactsBackfilled(db: string): boolean {
   try {
     const rows = query(db, `SELECT v FROM meta WHERE k='tool_facts';`);
     return rows.length > 0 && rows[0][0] === TOOL_FACTS_VERSION;
+  } catch {
+    return false;
+  }
+}
+
+function claudeRequestsBackfilled(db: string): boolean {
+  try {
+    const rows = query(db, `SELECT v FROM meta WHERE k='claude_requests';`);
+    return rows.length > 0 && rows[0][0] === CLAUDE_REQUESTS_VERSION;
   } catch {
     return false;
   }
@@ -564,11 +575,15 @@ export function readBackupSchedule(): string {
   }
 }
 
-/** Drop transcript rows past the window. The file rows stay, so a later sync appends the new turns instead of re-reading the old ones. */
-function pruneRetention(db: string): void {
+/** Rows older than this are dropped, in epoch ms; 0 keeps everything. */
+function retentionCutoff(): number {
   const days = readRetentionDays();
-  if (days <= 0) return;
-  const cutoff = Date.now() - days * 86_400_000;
+  return days > 0 ? Date.now() - days * 86_400_000 : 0;
+}
+
+/** Drop transcript rows past the window. The import applies the same cutoff, so a re-read never brings them back. */
+function pruneRetention(db: string, cutoff: number): void {
+  if (cutoff <= 0) return;
   try {
     run(db, `DELETE FROM messages WHERE t IS NOT NULL AND t < ${cutoff};`);
   } catch {
@@ -578,10 +593,11 @@ function pruneRetention(db: string): void {
 
 /** Snapshot on the schedule, skipping when the newest one is still fresh. */
 export function maybeScheduledBackup(): boolean {
-  const every = SCHEDULE_MS[readBackupSchedule()];
-  if (!every) return false;
   try {
+    // Listing also tightens the mode of older snapshots, so it runs whatever the schedule is.
     const newest = newestDataBackup();
+    const every = SCHEDULE_MS[readBackupSchedule()];
+    if (!every) return false;
     if (newest && Date.now() - newest.mtime < every) return false;
     createDataBackup();
     return true;
@@ -724,6 +740,7 @@ function parseFile(text: string, host?: string, file?: string, agent?: string): 
   // Per file: the DSH model and step starts must not outlive this transcript.
   const dsh: DshParseState = { steps: new Map() };
   const claude: ClaudeParseState = { requests: new Map() };
+  const claudeRows = new Map<string, number>();
   let codexProvider: string | null = null;
   let codexModel: string | null = null;
   let dshModel: string | null = null;
@@ -781,7 +798,7 @@ function parseFile(text: string, host?: string, file?: string, agent?: string): 
       const dur = durOf(parsed.durMs);
       const runInfo = parsed.run ?? { st: 'completed' as RunStatus };
       const note = runInfo.note?.replace(/[\t\n\r]/g, ' ').slice(0, 180);
-      rows.push({
+      const next: StoredRow = {
         t,
         model: canonicalModelId(model),
         i: intOf(usage.input),
@@ -801,7 +818,23 @@ function parseFile(text: string, host?: string, file?: string, agent?: string): 
         agent,
         id: rid,
         gateway: parsed.provider,
-      });
+      };
+      const at = parsed.responseId === undefined ? undefined : claudeRows.get(parsed.responseId);
+      if (at === undefined) {
+        if (parsed.responseId !== undefined) claudeRows.set(parsed.responseId, rows.length);
+        rows.push(next);
+        continue;
+      }
+      const held = rows[at];
+      const counted = next.i + next.o + next.cr + next.cw > 0;
+      rows[at] = {
+        ...next,
+        ...(counted ? {} : { i: held.i, o: held.o, cr: held.cr, cw: held.cw }),
+        d: next.d ?? held.d,
+        tf: held.tf ?? next.tf,
+        tools: [...held.tools, ...next.tools],
+        toolFacts: [...(held.toolFacts ?? []), ...(next.toolFacts ?? [])],
+      };
     } catch {
       /* skip corrupt lines */
     }
@@ -819,14 +852,27 @@ function insertSql(file: string, r: StoredRow): string {
   );
 }
 
+/** Rows the guard may compare: not those retention drops, nor hosts whose counting rule this sync changes. */
+function guardScope(db: string, cutoff: number): string {
+  const terms: string[] = [];
+  if (cutoff > 0) terms.push(`(t IS NULL OR t >= ${cutoff})`);
+  if (!claudeRequestsBackfilled(db) || !codexFactsBackfilled(db))
+    terms.push(`(h IS NULL OR h NOT IN ('claude','codex'))`);
+  return terms.length > 0 ? ` WHERE ${terms.join(' AND ')}` : '';
+}
+
 // Unchanged transcripts are skipped via mtime+size; rows for deleted ones are kept so rotation never erases history.
 export function syncUsageDb(): boolean {
   let db: string;
   guardReport = null;
   let preWipe = -1;
+  let cutoff = 0;
+  let guardWhere = '';
   let migrated = false;
   try {
     db = usageDbPath();
+    cutoff = retentionCutoff();
+    guardWhere = guardScope(db, cutoff);
     const stored = storedParserVersion(db);
     // The operator deleted sessions on purpose and wants the mirror to match: bypass the guard.
     const forced = process.env.TERSIO_FORCE_REPARSE === '1';
@@ -835,18 +881,21 @@ export function syncUsageDb(): boolean {
     migrated = stored !== null && stored !== PARSER_VERSION && !downgrade;
     if (downgrade)
       guardReport = `store was written by a newer tersio (parser ${stored} > ${PARSER_VERSION}); kept its rows and skipped the re-parse`;
-    if (migrated && !forced) preWipe = countMessages(db);
+    if (migrated && !forced) preWipe = countMessages(db, guardWhere);
     ensureSchema(db, forced);
     if (!downgrade && !usdEstimatesBackfilled(db)) {
       if (!forced && !migrated && countMessages(db) > 0) snapshotData();
       backfillUsdEstimates(db);
     }
     // One rewrite so the additive columns' NULL rows gain latency and tool facts; runs while a marker is absent.
-    if (!downgrade && (!ttftBackfilled(db) || !toolFactsBackfilled(db) || !codexFactsBackfilled(db)))
+    if (
+      !downgrade &&
+      (!ttftBackfilled(db) || !toolFactsBackfilled(db) || !codexFactsBackfilled(db) || !claudeRequestsBackfilled(db))
+    )
       markTranscriptsDirty(db);
     maybeScheduledBackup();
     // Retention applies even on a sync with nothing new, so a quiet machine still lets old rows age out.
-    pruneRetention(db);
+    pruneRetention(db, cutoff);
   } catch {
     return false;
   }
@@ -857,7 +906,7 @@ export function syncUsageDb(): boolean {
     if (process.env.TERSIO_SESSIONS_DIR === undefined) files.push(...dshSessionFiles());
     // OpenCode stores one JSON document per message, not JSONL.
     if (process.env.TERSIO_SESSIONS_DIR === undefined || process.env.TERSIO_OPENCODE_DIR !== undefined) {
-      walkJsonl(opencodeSessionsDir(), ocFiles, 5000, '.json');
+      walkJsonl(opencodeSessionsDir(), ocFiles, '.json');
     }
   } catch {
     return false;
@@ -869,7 +918,7 @@ export function syncUsageDb(): boolean {
   if (process.env.TERSIO_SESSIONS_DIR === undefined || process.env.TERSIO_OPENCODE_DB !== undefined) {
     const newest = newestOpencodeMs(db);
     // A store predating the tool names re-reads the whole table once; the marker closes the window.
-    const since = newest === null || !opencodeToolsBackfilled(db) ? 0 : newest - OPENCODE_DB_OVERLAP_MS;
+    const since = Math.max(cutoff, newest === null || !opencodeToolsBackfilled(db) ? 0 : newest - OPENCODE_DB_OVERLAP_MS);
     if (newest !== null || fs.existsSync(ocDbPath)) {
       ocDbRows.push(...readOpencodeDbRows(ocDbPath, since));
     }
@@ -889,7 +938,7 @@ export function syncUsageDb(): boolean {
     const prev = known[file];
     if (!prev || prev.mtime !== entry.mtime || prev.size !== entry.size) changed.push(file);
   }
-  // `ocDbRows` is non-empty whenever the backfill window is open, so this never skips it.
+  // No OpenCode row inside the window means nothing to backfill, so returning early is safe.
   if (!changed.length && !ocDbRows.length) return true;
   const chunks: string[] = [];
   let chunkBytes = 0;
@@ -930,6 +979,7 @@ export function syncUsageDb(): boolean {
       if (text !== null) {
         if (!push(`DELETE FROM messages WHERE file_id=(SELECT id FROM files WHERE path=${esc(file)});`)) return false;
         for (const r of parseFile(text, hostOfSessionFile(file), file, agentOfSessionText(text))) {
+          if (r.t !== null && r.t < cutoff) continue;
           if (!push(insertSql(file, r))) return false;
         }
       }
@@ -938,6 +988,7 @@ export function syncUsageDb(): boolean {
     for (const row of ocDbRows) {
       const parsed = classifyOpencodeMessage(row.row);
       if (!parsed) continue;
+      if (parsed.ms !== undefined && parsed.ms < cutoff) continue;
       // One synthetic path per row id, so the delete-and-reinsert that follows is idempotent.
       const key = `${ocDbPath}#${row.id}`;
       if (
@@ -964,10 +1015,11 @@ export function syncUsageDb(): boolean {
     if (!push(`INSERT OR REPLACE INTO meta (k, v) VALUES ('ttft_backfill','${TTFT_VERSION}');`)) return false;
     if (!push(`INSERT OR REPLACE INTO meta (k, v) VALUES ('tool_facts','${TOOL_FACTS_VERSION}');`)) return false;
     if (!push(`INSERT OR REPLACE INTO meta (k, v) VALUES ('codex_facts','${CODEX_FACTS_VERSION}');`)) return false;
+    if (!push(`INSERT OR REPLACE INTO meta (k, v) VALUES ('claude_requests','${CLAUDE_REQUESTS_VERSION}');`)) return false;
   }
   if (!flush()) return false;
   if (preWipe > 0) {
-    const kept = countMessages(db);
+    const kept = countMessages(db, guardWhere);
     if (kept < preWipe * REPARSE_GUARD_RATIO) {
       const newest = newestDataBackup();
       const ledger = path.basename(usageDbPath());
