@@ -564,7 +564,11 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   // Tersio's rtk hook and the legacy installer hook both rewrite bash for omp.
   const legacyRtk = duplicateRtkHook(ompDir, readRtkDefault('omp'));
   if (legacyRtk !== null)
-    warnLine('rtk-duplicate-hook', `remove ${legacyRtk}: Tersio's rtk hook already rewrites bash`, true);
+    warnLine(
+      'rtk-duplicate-hook',
+      `${legacyRtk}: Tersio's rtk hook already rewrites bash — run: tersio doctor --fix rtk (or remove the file)`,
+      true,
+    );
   // Headroom is the user's own opt-in install; its binary and compression are checked here.
   const headroomVersion = headroomVersionRaw?.match(/version\s+(\S+)/)?.[1] ?? headroomVersionRaw ?? '';
   if (headroomBin !== null) {

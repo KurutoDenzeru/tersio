@@ -643,7 +643,7 @@ function tempHome(): { dir: string; log: string } {
 test('dry-run prints the would-run line and never executes the binary', async () => {
   const { dir, log } = tempHome();
   try {
-    const ok = await wireRtk(fakeRtk(dir), 'omp', { dryRun: true });
+    const ok = await wireRtk(fakeRtk(dir), 'pi', { dryRun: true });
     expect(ok).toBe(true);
     expect(existsSync(log), 'fake binary must not run in dry-run').toBe(false);
   } finally {
@@ -651,13 +651,13 @@ test('dry-run prints the would-run line and never executes the binary', async ()
   }
 });
 
-test('success path runs init -g --agent omp once', async () => {
+test('success path runs init -g --agent pi once', async () => {
   const { dir, log } = tempHome();
   try {
-    const ok = await wireRtk(fakeRtk(dir), 'omp', {});
+    const ok = await wireRtk(fakeRtk(dir), 'pi', {});
     expect(ok).toBe(true);
     const calls = readFileSync(log, 'utf8').trim().split('\n');
-    expect(calls).toEqual(['init -g --agent omp']);
+    expect(calls).toEqual(['init -g --agent pi']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -666,7 +666,7 @@ test('success path runs init -g --agent omp once', async () => {
 test('failing binary returns false without throwing', async () => {
   const { dir, log } = tempHome();
   try {
-    const ok = await wireRtk(fakeRtk(dir, 3), 'omp', {});
+    const ok = await wireRtk(fakeRtk(dir, 3), 'pi', {});
     expect(ok).toBe(false);
     expect(readFileSync(log, 'utf8')).toMatch(/init/);
   } finally {
@@ -686,12 +686,41 @@ test('opencode never installs a separate rtk plugin', async () => {
   }
 });
 
+test('omp never runs rtk init and drops only the hook rtk generated', async () => {
+  await inHome(async (home) => {
+    const { dir, log } = tempHome();
+    const vars = ['PI_CODING_AGENT_DIR', 'PI_CONFIG_DIR'] as const;
+    const previous = vars.map((name) => process.env[name]);
+    for (const name of vars) delete process.env[name];
+    const hook = path.join(home, '.omp', 'agent', 'extensions', 'rtk.ts');
+    const generated = '// RTK Pi extension\nexport default () => "rtk rewrite";\n';
+    try {
+      mkdirSync(path.dirname(hook), { recursive: true });
+      writeFileSync(hook, generated, 'utf8');
+      expect(await wireRtk(fakeRtk(dir), 'omp', { dryRun: true })).toBe(true);
+      expect(readFileSync(hook, 'utf8'), 'a dry run removes nothing').toBe(generated);
+      expect(await wireRtk(fakeRtk(dir), 'omp', { quiet: true })).toBe(true);
+      expect(existsSync(hook)).toBe(false);
+      writeFileSync(hook, '// my own rtk hook\n', 'utf8');
+      await wireRtk(fakeRtk(dir), 'omp', { quiet: true });
+      expect(readFileSync(hook, 'utf8')).toBe('// my own rtk hook\n');
+      expect(existsSync(log), 'the tersio plugin owns the rewrite').toBe(false);
+    } finally {
+      vars.forEach((name, index) => {
+        const value = previous[index];
+        if (value !== undefined) process.env[name] = value;
+      });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 // The wiring only invokes rtk; prove the real hook rewrites, skipped when rtk is absent (others cover that).
 const realRtk = resolveRtkBinary();
 
-/** Wires one host against real rtk and returns its `tool_call` hook's command; omp and pi share hooks. */
+/** Wires one host against real rtk and returns its `tool_call` hook's command; pi and pig share hooks. */
 async function rewiredCommand(
-  host: 'omp' | 'pi' | 'pig',
+  host: 'pi' | 'pig',
   hookPath: string[],
 ): Promise<{ command: string | null; registered: boolean }> {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-rtk-real-'));
@@ -749,23 +778,16 @@ async function rewiredCommand(
   }
 }
 
-const HOOK_TAIL = ['.omp', 'agent', 'extensions', 'rtk.ts'] as const;
 const PI_HOOK_TAIL = ['.pi', 'agent', 'extensions', 'rtk.ts'] as const;
 const PIG_HOOK_TAIL = ['.pig', 'agent', 'extensions', 'rtk.ts'] as const;
 
-test.skipIf(!realRtk || process.platform === 'win32')('the wired omp hook rewrites a bash command', async () => {
-  const wired = await rewiredCommand('omp', [...HOOK_TAIL]);
-  expect(wired.registered, 'rtk init must have written a hook that registers tool_call').toBe(true);
-  expect(wired.command, 'the generated hook must rewrite a bash command through rtk').toBe('rtk grep -rn foo .');
-});
-
-// Same invocation, same hook, different agent directory: pi gets the same proof, not a second integration.
 test.skipIf(!realRtk || process.platform === 'win32')('the wired pi hook rewrites a bash command', async () => {
   const wired = await rewiredCommand('pi', [...PI_HOOK_TAIL]);
   expect(wired.registered, 'rtk init must have written a hook that registers tool_call').toBe(true);
   expect(wired.command, 'the generated hook must rewrite a bash command through rtk').toBe('rtk grep -rn foo .');
 });
 
+// Same invocation, same hook, different agent directory: PiG gets the same proof, not a second integration.
 test.skipIf(!realRtk || process.platform === 'win32')('the wired pig hook rewrites a bash command', async () => {
   const wired = await rewiredCommand('pig', [...PIG_HOOK_TAIL]);
   expect(wired.registered, 'rtk init must have written a hook that registers tool_call').toBe(true);

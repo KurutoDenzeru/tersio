@@ -85,7 +85,8 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
       const dir = ompAgentDir();
       return dir ? path.join(dir, 'mcp.json') : null;
     },
-    rtkAgent: 'omp',
+    rtkAgent: null,
+    rtkPlugin: true,
     headroom: true,
     headroomDurable: true,
     headroomGateway: true,
