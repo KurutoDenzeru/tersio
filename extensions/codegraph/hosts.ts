@@ -8,6 +8,7 @@ import {
     getCodeGraphStatus,
     indexCodeGraph,
     onToolFinished,
+    releaseWatching,
     stopWatching,
     syncCodeGraph,
 } from './client.ts';
@@ -58,6 +59,8 @@ export default function codegraphExtension(pi: ExtensionApi): void {
   let unavailableNotice = false;
   // Roots whose watcher this session already started, so a prompt does not retry a failed build every turn.
   const started = new Set<string>();
+  // This load's identity among the sessions sharing a watcher.
+  const holder = {};
   const host = hostIdOf(pi);
 
   // Session hooks start the index and watcher only where CodeGraph is on. Tools and the command stay registered either way.
@@ -70,7 +73,7 @@ export default function codegraphExtension(pi: ExtensionApi): void {
     if (!enabled) {
       // Switched off mid-session: the worker and its sync timer must not keep running.
       const root = findRepoRoot(cwd);
-      if (root && started.delete(root)) await stopWatching(cwd).catch(() => undefined);
+      if (root && started.delete(root)) await stopWatching(cwd, holder).catch(() => undefined);
       return;
     }
     const root = findRepoRoot(cwd);
@@ -78,10 +81,14 @@ export default function codegraphExtension(pi: ExtensionApi): void {
     if (perPrompt && started.has(root)) return;
     try {
       const missing = !resolveCodeGraphLibrary();
-      const accepted = await ensureInitializedAndWatching(cwd, (message) => {
-        bootstrapNotice = false;
-        ctx?.ui?.notify?.(`CodeGraph installation failed: ${message}`, 'warning');
-      });
+      const accepted = await ensureInitializedAndWatching(
+        cwd,
+        (message) => {
+          bootstrapNotice = false;
+          ctx?.ui?.notify?.(`CodeGraph installation failed: ${message}`, 'warning');
+        },
+        holder,
+      );
       if (accepted) {
         started.add(root);
         unavailableNotice = false;
@@ -124,11 +131,9 @@ export default function codegraphExtension(pi: ExtensionApi): void {
     pi.on?.(eventName, (_event: unknown, ctx?: ExtensionCtx) => startSession(ctx, false));
   }
   if (host !== 'opencode') {
-    pi.on?.('session_shutdown', async (_event: unknown, ctx?: ExtensionCtx) => {
-      const cwd = ctx?.cwd ?? pi.cwd ?? process.cwd();
-      const root = findRepoRoot(cwd);
-      if (root) started.delete(root);
-      await stopWatching(cwd);
+    pi.on?.('session_shutdown', async () => {
+      started.clear();
+      await releaseWatching(holder);
     });
   }
 

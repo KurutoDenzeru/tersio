@@ -149,6 +149,42 @@ describe('CodeGraph client process bridge', () => {
   );
 });
 
+test("a finished session leaves a sibling's watcher running", async () => {
+  await withHome(async (home) => {
+    const project = path.join(home, 'project');
+    const bundle = path.join(home, 'codegraph-bundle');
+    const library = path.join(bundle, 'lib', 'dist', 'index.js');
+    mkdirSync(path.join(project, '.git'), { recursive: true });
+    mkdirSync(path.dirname(library), { recursive: true });
+    writeFileSync(path.join(project, 'fixture.ts'), 'export function onlySymbol() {}\n');
+    writeFileSync(library, fakeCodeGraph);
+    const bundledNode = path.join(bundle, process.platform === 'win32' ? 'node.exe' : 'node');
+    if (process.platform === 'win32') copyFileSync(process.execPath, bundledNode);
+    else symlinkSync(process.execPath, bundledNode);
+
+    const script = `
+      import { ensureInitializedAndWatching, getCodeGraphStatus, releaseWatching, shutdownCodeGraphWorker } from ${JSON.stringify(pathToFileURL(clientPath).href)};
+      const project = process.cwd();
+      const a = {};
+      const b = {};
+      try {
+        await ensureInitializedAndWatching(project, undefined, a);
+        await ensureInitializedAndWatching(project, undefined, b);
+        await releaseWatching(a);
+        const afterFirst = (await getCodeGraphStatus(project)).watcherObserved;
+        await releaseWatching(b);
+        const afterLast = (await getCodeGraphStatus(project)).watcherObserved;
+        process.stdout.write(JSON.stringify({ afterFirst, afterLast }));
+      } finally {
+        await shutdownCodeGraphWorker();
+      }
+    `;
+    const result = await runScript(script, project, cliEnv(home, { CODEGRAPH_LIB_PATH: library }));
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ afterFirst: true, afterLast: false });
+  });
+});
+
 // The installed plugin ships only worker.ts, under node_modules, where Node refuses to strip types.
 test.skipIf(!hasBun())('an installed plugin under node_modules runs the TypeScript worker under bun', async () => {
   await withHome(async (home) => {

@@ -35,6 +35,9 @@ interface Worker {
 
 let worker: Worker | undefined;
 
+/** Sessions using each repository's watcher. A subagent shares the process, so only the last one out stops it. */
+const holders = new Map<string, Set<object>>();
+
 interface Bootstrap {
   controller: AbortController;
   roots: Map<string, ((message: string) => void) | undefined>;
@@ -232,9 +235,15 @@ export async function ensureCodeGraphBundle(root = process.cwd(), report?: (mess
 export async function ensureInitializedAndWatching(
   root = process.cwd(),
   report?: (message: string) => void,
+  holder?: object,
 ): Promise<boolean> {
   const project = findRepoRoot(root);
   if (!project) return false;
+  if (holder) {
+    const held = holders.get(project) ?? new Set<object>();
+    held.add(holder);
+    holders.set(project, held);
+  }
   if (!resolveCodeGraphLibrary()) {
     if (
       process.env.PI_OFFLINE === '1' ||
@@ -279,8 +288,15 @@ export const indexCodeGraph = (root = process.cwd()): Promise<CodeGraphStats> =>
 export const exploreSymbol = (query: string, root = process.cwd()): Promise<ExploreResult> =>
   request({ op: 'explore', root, query });
 
-export async function stopWatching(root = process.cwd()): Promise<void> {
+/** Drops one hold and stops with the last one. Without a holder it stops at once. */
+export async function stopWatching(root = process.cwd(), holder?: object): Promise<void> {
   const project = findRepoRoot(root) ?? path.resolve(root);
+  if (holder) {
+    const held = holders.get(project);
+    held?.delete(holder);
+    if (held?.size) return;
+  }
+  holders.delete(project);
   bootstrap?.roots.delete(project);
   clearWatcherStatus(project);
   bootstrapStatusRoots.delete(project);
@@ -288,7 +304,14 @@ export async function stopWatching(root = process.cwd()): Promise<void> {
     bootstrap.controller.abort();
     await bootstrap.done;
   }
+  // A session that started during the wait owns the watcher now.
+  if (holders.has(project)) return;
   if (worker?.child.connected) await request({ op: 'stop', root });
+}
+
+/** Releases every repository this session held. */
+export async function releaseWatching(holder: object): Promise<void> {
+  for (const [project, held] of [...holders]) if (held.has(holder)) await stopWatching(project, holder);
 }
 
 /** Close the worker process and wait for it to exit, so the bundle's node binary is no longer held open. */

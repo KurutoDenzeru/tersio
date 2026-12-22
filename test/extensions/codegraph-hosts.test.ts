@@ -2,7 +2,7 @@ import {mkdirSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {expect, test, vi} from 'vitest';
 import codegraphExtension from '../../extensions/codegraph/hosts.ts';
-import {ensureInitializedAndWatching} from '../../extensions/codegraph/client.ts';
+import {ensureInitializedAndWatching, releaseWatching} from '../../extensions/codegraph/client.ts';
 import type {ExtensionApi, ExtensionCtx, SystemPromptEvent} from '../../extensions/shared/types.ts';
 import {withHome} from '../helpers/env.ts';
 
@@ -12,6 +12,7 @@ vi.mock('../../extensions/codegraph/client.ts', () => ({
   getCodeGraphStatus: vi.fn<() => void>(),
   indexCodeGraph: vi.fn<() => void>(),
   onToolFinished: vi.fn<() => void>(),
+  releaseWatching: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   stopWatching: vi.fn<() => void>(),
   syncCodeGraph: vi.fn<() => void>(),
 }));
@@ -84,6 +85,23 @@ test('Pi guidance uses fresh defaults, appends safely, deduplicates, and tolerat
     const optedOut: SystemPromptEvent = { systemPrompt: 'User prompt' };
     expect(await beforeStart(optedOut)).toBeUndefined();
     expect(optedOut.systemPrompt).toBe('User prompt');
+  });
+});
+
+test('each session releases its own hold', async () => {
+  await withHome(async (home) => {
+    const project = path.join(home, 'project');
+    mkdirSync(path.join(project, '.git'), { recursive: true });
+    vi.mocked(ensureInitializedAndWatching).mockClear();
+    const sessions = [createHarness('pi', project), createHarness('pi', project)];
+    for (const handlers of sessions) await handlers.get('session_start')?.({}, { cwd: project });
+    const [first, second] = vi.mocked(ensureInitializedAndWatching).mock.calls.map((call) => call[2]);
+    expect(first).toBeDefined();
+    expect(second).not.toBe(first);
+
+    await sessions[0]?.get('session_shutdown')?.({}, { cwd: project });
+    expect(releaseWatching).toHaveBeenCalledOnce();
+    expect(releaseWatching).toHaveBeenCalledWith(first);
   });
 });
 
