@@ -91,7 +91,7 @@ export const HEADROOM_UPSTREAM_ENV: Record<UpstreamDialect, string> = {
   openai: 'OPENAI_TARGET_API_URL',
 };
 /** Where headroom forwards a dialect whose flag is absent: the vendor's public API. */
-const HEADROOM_PUBLIC_UPSTREAM: Record<UpstreamDialect, string> = {
+export const HEADROOM_PUBLIC_UPSTREAM: Record<UpstreamDialect, string> = {
   anthropic: 'https://api.anthropic.com',
   openai: 'https://api.openai.com',
 };

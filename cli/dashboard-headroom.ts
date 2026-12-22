@@ -17,6 +17,8 @@ import {
     headroomRouteUpstreams,
     routeHostOff,
     routeHostOn,
+    routedHeadroomUpstreams,
+    type RoutedUpstreams,
 } from '../extensions/shared/headroom-routes.ts';
 import {liveHeadroomUpstreams, tersioBridgeOn} from '../extensions/shared/headroom-runtime.ts';
 import {readHeadroomReport} from '../extensions/shared/agent-stats.ts';
@@ -67,7 +69,18 @@ export async function handleHeadroomRoutes(
       ctx.json(res, 400, { ok: false, error: 'headroom is not installed' });
       return true;
     }
-    ctx.json(res, 200, await ctx.ensureRuntime(bin));
+    let needs: RoutedUpstreams;
+    try {
+      needs = routedHeadroomUpstreams();
+    } catch (error) {
+      ctx.json(res, 409, { ok: false, error: `Headroom routes could not be inspected: ${(error as Error).message}` });
+      return true;
+    }
+    ctx.json(
+      res,
+      200,
+      needs.conflict ? { ok: false, error: needs.conflict } : await ctx.ensureRuntime(bin, needs.upstreams),
+    );
     return true;
   }
   // Every Tersio agent, with the one fact a reader needs: does its traffic reach the proxy.
@@ -156,8 +169,9 @@ export async function handleHeadroomRoutes(
       let wanted: HeadroomUpstreams;
       let conflict: string | null;
       try {
-        wanted = headroomRouteUpstreams(name);
-        conflict = headroomRestartConflict(name, wanted, liveHeadroomUpstreams());
+        const needs = routedHeadroomUpstreams(name);
+        wanted = needs.upstreams;
+        conflict = needs.conflict ?? headroomRestartConflict(name, headroomRouteUpstreams(name), liveHeadroomUpstreams());
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         ctx.json(res, 409, { ok: false, error: `Headroom routes could not be inspected: ${detail}` });

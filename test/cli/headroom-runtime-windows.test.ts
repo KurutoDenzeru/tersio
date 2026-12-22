@@ -178,6 +178,41 @@ test('a fresh Windows start accepts its inspected requested upstream', async () 
   });
 }, 10_000);
 
+test('a start names both upstreams', async () => {
+  await withHome(async (home) => {
+    const previousEnv = process.env;
+    process.env = {
+      HOME: home,
+      USERPROFILE: home,
+      TERSIO_HOME: path.join(home, '.tersio'),
+      TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:9911/',
+      TERSIO_HEADROOM_WAIT_MS: '1000',
+    };
+    try {
+      let checks = 0;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({ ok: ++checks >= 5 }) as Response);
+      let scans = 0;
+      mockProcesses(
+        () => (++scans === 1 ? [] : [31]),
+        () => '"C:\\Headroom\\headroom.exe" proxy --port=9911 --openai-api-url="https://actual.example/v1"',
+      );
+      vi.mocked(spawn).mockReturnValue({
+        on: vi.fn<() => void>(),
+        unref: vi.fn<() => void>(),
+        exitCode: null,
+        signalCode: null,
+      } as unknown as ChildProcess);
+
+      await ensureHeadroomRuntime('fixture-headroom.exe', { openai: 'https://actual.example/v1' });
+      const args = vi.mocked(spawn).mock.calls[0]![1] as string[];
+      expect(args[args.indexOf('--anthropic-api-url') + 1]).toBe('https://api.anthropic.com');
+      expect(args).toContain('--anthropic-api-url');
+    } finally {
+      process.env = previousEnv;
+    }
+  });
+}, 10_000);
+
 test('a secret environment URL is never copied into startup arguments', async () => {
   await withHome(async (home) => {
     const secret = 'https://user:password@example.com/v1?key=secret';

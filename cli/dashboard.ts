@@ -22,6 +22,7 @@ import type {CurrencyCode} from './currency.ts';
 import {isCurrencyCode} from './currency.ts';
 import {qrTerminal} from './qr.ts';
 import {ensureHeadroomRuntime} from '../extensions/shared/headroom-runtime.ts';
+import {routedHeadroomUpstreams} from '../extensions/shared/headroom-routes.ts';
 import {handleBenchRoutes} from './dashboard-bench.ts';
 import {handleCodeGraphRoutes} from './dashboard-codegraph.ts';
 import {handleHeadroomRoutes} from './dashboard-headroom.ts';
@@ -1811,7 +1812,13 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       }
       const runtimeBin = resolveHeadroomBinary();
       if (runtimeBin && detectHosts().some((host) => readHeadroomRoute(host.id).routed)) {
-        void ensureHeadroomRuntime(runtimeBin);
+        try {
+          const needs = routedHeadroomUpstreams();
+          if (needs.conflict) console.error(`[warn] Headroom not started: ${needs.conflict}`);
+          else void ensureHeadroomRuntime(runtimeBin, needs.upstreams);
+        } catch (error) {
+          console.error(`[warn] Headroom not started: ${(error as Error).message}`);
+        }
       }
       startUpdateWatch();
       const warm: RangeKey[] = process.env.TERSIO_WARM === '0' ? [] : ['24h', '7d', 'all'];

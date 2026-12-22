@@ -49,6 +49,7 @@ afterEach(() => vi.unstubAllEnvs());
 vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../extensions/shared/headroom-runtime.ts')>()),
   liveHeadroomUpstreams: () => null,
+  headroomRuntimeUp: async () => false,
   ensureHeadroomRuntime: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({
     ok: true,
     detail: 'fixture',

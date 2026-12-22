@@ -88,7 +88,7 @@ import {
 import {ensureHeadroomRuntime, headroomFitsMachine} from '../extensions/shared/headroom-runtime.ts';
 import {resolveCodeGraphLibrary} from '../extensions/codegraph/shared.ts';
 import {disableCodeGraphTelemetry, installCodeGraphBundle} from '../extensions/codegraph/install.ts';
-import {headroomRoutePreflight, headroomRouteUpstreams, routeHostOn} from '../extensions/shared/headroom-routes.ts';
+import {headroomRoutePreflight, routedHeadroomUpstreams, routeHostOn} from '../extensions/shared/headroom-routes.ts';
 import type {HostDefaultField, Profile} from './profile.ts';
 import {formatCliStatus, saveHostDefaults, storedProfile, storedProfileSync, writePluginSettings} from './profile.ts';
 import {OMP_SESSION_HEADROOM_NOTE} from './modes.ts';
@@ -810,7 +810,9 @@ async function lifecycleHeadroom(host: HostId, enabled: boolean, profile: Profil
     const preflight = headroomRoutePreflight(host);
     if (preflight && !preflight.ok) throw new Error(preflight.detail);
     // The config points the agent at the proxy, so the runtime starts first, forwarding what the route needs.
-    const runtime = await ensureHeadroomRuntime(bin, headroomRouteUpstreams(host));
+    const needs = routedHeadroomUpstreams(host);
+    if (needs.conflict) throw new Error(needs.conflict);
+    const runtime = await ensureHeadroomRuntime(bin, needs.upstreams);
     if (!runtime.ok) throw new Error(runtime.detail);
     // One writer per agent, all of them Tersio's: the route is written and put back here.
     const routed = await routeHostOn(host, proxyUrl);

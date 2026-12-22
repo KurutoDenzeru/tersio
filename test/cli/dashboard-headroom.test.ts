@@ -173,6 +173,32 @@ test('the route endpoint writes a route and takes it back', async () => {
   });
 });
 
+test('the runtime endpoint passes the routed upstreams', async () => {
+  await withHome(async (home) => {
+    const release = pinHeadroom(home);
+    try {
+      piHome(home);
+      const { ctx } = collector();
+      ctx.bodyOf = async () => ({ name: 'pi', on: true });
+      await handleHeadroomRoutes(
+        Object.assign(fakeMessage(), { url: '/api/headroom/route', method: 'POST' }),
+        fakeResponse(),
+        ctx,
+      );
+      const ensure = vi.fn<HeadroomRouteCtx['ensureRuntime']>(async () => ({ ok: true, detail: 'started' }));
+      ctx.ensureRuntime = ensure;
+      await handleHeadroomRoutes(
+        Object.assign(fakeMessage(), { url: '/api/headroom/runtime', method: 'POST' }),
+        fakeResponse(),
+        ctx,
+      );
+      expect(ensure.mock.calls[0]?.[1]).toEqual({ openai: 'http://127.0.0.1:3425/v1' });
+    } finally {
+      release();
+    }
+  });
+});
+
 test('a route restore error is reported without stopping the shared proxy', async () => {
   await withHome(async (home) => {
     const release = pinHeadroom(home);

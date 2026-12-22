@@ -20,6 +20,7 @@ import {
     proxyArgsForDeployment,
     reapSessionGatewayOrphans,
     registerSessionGatewayChild,
+    saveDeploymentUpstreams,
     sessionGatewayChildPids,
     withHeadroomRuntimeLock,
     withoutTelemetry,
@@ -370,6 +371,28 @@ test('removal lock excludes concurrent runtime operations and releases afterward
     gate.resolve();
     expect(await first).toBe(true);
     expect(await withHeadroomRuntimeLock(async () => true)).toBe(true);
+  });
+});
+
+test('saved upstreams survive a rebuilt manifest', () => {
+  withHome((home) => {
+    const port = 9911;
+    const deploy = path.join(home, '.headroom', 'deploy', 'init');
+    mkdirSync(deploy, { recursive: true });
+    const file = path.join(deploy, 'manifest.json');
+    writeFileSync(file, JSON.stringify({ port, proxy_args: ['--port', String(port)], base_env: {} }), 'utf8');
+
+    saveDeploymentUpstreams({ openai: 'https://gw.example/v1' }, port);
+    const saved = JSON.parse(readFileSync(file, 'utf8')) as {
+      proxy_args: string[];
+      base_env: Record<string, string>;
+    };
+    expect(saved.proxy_args).toContain('--openai-api-url');
+    expect(saved.base_env.OPENAI_TARGET_API_URL).toBe('https://gw.example/v1');
+
+    const before = readFileSync(file, 'utf8');
+    saveDeploymentUpstreams({ openai: 'https://user:pw@gw.example/v1' }, port);
+    expect(readFileSync(file, 'utf8')).toBe(before);
   });
 });
 

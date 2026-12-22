@@ -7,6 +7,7 @@ import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, st
 import path from 'node:path';
 import type {HeadroomUpstreams} from './headroom-proxy.ts';
 import {
+    HEADROOM_PUBLIC_UPSTREAM,
     HEADROOM_UPSTREAM_ENV,
     HEADROOM_UPSTREAM_FLAG,
     headroomProxyPort,
@@ -737,6 +738,12 @@ function configureDeployment(entry: DeploymentProfile, upstreams: HeadroomUpstre
   }
 }
 
+/** `headroom init` rebuilds its manifest without upstreams, so they are saved again after it runs. */
+export function saveDeploymentUpstreams(upstreams: HeadroomUpstreams, port: number = headroomProxyPort()): void {
+  if (upstreamEntries(upstreams).some(([, url]) => sensitiveUpstream(url))) return;
+  for (const entry of deploymentProfiles(port)) configureDeployment(entry, upstreams);
+}
+
 async function waitForRuntime(): Promise<boolean> {
   const deadline = Date.now() + proxyWaitMs();
   while (Date.now() < deadline) {
@@ -765,6 +772,16 @@ async function startRuntime(bin: string, upstreams: HeadroomUpstreams = {}): Pro
       if (url && !sensitiveUpstream(url) && !flagValue(args, HEADROOM_UPSTREAM_FLAG[dialect])) {
         args = withFlag(args, HEADROOM_UPSTREAM_FLAG[dialect], url);
       }
+    }
+    // An explicit flag is the only upstream macOS and Windows can read back from a running proxy.
+    const openaiUrl = flagValue(args, HEADROOM_UPSTREAM_FLAG.openai) || env[HEADROOM_UPSTREAM_ENV.openai] || '';
+    const impliedAnthropic =
+      !!(env.ANTHROPIC_FOUNDRY_BASE_URL || env.GITHUB_COPILOT_API_URL || env.GITHUB_COPILOT_PROXY_URL) ||
+      /githubcopilot\.com/i.test(openaiUrl);
+    for (const dialect of UPSTREAM_DIALECTS) {
+      if (flagValue(args, HEADROOM_UPSTREAM_FLAG[dialect]) || env[HEADROOM_UPSTREAM_ENV[dialect]]) continue;
+      if (dialect === 'anthropic' && impliedAnthropic) continue;
+      args = withFlag(args, HEADROOM_UPSTREAM_FLAG[dialect], HEADROOM_PUBLIC_UPSTREAM[dialect]);
     }
     args = withoutTelemetry(args);
     if (

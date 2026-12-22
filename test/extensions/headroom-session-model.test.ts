@@ -457,6 +457,8 @@ test.each(['session_start', 'before_provider_request'])(
         .spyOn(headroomRuntime, 'ensureHeadroomRuntime')
         .mockResolvedValue({ ok: true, detail: 'started' });
       const live = vi.spyOn(headroomRuntime, 'liveHeadroomUpstreams').mockReturnValue(null);
+      // A proxy running on this machine must not answer for the fixture.
+      const up = vi.spyOn(headroomRuntime, 'headroomRuntimeUp').mockResolvedValue(false);
       const stderr = vi.spyOn(console, 'error').mockImplementation(() => { });
       try {
         const on = vi.fn<ExtensionApi['on']>();
@@ -468,6 +470,7 @@ test.each(['session_start', 'before_provider_request'])(
       } finally {
         ensure.mockRestore();
         live.mockRestore();
+        up.mockRestore();
         stderr.mockRestore();
       }
     });

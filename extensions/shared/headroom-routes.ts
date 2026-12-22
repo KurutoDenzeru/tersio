@@ -7,6 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { HeadroomUpstreams, UpstreamDialect } from './headroom-proxy.ts';
 import {
+  HEADROOM_PUBLIC_UPSTREAM,
   headroomProxyPort,
   headroomProxyUpstream,
   headroomProxyUrl,
@@ -15,11 +16,13 @@ import {
   opencodeConfigFiles,
   restoreOmpGateway,
   sameUpstream,
+  upstreamEntries,
   upstreamMismatches,
 } from './headroom-proxy.ts';
-import { liveHeadroomUpstreams } from './headroom-runtime.ts';
-import { ensureAgentProviderRoute } from './headroom-agent.ts';
+import { liveHeadroomUpstreams, saveDeploymentUpstreams } from './headroom-runtime.ts';
+import { agentProviderRoute, ensureAgentProviderRoute } from './headroom-agent.ts';
 import { codexConfigFile } from './codex-state.ts';
+import { claudeHome } from './claude-state.ts';
 import type { HeadroomRoute } from './headroom-routing.ts';
 import {
   describeHeadroomRoute,
@@ -129,13 +132,14 @@ function readCodexBackup(): CodexRootBackup | null {
   }
 }
 
-function writeCodexBackup(backup: CodexRootBackup): void {
+function writeCodexBackup(backup: CodexRootBackup): boolean {
   try {
     const root = tersioHome();
     mkdirSync(root, { recursive: true });
     writeFileSync(path.join(root, CODEX_HEADROOM_BACKUP), `${JSON.stringify(backup, null, 2)}\n`, 'utf8');
+    return true;
   } catch {
-    /* the route still works; the next unwrap falls back to Headroom's manifest */
+    return false;
   }
 }
 
@@ -237,6 +241,39 @@ export function inferCodexRootBackup(text: string, proxyUrl: string = headroomPr
   };
 }
 
+/** Undo our route in `text`: only values still on the proxy are ours, anything else is a newer edit. */
+function undoCodexRoute(text: string, held: CodexRootBackup, proxyUrl: string): string {
+  const provider = codexRootValue(text, 'model_provider');
+  const base = codexRootValue(text, 'openai_base_url');
+  const ours = provider.value === 'headroom';
+  const root = { ...held };
+  if (!ours && provider.value !== held.modelProvider) {
+    root.modelProvider = provider.value;
+    root.modelProviderPresent = provider.present;
+  }
+  if (!ours && (base.value === null || !sameProxyEndpoint(base.value, proxyUrl))) {
+    root.openaiBaseUrl = base.value;
+    root.openaiBaseUrlPresent = base.present;
+  }
+  return restoreCodexProvider(restoreCodexRoot(text, root), held, proxyUrl);
+}
+
+function restoreCodexProvider(text: string, held: CodexRootBackup, proxyUrl: string): string {
+  if (!held.provider || !held.providerBaseUrl) return text;
+  const section = `model_providers.${held.provider}`;
+  const now = codexSectionValue(text, section, 'base_url').value;
+  return now && sameProxyEndpoint(now, proxyUrl)
+    ? setTomlSectionValue(text, section, 'base_url', held.providerBaseUrl)
+    : text;
+}
+
+/** The user's own Codex settings: the backup, corrected by edits made since. */
+function codexOriginal(proxyUrl: string = headroomProxyUrl()): CodexRootBackup | null {
+  const held = readCodexBackup();
+  const text = codexConfigText();
+  return held && text !== null ? inferCodexRootBackup(undoCodexRoute(text, held, proxyUrl), proxyUrl) : held;
+}
+
 async function headroomCommand(args: string[]): Promise<{ ok: boolean; detail: string }> {
   const bin = resolveHeadroomBinary();
   if (!bin) return { ok: false, detail: 'headroom is not installed' };
@@ -256,24 +293,20 @@ async function headroomCommand(args: string[]): Promise<{ ok: boolean; detail: s
 export async function routeCodexHeadroom(proxyUrl: string = headroomProxyUrl()): Promise<NativeRouteResult> {
   const before = codexConfigText();
   if (before !== null) {
-    const inferred = inferCodexRootBackup(before, proxyUrl);
     const held = readCodexBackup();
-    writeCodexBackup(
-      held
-        ? {
-            ...inferred,
-            ...held,
-            provider: routableCodexProvider(held.provider) ?? inferred.provider,
-            providerBaseUrl: held.providerBaseUrl ?? inferred.providerBaseUrl,
-            providerBaseUrlPresent: held.providerBaseUrlPresent === true || inferred.providerBaseUrlPresent === true,
-            modelProviderPresent: held.modelProviderPresent || inferred.modelProviderPresent,
-            openaiBaseUrlPresent: held.openaiBaseUrlPresent || inferred.openaiBaseUrlPresent,
-          }
-        : inferred,
-    );
+    const clean = held ? undoCodexRoute(before, held, proxyUrl) : before;
+    const original = inferCodexRootBackup(clean, proxyUrl);
+    // A stale backup would write one provider's URL back under another's key, so the current config wins.
+    if (!held || JSON.stringify(original) !== JSON.stringify(held)) {
+      if (clean !== before) writeFileSync(codexConfigFile(), clean, 'utf8');
+      if (!writeCodexBackup(original)) return { ok: false, detail: 'codex: the backup could not be saved; not routed' };
+    }
   }
   const installed = await headroomCommand(['init', '-g', '--port', String(headroomProxyPort(proxyUrl)), 'codex']);
-  if (!installed.ok) return installed;
+  if (!installed.ok) {
+    if (!readHeadroomRoute('codex', proxyUrl).routed) removeCodexBackup();
+    return installed;
+  }
   const backup = readCodexBackup();
   const after = codexConfigText();
   // Codex appends `/responses` to this URL, and the proxy only upgrades the `/v1` path to a
@@ -295,26 +328,15 @@ export async function routeCodexHeadroom(proxyUrl: string = headroomProxyUrl()):
 
 export async function unwrapCodexHeadroom(): Promise<NativeRouteResult> {
   const before = codexConfigText();
-  const backup = readCodexBackup() ?? (before ? inferCodexRootBackup(before) : null);
+  const held = readCodexBackup();
+  // Read before the unwrap command rewrites the config.
+  const backup = codexOriginal() ?? (before ? inferCodexRootBackup(before) : null);
   const result = await headroomCommand(['unwrap', 'codex', '--no-stop-proxy']);
   if (result.ok && backup) {
     const text = codexConfigText();
     if (text !== null) {
-      let restored = removeTomlSection(text, 'model_providers.openai');
-      restored = restoreCodexRoot(restored, backup);
-      if (
-        backup.provider &&
-        backup.provider !== 'headroom' &&
-        backup.providerBaseUrlPresent &&
-        backup.providerBaseUrl
-      ) {
-        restored = setTomlSectionValue(
-          restored,
-          `model_providers.${backup.provider}`,
-          'base_url',
-          backup.providerBaseUrl,
-        );
-      }
+      let restored = restoreCodexRoot(removeTomlSection(text, 'model_providers.openai'), backup);
+      if (held) restored = restoreCodexProvider(restored, held, headroomProxyUrl());
       writeFileSync(codexConfigFile(), restored, 'utf8');
     }
     removeCodexBackup();
@@ -322,24 +344,58 @@ export async function unwrapCodexHeadroom(): Promise<NativeRouteResult> {
   return result;
 }
 
+function claudeFileBaseUrl(): string {
+  const env = readJson(path.join(claudeHome(), 'settings.json'))?.env as Record<string, unknown> | undefined;
+  return typeof env?.ANTHROPIC_BASE_URL === 'string' ? env.ANTHROPIC_BASE_URL : '';
+}
+
 /** Claude Code has a durable Headroom init: its own hooks and provider routing in settings.json. */
 export async function routeClaudeHeadroom(proxyUrl: string = headroomProxyUrl()): Promise<NativeRouteResult> {
-  const installed = await headroomCommand(['init', '-g', '--port', String(headroomProxyPort()), 'claude']);
-  if (!installed.ok) return installed;
+  const before = readHeadroomRoute('claude', proxyUrl);
+  const held = nativeRouteRecords('claude');
+  if (!before.routed) {
+    const record: HeadroomRouteRecord = {
+      file: path.join(claudeHome(), 'settings.json'),
+      provider: 'anthropic',
+      original: before.baseUrl ?? '',
+      written: nativeProxyUrl('anthropic', proxyUrl),
+      ...(claudeFileBaseUrl() ? { key: 'env.ANTHROPIC_BASE_URL' } : {}),
+    };
+    if (!saveRecords('claude', [record]))
+      return { ok: false, detail: 'claude: the route record could not be saved; nothing was changed' };
+  }
+  const installed = await headroomCommand(['init', '-g', '--port', String(headroomProxyPort(proxyUrl)), 'claude']);
   const route = readHeadroomRoute('claude', proxyUrl);
-  return route.routed
-    ? { ok: true, detail: `claude: ${describeHeadroomRoute(route)}` }
-    : { ok: false, detail: `claude: ${describeHeadroomRoute(route)}` };
+  if (!route.routed) saveRecords('claude', held);
+  if (!installed.ok) return installed;
+  return { ok: route.routed, detail: `claude: ${describeHeadroomRoute(route)}` };
 }
 
 /** Undo Headroom's Claude setup, but leave the proxy running: the caller stops it when no route is left. */
 export async function unwrapClaudeHeadroom(): Promise<NativeRouteResult> {
+  const current = claudeFileBaseUrl();
+  const record = nativeRouteRecords('claude')[0];
+  // A URL the user set after routing wins over the recorded one.
+  const keep =
+    current && !sameProxyEndpoint(current, headroomProxyUrl()) ? current : record?.key ? record.original : '';
   const result = await headroomCommand(['unwrap', 'claude', '--no-stop-proxy']);
   if (!result.ok) return result;
+  // Headroom's unwrap deletes ANTHROPIC_BASE_URL without restoring it.
+  if (keep && !claudeFileBaseUrl()) {
+    try {
+      const file = path.join(claudeHome(), 'settings.json');
+      const data = existsSync(file) ? readJson(file) : {};
+      if (!data) throw new Error('settings.json is not valid JSON');
+      data.env = { ...(data.env as Record<string, unknown> | undefined), ANTHROPIC_BASE_URL: keep };
+      writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    } catch (e) {
+      return { ok: false, detail: `claude: ANTHROPIC_BASE_URL could not be restored: ${(e as Error).message}` };
+    }
+  }
   const route = readHeadroomRoute('claude');
-  return route.routed
-    ? { ok: false, detail: `claude: ${describeHeadroomRoute(route)}` }
-    : { ok: true, detail: 'claude: Headroom routing removed' };
+  if (route.routed) return { ok: false, detail: `claude: ${describeHeadroomRoute(route)}` };
+  saveRecords('claude', []);
+  return { ok: true, detail: 'claude: Headroom routing removed' };
 }
 
 export function isNativeRouteHost(host: string): host is NativeRouteHost {
@@ -352,7 +408,10 @@ export function nativeProxyUrl(api: string, proxyUrl: string = headroomProxyUrl(
   return /anthropic|google-gemini-cli/i.test(api) ? root : `${root}/v1`;
 }
 
-export function nativeRouteRecords(host: NativeRouteHost): HeadroomRouteRecord[] {
+/** Claude is routed by Headroom's writer, but Tersio records the URL it replaced. */
+type RecordedHost = NativeRouteHost | 'claude';
+
+export function nativeRouteRecords(host: RecordedHost): HeadroomRouteRecord[] {
   return readState().headroomRoutes?.[host] ?? [];
 }
 
@@ -371,7 +430,7 @@ export function routeDrifted(host: string, route: HeadroomRoute): boolean {
   return nativeRouteRecords(host).some((record) => sameProxyEndpoint(current, record.original));
 }
 
-function saveRecords(host: NativeRouteHost, records: HeadroomRouteRecord[]): boolean {
+function saveRecords(host: RecordedHost, records: HeadroomRouteRecord[]): boolean {
   const before = readState().headroomRoutes;
   const all = { ...before };
   if (records.length > 0) all[host] = records;
@@ -695,18 +754,18 @@ export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = hea
     }
   }
   // A route only makes sense when the proxy names the provider it replaces for this protocol.
-  let live: { value: ReturnType<typeof liveHeadroomUpstreams> } | undefined;
+  const live = new Map<UpstreamDialect, HeadroomUpstreams | null>();
   for (const target of targets) {
-    const anthropic = /anthropic/i.test(target.api);
+    const dialect = dialectOf(target.api);
+    const anthropic = dialect === 'anthropic';
     // A host with no endpoint of its own still has a public default the proxy must name.
     const expected = target.original || (anthropic ? 'https://api.anthropic.com' : '');
     // A running proxy is what the route will actually reach, so its flags win; the saved deployment
     // answers only when none can be read. An absent flag means headroom's public default.
     const port = headroomProxyPort(proxyUrl);
-    live ??= { value: liveHeadroomUpstreams(port) };
-    const upstream = live.value
-      ? liveUpstream(live.value, anthropic ? 'anthropic' : 'openai')
-      : headroomProxyUpstream(target.api, undefined, port);
+    if (!live.has(dialect)) live.set(dialect, liveHeadroomUpstreams(port, [dialect]));
+    const running = live.get(dialect) ?? null;
+    const upstream = running ? liveUpstream(running, dialect) : headroomProxyUpstream(target.api, undefined, port);
     if (!upstream) {
       const flag = anthropic ? '--anthropic-api-url' : '--openai-api-url';
       return {
@@ -787,13 +846,115 @@ export function headroomRoutedHosts(except?: string): string[] {
   return routed;
 }
 
-/** Global upstreams needed by a non-OMP route. */
+function dialectOf(api: string): UpstreamDialect {
+  return /anthropic/i.test(api) ? 'anthropic' : 'openai';
+}
+
+function forDialect(dialect: UpstreamDialect, url: string): HeadroomUpstreams {
+  return dialect === 'anthropic' ? { anthropic: url } : { openai: url };
+}
+
+/** Headroom sends a ChatGPT login to chatgpt.com whatever its OpenAI upstream is. Never log this file. */
+function codexUsesChatgptLogin(): boolean {
+  try {
+    const auth = JSON.parse(readFileSync(path.join(path.dirname(codexConfigFile()), 'auth.json'), 'utf8')) as {
+      OPENAI_API_KEY?: unknown;
+      tokens?: { access_token?: unknown } | null;
+    };
+    return !auth.OPENAI_API_KEY && typeof auth.tokens?.access_token === 'string';
+  } catch {
+    return false;
+  }
+}
+
+function codexDefault(): HeadroomUpstreams {
+  return codexUsesChatgptLogin() ? {} : { openai: HEADROOM_PUBLIC_UPSTREAM.openai };
+}
+
+/** What a routed host called before it was routed; null when nobody recorded it. */
+function recordedUpstreams(host: string): HeadroomUpstreams | null {
+  const proxy = headroomProxyUrl();
+  if (isNativeRouteHost(host)) {
+    const records = nativeRouteRecords(host).filter((r) => r.original && !sameProxyEndpoint(r.original, proxy));
+    const record = records.find((r) => !r.model) ?? records[0];
+    // nativeProxyUrl writes /v1 for OpenAI and the bare root for Anthropic.
+    return record ? forDialect(/\/v1\/?$/.test(record.written) ? 'openai' : 'anthropic', record.original) : null;
+  }
+  if (host === 'codex') {
+    const backup = codexOriginal();
+    if (!backup) return null;
+    const url = (backup.provider && backup.providerBaseUrl) || backup.openaiBaseUrl;
+    if (!url) return codexDefault();
+    return sameProxyEndpoint(url, proxy) ? null : { openai: url };
+  }
+  if (host === 'claude') {
+    const record = nativeRouteRecords('claude')[0];
+    return record ? { anthropic: record.original || HEADROOM_PUBLIC_UPSTREAM.anthropic } : null;
+  }
+  return null;
+}
+
+/** The upstreams one host needs from the shared proxy, routed or not. */
 export function headroomRouteUpstreams(host: string): HeadroomUpstreams {
   if (hostCap(host)?.headroomGateway) return {};
   const route = readHeadroomRoute(host);
-  if (!route.baseUrl || route.routed) return {};
-  // Claude speaks the Anthropic dialect; every other direct route here is OpenAI-compatible.
-  return host === 'claude' ? { anthropic: route.baseUrl } : { openai: route.baseUrl };
+  if (route.routed) return recordedUpstreams(host) ?? {};
+  if (host === 'claude') return { anthropic: route.baseUrl || HEADROOM_PUBLIC_UPSTREAM.anthropic };
+  if (host === 'codex') return route.baseUrl ? { openai: route.baseUrl } : codexDefault();
+  if (!isNativeRouteHost(host)) return {};
+  const targets = TARGET_PLANNERS[host]().filter((t) => !sameProxyEndpoint(t.original, headroomProxyUrl()));
+  const target = targets.find((t) => !t.model) ?? targets[0];
+  if (target) return forDialect(dialectOf(target.api), target.original);
+  const catalog = agentProviderRoute(host)?.catalog;
+  return catalog ? forDialect(dialectOf(catalog.api), catalog.baseUrl) : {};
+}
+
+export interface RoutedUpstreams {
+  upstreams: HeadroomUpstreams;
+  /** Routed hosts whose original endpoint nobody recorded. */
+  unknown: string[];
+  /** Set when two hosts need different upstreams for one dialect; the proxy must not be started. */
+  conflict: string | null;
+}
+
+/** An address safe to print: no user info, query or fragment. */
+function printable(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return 'an unreadable URL';
+  }
+}
+
+/** What the shared proxy must forward for every routed host, plus one about to join. Throws on an invalid OMP profile. */
+export function routedHeadroomUpstreams(joining?: string): RoutedUpstreams {
+  const upstreams: HeadroomUpstreams = {};
+  const owner: Partial<Record<UpstreamDialect, string>> = {};
+  const unknown: string[] = [];
+  for (const host of new Set([...(joining ? [joining] : []), ...headroomRoutedHosts()])) {
+    if (hostCap(host)?.headroomGateway) continue;
+    const needs = readHeadroomRoute(host).routed ? recordedUpstreams(host) : headroomRouteUpstreams(host);
+    if (!needs) {
+      unknown.push(host);
+      continue;
+    }
+    for (const [dialect, url] of upstreamEntries(needs)) {
+      const held = upstreams[dialect];
+      if (held && !sameUpstream(held, url)) {
+        return {
+          upstreams: {},
+          unknown,
+          conflict: `${owner[dialect]} needs ${dialect} traffic sent to ${printable(held)}, ${host} needs ${printable(url)}; one Headroom proxy serves one of them. Turn Headroom off for one agent.`,
+        };
+      }
+      if (!held) {
+        upstreams[dialect] = url;
+        owner[dialect] = host;
+      }
+    }
+  }
+  return { upstreams, unknown, conflict: null };
 }
 
 function forwardsOf(live: HeadroomUpstreams, dialects: UpstreamDialect[]): string {
@@ -825,8 +986,14 @@ export function headroomRoutePreflight(host: string): NativeRouteResult | null {
 
 /** Point one agent at the proxy, through whichever writer that agent's config needs. */
 export async function routeHostOn(host: string, proxyUrl: string = headroomProxyUrl()): Promise<NativeRouteResult> {
-  if (host === 'codex') return routeCodexHeadroom(proxyUrl);
-  if (host === 'claude') return routeClaudeHeadroom(proxyUrl);
+  if (host === 'codex' || host === 'claude') {
+    const routed = await (host === 'codex' ? routeCodexHeadroom(proxyUrl) : routeClaudeHeadroom(proxyUrl));
+    if (routed.ok) {
+      const needs = routedHeadroomUpstreams();
+      if (!needs.conflict) saveDeploymentUpstreams(needs.upstreams, headroomProxyPort(proxyUrl));
+    }
+    return routed;
+  }
   const gateway = headroomRoutePreflight(host);
   if (gateway) return gateway;
   // A provider the host keeps in its own catalog needs a block before the endpoint can move.
@@ -863,8 +1030,7 @@ export async function repairHeadroomRoute(
   const route = readHeadroomRoute(host, proxyUrl);
   if (!route.measured) return { ok: false, detail: describeHeadroomRoute(route) };
   if (route.routed) return { ok: true, detail: `${host} already reaches Headroom` };
-  if (host === 'codex') return routeCodexHeadroom(proxyUrl);
-  if (host === 'claude') return routeClaudeHeadroom(proxyUrl);
+  if (host === 'codex' || host === 'claude') return routeHostOn(host, proxyUrl);
   if (isNativeRouteHost(host)) {
     if (!routeDrifted(host, route)) return { ok: false, detail: describeHeadroomRoute(route) };
     return installNativeRoute(host, proxyUrl);

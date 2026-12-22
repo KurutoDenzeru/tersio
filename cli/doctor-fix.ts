@@ -18,6 +18,7 @@ import {
 import {execNetwork, sayTagged} from './interactive.ts';
 import {wireRtk} from './rtk-wiring.ts';
 import {ensureHeadroomRuntime} from '../extensions/shared/headroom-runtime.ts';
+import {routedHeadroomUpstreams} from '../extensions/shared/headroom-routes.ts';
 import {HEADROOM_INSTALL_HINT} from '../extensions/headroom/index.ts';
 import {
     ompAgentDir,
@@ -468,7 +469,13 @@ async function fixHeadroomProxies(): Promise<void> {
     sayTagged(`  [ok] no agent routes through the shared Headroom proxy (${headroomProxyUrl()}); OMP sessions compress in their own Headroom child`);
     return;
   }
-  const result = await ensureHeadroomRuntime(bin);
+  const needs = routedHeadroomUpstreams();
+  if (needs.conflict) throw new Error(needs.conflict);
+  if (needs.unknown.length > 0)
+    sayTagged(
+      `  [warn] no original endpoint recorded for ${needs.unknown.join(', ')}; the proxy uses its saved or public upstream. If that agent used a custom URL, turn Headroom off, set the URL again, then turn it on`,
+    );
+  const result = await ensureHeadroomRuntime(bin, needs.upstreams);
   if (!result.ok) throw new Error(result.detail);
   sayTagged(`  [ok] ${result.detail}`);
 }

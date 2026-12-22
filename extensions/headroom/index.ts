@@ -28,7 +28,6 @@ import {
   releaseCodexWebsocketGuard,
   releaseSessionGateway,
 } from '../shared/headroom-gateway-pool.ts';
-import type {HeadroomUpstreams} from '../shared/headroom-proxy.ts';
 import {
     headroomHostGateway,
     headroomHostSupported,
@@ -40,14 +39,14 @@ import {
 import type {HeadroomRoute} from '../shared/headroom-routing.ts';
 import {describeHeadroomRoute, readHeadroomRoute, sameProxyEndpoint} from '../shared/headroom-routing.ts';
 import {
-    headroomRestartConflict,
     headroomRoutedHosts,
-    headroomRouteUpstreams,
     repairHeadroomRoute,
+    routedHeadroomUpstreams,
+    type RoutedUpstreams,
 } from '../shared/headroom-routes.ts';
 import {
     ensureHeadroomRuntime,
-    liveHeadroomUpstreams,
+    headroomRuntimeUp,
 } from '../shared/headroom-runtime.ts';
 import type {ExtensionApi, ExtensionCtx, InputEvent, SessionEntry, SystemPromptEvent} from '../shared/types.ts';
 
@@ -370,26 +369,23 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
   function startRuntime(ctx?: ExtensionCtx): void {
     // One proxy serves the machine, so any reason it is wanted counts: this host's mode, this host's
     // route, another agent's route, or a headroom default saved for some host.
-    let upstreams: HeadroomUpstreams;
+    let needs: RoutedUpstreams;
     try {
       if (!needsHeadroomProxy(currentMode, headroomWanted(host))) return;
-      const routedHosts = headroomRoutedHosts();
-      const upstreamHost = routedHosts[0];
-      upstreams = upstreamHost ? headroomRouteUpstreams(upstreamHost) : {};
-      const conflict = headroomRestartConflict(upstreamHost ?? host, upstreams, liveHeadroomUpstreams());
-      if (conflict) {
-        warnRoute(conflict, ctx);
-        return;
-      }
+      needs = routedHeadroomUpstreams();
     } catch {
       warnRoute('Headroom: proxy not started because existing routes could not be inspected.', ctx);
+      return;
+    }
+    if (needs.conflict) {
+      warnRoute(`Headroom: ${needs.conflict}`, ctx);
       return;
     }
     const bin = resolveHeadroomBinary();
     if (!bin) return;
 
     // Preserve routed providers' per-dialect upstreams across proxy restarts and machine reboots.
-    runtimeStarting = ensureHeadroomRuntime(bin, upstreams).then(
+    runtimeStarting = ensureHeadroomRuntime(bin, needs.upstreams).then(
       (result) => {
         if (!result.ok) warnRoute(`Headroom: ${result.detail}; proxy not started.`, ctx);
       },
@@ -506,10 +502,15 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     if (litellmSkip) return;
     if (!routed) return;
     try {
+      // Health first, so a healthy proxy does not cost a process scan on every request.
+      if (await headroomRuntimeUp()) return;
+      const needs = routedHeadroomUpstreams();
       const bin = resolveHeadroomBinary();
-      const ready = bin
-        ? await ensureHeadroomRuntime(bin)
-        : { ok: false, detail: 'Headroom executable is unavailable' };
+      const ready = needs.conflict
+        ? { ok: false, detail: needs.conflict }
+        : bin
+          ? await ensureHeadroomRuntime(bin, needs.upstreams)
+          : { ok: false, detail: 'Headroom executable is unavailable' };
       if (!ready.ok) warnRoute(`Headroom: ${ready.detail}; the request may continue.`, ctx);
     } catch {
       warnRoute('Headroom: proxy readiness could not be verified; the request may continue.', ctx);

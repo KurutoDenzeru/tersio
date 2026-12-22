@@ -1,4 +1,4 @@
-import {chmodSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
 import type http from 'node:http';
@@ -10,6 +10,8 @@ import {
     hasNativeRoute,
     headroomRestartConflict,
     headroomRoutedHosts,
+    headroomRouteUpstreams,
+    routedHeadroomUpstreams,
     inferCodexRootBackup,
     installNativeRoute,
     nativeProxyUrl,
@@ -21,6 +23,7 @@ import {
     routeHostOn,
     setTomlSectionValue,
 } from '../../extensions/shared/headroom-routes.ts';
+import {readState as storedState} from '../../extensions/shared/state.ts';
 
 vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../extensions/shared/headroom-runtime.ts')>()),
@@ -548,6 +551,175 @@ hooks = true
       expect(removeNativeRoute('pi').ok).toBe(true);
       expect(JSON.parse(readFileSync(modelsFile, 'utf8')).providers.magpie.baseUrl).toBe('http://127.0.0.1:8787/v1');
     }));
+});
+
+describe('upstreams the shared proxy must forward', () => {
+  beforeEach(() => {
+    for (const name of ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL', 'TERSIO_HEADROOM_PROXY_URL'])
+      vi.stubEnv(name, undefined);
+  });
+
+  const piModels = (home: string): string => path.join(home, '.pi', 'agent', 'models.json');
+  const rewritePiProvider = (home: string, provider: Record<string, string>): void => {
+    const data = JSON.parse(readFileSync(piModels(home), 'utf8'));
+    data.providers.magpie = provider;
+    writeFileSync(piModels(home), JSON.stringify(data), 'utf8');
+  };
+  const codexFile = (home: string, name: string, body: string): void => {
+    mkdirSync(path.join(home, '.codex'), { recursive: true });
+    writeFileSync(path.join(home, '.codex', name), body, 'utf8');
+  };
+
+  test('a routed host keeps its recorded upstream', () =>
+    withHome((home) => {
+      piHome(home);
+      expect(installNativeRoute('pi', PROXY).ok).toBe(true);
+      expect(routedHeadroomUpstreams()).toEqual({
+        upstreams: { openai: 'http://127.0.0.1:3425/v1' },
+        unknown: [],
+        conflict: null,
+      });
+    }));
+
+  test('two hosts with different upstreams conflict', () =>
+    withHome((home) => {
+      piHome(home);
+      expect(installNativeRoute('pi', PROXY).ok).toBe(true);
+      codexFile(home, 'config.toml', 'openai_base_url = "https://user:pw@other.example/v1"\n');
+      const needs = routedHeadroomUpstreams('codex');
+      expect(needs.upstreams).toEqual({});
+      expect(needs.conflict).toContain('pi');
+      expect(needs.conflict).toContain('codex');
+      expect(needs.conflict).not.toContain('pw');
+    }));
+
+  test('a hand-made route is unknown', () =>
+    withHome((home) => {
+      piHome(home);
+      rewritePiProvider(home, { api: 'openai-completions', baseUrl: 'http://127.0.0.1:8787/v1' });
+      expect(routedHeadroomUpstreams().unknown).toEqual(['pi']);
+    }));
+
+  test('Codex and Claude default to the public APIs', () =>
+    withHome(() => {
+      expect(headroomRouteUpstreams('codex')).toEqual({ openai: 'https://api.openai.com' });
+      expect(headroomRouteUpstreams('claude')).toEqual({ anthropic: 'https://api.anthropic.com' });
+    }));
+
+  test('a ChatGPT login needs no OpenAI upstream', () =>
+    withHome((home) => {
+      codexFile(home, 'auth.json', JSON.stringify({ OPENAI_API_KEY: null, tokens: { access_token: 'x' } }));
+      expect(headroomRouteUpstreams('codex')).toEqual({});
+      codexFile(home, 'auth.json', JSON.stringify({ OPENAI_API_KEY: 'k', tokens: { access_token: 'x' } }));
+      expect(headroomRouteUpstreams('codex')).toEqual({ openai: 'https://api.openai.com' });
+    }));
+
+  test('an Anthropic Pi provider asks for the Anthropic upstream', () =>
+    withHome((home) => {
+      piHome(home);
+      rewritePiProvider(home, { api: 'anthropic-messages', baseUrl: 'http://127.0.0.1:3425' });
+      expect(headroomRouteUpstreams('pi')).toEqual({ anthropic: 'http://127.0.0.1:3425' });
+    }));
+
+  test('a native route reads only its own dialect', () =>
+    withHome((home) => {
+      piLikeHome(path.join(home, '.pi', 'agent'));
+      vi.mocked(liveHeadroomUpstreams).mockImplementation((_port, required) =>
+        required?.length === 1 && required[0] === 'openai' ? { openai: 'http://127.0.0.1:3425/v1' } : null,
+      );
+      try {
+        const routed = installNativeRoute('pi', PROXY);
+        expect(routed.ok, routed.detail).toBe(true);
+      } finally {
+        vi.mocked(liveHeadroomUpstreams).mockImplementation(() => null);
+      }
+    }));
+
+  const claudeBinary = (home: string, body: string): void => {
+    vi.stubEnv('TERSIO_HEADROOM_BIN', fakeExecutable(path.join(home, 'fake-bin'), 'headroom', body, 'exit /b 0'));
+  };
+
+  test.skipIf(process.platform === 'win32')('Claude gets its own base URL back', () =>
+    withHome(async (home) => {
+      const dir = path.join(home, '.claude');
+      mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, 'settings.json');
+      writeFileSync(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://gw.example' } }), 'utf8');
+      claudeBinary(
+        home,
+        `case "$1" in
+  init) printf '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8787"}}\\n' > "$HOME/.claude/settings.json" ;;
+  unwrap) printf '{"env":{}}\\n' > "$HOME/.claude/settings.json" ;;
+esac
+exit 0`,
+      );
+      const on = await routeHostOn('claude', PROXY);
+      expect(on.ok, on.detail).toBe(true);
+      expect(headroomRouteUpstreams('claude')).toEqual({ anthropic: 'https://gw.example' });
+      const off = await routeHostOff('claude');
+      expect(off.ok, off.detail).toBe(true);
+      expect(JSON.parse(readFileSync(file, 'utf8')).env.ANTHROPIC_BASE_URL).toBe('https://gw.example');
+      expect(storedState().headroomRoutes?.claude).toBeUndefined();
+    }),
+  );
+
+  test.skipIf(process.platform === 'win32')('a failed Claude init leaves no record', () =>
+    withHome(async (home) => {
+      claudeBinary(home, 'exit 1');
+      expect((await routeHostOn('claude', PROXY)).ok).toBe(false);
+      expect(storedState().headroomRoutes?.claude).toBeUndefined();
+    }),
+  );
+
+  test.skipIf(process.platform === 'win32')('a provider chosen after routing survives Codex on and off', () =>
+    withHome(async (home) => {
+      vi.stubEnv('CODEX_HOME', path.join(home, '.codex'));
+      claudeBinary(home, 'exit 0');
+      codexFile(
+        home,
+        'config.toml',
+        `model_provider = "bar"
+openai_base_url = "http://127.0.0.1:8787/v1"
+
+[model_providers.foo]
+base_url = "http://127.0.0.1:8787/v1"
+
+[model_providers.bar]
+base_url = "https://bar.example/v1"
+`,
+      );
+      const backupFile = path.join(home, '.tersio', 'headroom-codex.json');
+      mkdirSync(path.dirname(backupFile), { recursive: true });
+      writeFileSync(
+        backupFile,
+        JSON.stringify({
+          modelProvider: 'foo',
+          modelProviderPresent: true,
+          provider: 'foo',
+          providerBaseUrl: 'https://foo.example/v1',
+          providerBaseUrlPresent: true,
+          openaiBaseUrl: null,
+          openaiBaseUrlPresent: false,
+        }),
+        'utf8',
+      );
+      const config = (): string => readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8');
+
+      const on = await routeHostOn('codex', PROXY);
+      expect(on.ok, on.detail).toBe(true);
+      expect(config()).toContain('model_provider = "bar"');
+      expect(config()).toContain('[model_providers.bar]\nbase_url = "http://127.0.0.1:8787/v1"');
+      expect(config()).toContain('[model_providers.foo]\nbase_url = "https://foo.example/v1"');
+      expect(JSON.parse(readFileSync(backupFile, 'utf8')).provider).toBe('bar');
+
+      const off = await routeHostOff('codex');
+      expect(off.ok, off.detail).toBe(true);
+      expect(config()).toContain('model_provider = "bar"');
+      expect(config()).toContain('[model_providers.bar]\nbase_url = "https://bar.example/v1"');
+      expect(config()).not.toContain('openai_base_url');
+      expect(existsSync(backupFile)).toBe(false);
+    }),
+  );
 });
 
 test('a durable host with no headroom block is never invented by the repair', async () => {
