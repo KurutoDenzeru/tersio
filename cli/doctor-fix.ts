@@ -345,8 +345,8 @@ async function fixRegistrations(agentDir: string, pluginsDir: string): Promise<v
   );
   const pkgPath = path.join(pluginsDir, 'package.json');
   const pkg = await readPluginsPackage(pkgPath);
-  // The exact version: a range lets npm install a release this CLI never wrote.
-  if (pkg.dependencies[PACKAGE_NAME] !== PACKAGE_VERSION) {
+  // The exact version: a range lets npm install a release this CLI never wrote. A linked checkout takes no pin.
+  if (!ompPackageLink() && pkg.dependencies[PACKAGE_NAME] !== PACKAGE_VERSION) {
     pkg.dependencies[PACKAGE_NAME] = PACKAGE_VERSION;
     if (dryRun) sayTagged(`  [dry-run] would register ${PACKAGE_NAME} in ${pkgPath}`);
     else {
@@ -374,10 +374,13 @@ async function fixRtk(): Promise<void> {
 async function fixPonytail(pluginsDir: string): Promise<void> {
   // Ponytail rides inside tersio: drop the separate package an older install added, then reinstall tersio so its bundled copy is whole.
   console.log('  Doctor --fix: drop the separate Ponytail package');
+  const link = ompPackageLink();
+  const linkedSkip = `  [skip] the omp plugin is linked to ${link}; its bundled Ponytail is the checkout's own`;
   if (dryRun) {
     if (await dropSeparatePonytail(pluginsDir, true))
       sayTagged(`  [dry-run] would drop ${PONYTAIL_PKG} and its separate copy`);
-    console.log(
+    if (link) sayTagged(linkedSkip);
+    else console.log(
       '  [dry-run] would write the plugin manifest, then run: npm install --no-audit --no-fund (in plugins dir)',
     );
     return;
@@ -385,6 +388,10 @@ async function fixPonytail(pluginsDir: string): Promise<void> {
   await fs.mkdir(pluginsDir, { recursive: true });
   if (await dropSeparatePonytail(pluginsDir, false))
     console.log(`  [migrate] dropped ${PONYTAIL_PKG} (now bundled in tersio)`);
+  if (link) {
+    sayTagged(linkedSkip);
+    return;
+  }
   // The exact version: npm prunes a package the manifest does not list.
   const pkgPath = path.join(pluginsDir, 'package.json');
   const pkg = await readPluginsPackage(pkgPath);

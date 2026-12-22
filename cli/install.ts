@@ -125,6 +125,7 @@ import {
     dshProfileBundles,
     dshRunner,
     hostOptions,
+    ompPackageLink,
     parseHostArg,
     pigTersioSource,
     piTersioSource,
@@ -217,6 +218,12 @@ async function syncOmpPluginLock(pluginsDir: string, pkgName: string, version: s
 
 async function stepSelfPlugin(pluginsDir: string, options: InstallOptions): Promise<boolean> {
   if (!options.quiet) reportLine('config', '🧩 Tersio — plugin registered');
+  // A linked checkout is the plugin already; npm would replace the link with the registry copy.
+  const link = ompPackageLink();
+  if (link) {
+    if (!options.quiet) sayTagged(`  [skip] the omp plugin is linked to ${link}; install writes nothing into a linked checkout`);
+    return true;
+  }
   const pkgPath = path.join(pluginsDir, 'package.json');
   const pkg = await readPluginsPackage(pkgPath);
   let migrated = false;
@@ -1587,23 +1594,28 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   // A failed registration is the one case worth a line: the tree it fell back to is not the normal path.
   if (!quiet && !ownsTree) console.log('  [note] plugin registration failed — add-ons load from the agent tree');
 
-  await capture('shared', () => stepSharedSessionState(extDir, installOptions));
-  await capture('rtk session', () => stepRtkSession(extDir, installOptions));
-  await capture('rtk filter', () => stepRtkFilter(extDir, installOptions));
-  await capture('timing', () => stepTiming(extDir, installOptions));
-  await capture('caveman', () => stepCaveman(extDir, installOptions));
-  await capture('combo', () => stepCombo(extDir, installOptions));
-  await capture('pstack', () => stepPstack(extDir, installOptions));
-  await capture('headroom', () => stepHeadroom(extDir, installOptions));
-  await capture('codegraph', () => stepCodegraph(extDir, installOptions));
-  await capture('trim2', () => stepTrim2(extDir, installOptions));
-  await capture('commands', () => stepTersioCommands(extDir, installOptions));
+  // A linked checkout is its own tree: no step may write or prune files under it.
+  const linked = ompPackageLink() !== null;
+  if (!linked) {
+    await capture('shared', () => stepSharedSessionState(extDir, installOptions));
+    await capture('rtk session', () => stepRtkSession(extDir, installOptions));
+    await capture('rtk filter', () => stepRtkFilter(extDir, installOptions));
+    await capture('timing', () => stepTiming(extDir, installOptions));
+    await capture('caveman', () => stepCaveman(extDir, installOptions));
+    await capture('combo', () => stepCombo(extDir, installOptions));
+    await capture('pstack', () => stepPstack(extDir, installOptions));
+    await capture('headroom', () => stepHeadroom(extDir, installOptions));
+    await capture('codegraph', () => stepCodegraph(extDir, installOptions));
+    await capture('trim2', () => stepTrim2(extDir, installOptions));
+    await capture('commands', () => stepTersioCommands(extDir, installOptions));
+  }
   await capture('skills', () => stepOmpSkills(path.dirname(pluginExtDir), installOptions));
-  if (ownsTree) await capture('plugin entry', () => stepPluginEntry(extDir, installOptions));
-  if (ownsTree) await capture('plugin manifest', () => syncPluginManifest(path.dirname(pluginExtDir), installOptions));
+  if (ownsTree && !linked) await capture('plugin entry', () => stepPluginEntry(extDir, installOptions));
+  if (ownsTree && !linked)
+    await capture('plugin manifest', () => syncPluginManifest(path.dirname(pluginExtDir), installOptions));
   if (ownsTree) await capture('retired agent copies', () => stepRetireAgentCopies(userExtDir, installOptions));
   // Retired FILE names, not dirs: the plugin tree ships a live `shared/`, so only the obsolete list may sweep it.
-  if (ownsTree)
+  if (ownsTree && !linked)
     await capture('retired tree files', async () => {
       await reapObsoleteTreeDirs(extDir, installOptions);
     });

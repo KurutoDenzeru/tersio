@@ -3,6 +3,7 @@ import {execFileSync, spawnSync} from 'node:child_process';
 import {
     chmodSync,
     existsSync,
+    lstatSync,
     mkdirSync,
     mkdtempSync,
     readdirSync,
@@ -676,6 +677,46 @@ test('the plugin package is pinned to this build, and a skewed tree is rewritten
     expectTreeByteIdentical(pluginExt(home), treeFilesFor('opencode'));
   } finally {
     rmTree(home);
+  }
+});
+
+test.skipIf(isWindows())('install writes nothing into a linked omp plugin checkout', () => {
+  const home = tempHome();
+  const checkout = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-link-'));
+  const stub = mkdtempSync(path.join(os.tmpdir(), 'tersio-omp-link-pm-'));
+  try {
+    writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: SELF, version: PACKAGE_VERSION }), 'utf8');
+    writeFileSync(path.join(checkout, 'tersio.ts'), '// entry\n', 'utf8');
+    mkdirSync(path.join(checkout, 'extensions', 'combo'), { recursive: true });
+    writeFileSync(path.join(checkout, 'extensions', 'combo', 'index.ts'), 'CHECKOUT BODY\n', 'utf8');
+    const snapshot = () =>
+      (readdirSync(checkout, { recursive: true }) as string[])
+        .toSorted()
+        .map((rel) => {
+          const at = path.join(checkout, rel);
+          return [rel, lstatSync(at).isDirectory() ? null : readFileSync(at, 'utf8')];
+        });
+    const before = snapshot();
+    const scope = path.join(home, '.omp', 'plugins', 'node_modules', '@krtclcdy');
+    mkdirSync(scope, { recursive: true });
+    const link = path.join(scope, 'tersio');
+    symlinkSync(checkout, link, 'dir');
+    fakeRtkBin(path.join(home, '.bun', 'bin'));
+    const marker = path.join(stub, 'package-manager.log');
+    fakeExecutable(stub, 'npm', `echo "npm $@" >> "${marker}"`, 'exit /b 0');
+    fakeExecutable(stub, 'bun', `echo "bun $@" >> "${marker}"`, 'exit /b 0');
+
+    const result = runOmpInstall(home, { PATH: [stub, process.env.PATH || ''].join(path.delimiter) }, '--yes');
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/omp plugin is linked to/);
+    // `bun --version` is only a probe; an install is what would replace the link.
+    expect(existsSync(marker) ? readFileSync(marker, 'utf8') : '').not.toMatch(/ install/);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(snapshot()).toEqual(before);
+  } finally {
+    rmTree(home);
+    rmTree(checkout);
+    rmTree(stub);
   }
 });
 

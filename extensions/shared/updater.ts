@@ -14,6 +14,7 @@ import {
   RTK_RELEASE_API,
   cavemanRelease,
   fetchJson,
+  findPackageRoot,
   homeDir,
   httpsGet,
   sha256Hex,
@@ -140,6 +141,13 @@ async function updateRtk(ctx: AddonUpdaterCtx): Promise<string> {
 }
 
 async function updateCaveman(ctx: AddonUpdaterCtx, dryRun = false): Promise<string> {
+  // In a checkout the rule bodies are tracked files: an in-session update would rewrite the repository.
+  if (fsSync.existsSync(path.join(findPackageRoot(EXTENSION_DIR), 'tersio.ts')))
+    return report(
+      ctx,
+      'Caveman update skipped: this Tersio runs from a source checkout; its rule bodies are tracked files (use: tersio upstream).',
+      'info',
+    );
   const results: string[] = [];
   const tag = await cavemanRelease();
   if (!tag) {

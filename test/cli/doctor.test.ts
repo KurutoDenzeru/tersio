@@ -1,7 +1,7 @@
 import {expect, test} from 'vitest';
 import {spawn, spawnSync, type SpawnSyncReturns} from 'node:child_process';
 import {once} from 'node:events';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -1407,6 +1407,22 @@ test.skipIf(isWindows())('doctor leaves a linked omp plugin checkout alone', () 
     expect(fixed.status, fixed.stderr).toBe(0);
     expect(fixed.stdout).toMatch(/the omp plugin is linked to /);
     expect(readFileSync(path.join(checkout, 'extensions', 'combo', 'index.ts'), 'utf8')).toBe('CHECKOUT BODY\n');
+
+    // The other two writers: npm would replace the link, and a version pin would bring the registry copy back.
+    const stub = path.join(home, 'stub-bin');
+    const marker = path.join(home, 'npm.log');
+    fakeExecutable(stub, 'npm', `echo "$@" >> "${marker}"`, 'exit /b 0');
+    const repaired = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'ponytail', 'registrations', '--yes'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 30000,
+      env: doctorEnv(home, { PATH: stub }),
+    });
+    expect(repaired.status, repaired.stderr).toBe(0);
+    expect(existsSync(marker), 'npm must not run').toBe(false);
+    expect(lstatSync(path.join(scope, 'tersio')).isSymbolicLink()).toBe(true);
+    const manifest = path.join(home, '.omp', 'plugins', 'package.json');
+    expect(existsSync(manifest) ? readFileSync(manifest, 'utf8') : '').not.toContain('@krtclcdy/tersio');
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(checkout, { recursive: true, force: true });

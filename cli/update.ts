@@ -1,5 +1,5 @@
 // cli/update.ts — update check, per-add-on plan, latest-installer run.
-import { realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
@@ -21,6 +21,7 @@ import {
   CAVEMAN_BODY_PATHS,
   CAVEMAN_RAW,
   cavemanRelease,
+  findPackageRoot,
   HEADROOM_RELEASE_API,
   httpsGet,
   normalizeRtkVersion,
@@ -40,6 +41,17 @@ import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion, linkCodeGraphCli } fro
 import { disableCodeGraphTelemetry, installCodeGraphBundle } from '../extensions/codegraph/install.ts';
 import { readCodegraphDefault } from '../extensions/shared/plugin-settings.ts';
 import { CAVEMAN_PIN } from './upstream.ts';
+
+/** The checkout entry behind a linked global bin (`bun link`, `npm link`), or null for an installed copy: only a source tree holds `tersio.ts`. */
+export function linkedCheckoutEntry(self = process.argv[1] ?? ''): string | null {
+  try {
+    if (!lstatSync(self).isSymbolicLink()) return null;
+    const real = realpathSync(self);
+    return existsSync(path.join(findPackageRoot(path.dirname(real)), 'tersio.ts')) ? real : null;
+  } catch {
+    return null;
+  }
+}
 
 const UPDATE_CHECK_TTL_MS = 6 * 60 * 60 * 1000;
 /** How long one source gets before the check gives up on it. */
@@ -432,11 +444,18 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
   if (dryRun) {
     console.log(`tersio update (dry-run):\n  ${status.join('\n  ')}`);
     if (graphUpdate) sayTagged(`  [dry-run] would install CodeGraph runtime ${graphVersion ?? 'latest'}`);
-    sayTagged(`  [dry-run] would run: ${manager.label} install -g ${PACKAGE_NAME}${target}`);
+    const linkedEntry = linkedCheckoutEntry();
+    sayTagged(
+      linkedEntry
+        ? '  [dry-run] the CLI is linked to a checkout: no global install'
+        : `  [dry-run] would run: ${manager.label} install -g ${PACKAGE_NAME}${target}`,
+    );
     if (targets.length > 0) {
       for (const host of targets)
         sayTagged(
-          `  [dry-run] would delegate: npm exec --yes --prefer-online --package=${PACKAGE_NAME}${target} -- tersio --apply-update ${applyArgs(host).join(' ')}`,
+          linkedEntry
+            ? `  [dry-run] would run: ${process.execPath} ${linkedEntry} --apply-update ${applyArgs(host).join(' ')}`
+            : `  [dry-run] would delegate: npm exec --yes --prefer-online --package=${PACKAGE_NAME}${target} -- tersio --apply-update ${applyArgs(host).join(' ')}`,
         );
     } else {
       sayTagged(
@@ -460,7 +479,7 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
   if (targets.length === 0) console.log('Updating Tersio');
 
   // A checkout runs its own entry: the published CLI cannot carry unshipped changes, and the global install would replace the tree this copy lives in.
-  const sourceEntry = process.argv[1]?.endsWith('.ts') ? process.argv[1] : null;
+  const sourceEntry = process.argv[1]?.endsWith('.ts') ? process.argv[1] : linkedCheckoutEntry();
   if (sourceEntry) {
     try {
       for (const host of targets)

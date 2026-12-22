@@ -1,14 +1,37 @@
 import { afterAll, expect, test } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { cliEnv, fakeRtkBin } from '../helpers/env.ts';
 import { registryUrl, releasesUrl } from '../helpers/registry.ts';
-import { installerManager } from '../../cli/update.ts';
+import { installerManager, linkedCheckoutEntry } from '../../cli/update.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+test.skipIf(process.platform === 'win32')('only a symlink into a source tree counts as a linked checkout', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-update-link-'));
+  try {
+    const bin = (name: string, source: boolean): { real: string; link: string } => {
+      const pkg = path.join(dir, name);
+      mkdirSync(path.join(pkg, 'dist'), { recursive: true });
+      writeFileSync(path.join(pkg, 'package.json'), '{}', 'utf8');
+      if (source) writeFileSync(path.join(pkg, 'tersio.ts'), '', 'utf8');
+      const real = path.join(pkg, 'dist', 'tersio.js');
+      writeFileSync(real, '', 'utf8');
+      const link = path.join(dir, `${name}-bin`);
+      symlinkSync(real, link);
+      return { real, link };
+    };
+    const checkout = bin('checkout', true);
+    expect(linkedCheckoutEntry(checkout.link)).toBe(realpathSync(checkout.real));
+    expect(linkedCheckoutEntry(bin('installed', false).link)).toBeNull();
+    expect(linkedCheckoutEntry(checkout.real), 'a plain file is not a link').toBeNull();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 /** A registry that cannot answer, so the target falls back to `@latest` with nothing on the wire. */
 const deadRegistry = { TERSIO_UPDATE_URL: 'http://127.0.0.1:1/latest' };
