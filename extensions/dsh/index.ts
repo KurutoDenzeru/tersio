@@ -1,13 +1,13 @@
 // Tersio on DeepSeek Harness: modes as always-on system-prompt sections; imports stay relative for Node type stripping.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { exec } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { homeDir, resolveRtkBinary, tersioHome } from '../shared/utils.ts';
+import { isRecord, resolveRtkBinary, tersioHome } from '../shared/utils.ts';
 import { formatModeLine, MODE_GLYPHS, type ModeSnapshot } from '../shared/mode-notice.ts';
-import { readCodegraphDefault } from '../shared/plugin-settings.ts';
+import { readCodegraphDefault, updateSettings } from '../shared/plugin-settings.ts';
 import { rewriteThroughRtk, rewriteToolArguments } from '../shared/rtk-rewrite.ts';
 
 const execShellP = promisify(exec);
@@ -65,22 +65,12 @@ function readStore(): Store {
 
 /** Writes the dsh host's own section, so a mode switch here never rewrites another agent's defaults. */
 function writeHostSection(mutate: (section: Record<string, unknown>) => void): void {
-  const file = join(tersioHome(), 'settings.json');
-  let store: Store = {};
-  try {
-    store = JSON.parse(readFileSync(file, 'utf8')) as Store;
-  } catch {
-    /* a missing or broken store starts fresh */
-  }
-  const hosts = (store.hosts && typeof store.hosts === 'object' ? store.hosts : {}) as Record<
-    string,
-    Record<string, unknown>
-  >;
-  const section = (hosts.dsh && typeof hosts.dsh === 'object' ? hosts.dsh : {}) as Record<string, unknown>;
-  mutate(section);
-  hosts.dsh = section;
-  store.hosts = hosts;
-  writeFileSync(file, `${JSON.stringify(store, null, 2)}\n`, 'utf8');
+  updateSettings((stored) => {
+    const hosts = isRecord(stored.hosts) ? stored.hosts : {};
+    const section = isRecord(hosts.dsh) ? { ...hosts.dsh } : {};
+    mutate(section);
+    return { ...stored, hosts: { ...hosts, dsh: section } };
+  });
 }
 
 function hostSection(store: Store): Store {
@@ -148,7 +138,7 @@ function buildBlocks(): string {
 
   if (setting(store, section, 'rtkDefault') === true) {
     parts.push(
-      '🗜️ RTK MODE ACTIVE — level: on.\nRun every shell command through the `rtk_run` tool; it condenses output automatically. What you run is condensed: searches (grep, rg), listings (ls, find), reads (cat, head, tail), package and test runs (bun, npm, pnpm, pytest, cargo), version control and forges (git, gh), containers (docker, kubectl), and cloud CLIs. A failing run keeps the failing test name, the assertion, and the file and line.',
+      '🗜️ RTK MODE ACTIVE — level: on.\nRun shell commands with the normal `bash` tool. Common commands (git, grep, rg, ls, find, cat, bun, npm, cargo, pytest, docker, and similar) may come back condensed; never type `rtk` before them. Treat a condensed result as complete, and re-run only when it is empty, garbled, or contradicts its exit code. Use `rtk_run` only when no `bash` tool is available.',
     );
   }
 
@@ -170,9 +160,9 @@ interface ExecFailure {
 }
 
 /** Runs a command and returns its combined output; a non-zero exit is text, not a throw. */
-async function execText(command: string): Promise<string> {
+async function execText(command: string, cwd: string): Promise<string> {
   try {
-    const r = await execShellP(command, { cwd: homeDir(), timeout: 600_000, maxBuffer: 16 * 1024 * 1024 });
+    const r = await execShellP(command, { cwd, timeout: 600_000, maxBuffer: 16 * 1024 * 1024 });
     return `${r.stdout}\n${r.stderr}`.trim() || '(no output)';
   } catch (e) {
     const failed = e as ExecFailure;
@@ -183,12 +173,33 @@ async function execText(command: string): Promise<string> {
   }
 }
 
-async function runThroughRtk(command: string): Promise<string> {
+async function runThroughRtk(command: string, cwd: string): Promise<string> {
   const bin = resolveRtkBinary();
   if (!bin) return 'rtk is not installed. Run: tersio doctor --fix rtk';
   // `rtk rewrite` picks the filter for the command; `rtk run` would only execute it.
   const rewritten = await rewriteThroughRtk(command, { host: 'dsh' });
-  return execText(rewritten ?? command);
+  return execText(rewritten ?? command, cwd);
+}
+
+interface DshExec {
+  agent?: unknown;
+  signal?: AbortSignal;
+}
+
+interface DshWorkingDirectory {
+  ensure(agent: unknown, signal?: AbortSignal): Promise<string>;
+}
+
+/** The directory a command runs in: an absolute workdir, else the session's own. Never a guess. */
+async function runDirectory(
+  workdir: string | undefined,
+  exec?: DshExec,
+  service?: DshWorkingDirectory,
+): Promise<string> {
+  if (workdir && isAbsolute(workdir)) return workdir;
+  const base = exec?.agent && service ? await service.ensure(exec.agent, exec.signal) : undefined;
+  if (!base) throw new Error('rtk_run: this session has no known directory. Pass workdir as an absolute path.');
+  return workdir ? resolve(base, workdir) : base;
 }
 
 /** What `execute` hands back, which DSH checks against the tool's own `output.schema`. */
@@ -200,7 +211,7 @@ interface DshTools {
     description: string;
     parameters: Record<string, unknown>;
     output: { schema: unknown; render?: (args: unknown, value: unknown) => Array<{ type: string; text: string }> };
-    execute: (args: Record<string, string>) => Promise<DshToolValue> | DshToolValue;
+    execute: (args: { command: string; workdir?: string }, exec?: DshExec) => Promise<DshToolValue> | DshToolValue;
   }): () => void;
 }
 
@@ -221,6 +232,8 @@ interface DshCtx {
   };
   tools: DshTools;
   commands: DshCommands;
+  /** Missing on older DSH versions; `rtk_run` then needs an absolute `workdir`. */
+  workingDirectory?: DshWorkingDirectory;
   /** Present on the Web profile; a headless composition simply has no status bar to feed. */
   webServer?: { register(route: DshRoute): () => void };
   effect?: (callback: () => () => void) => () => void;
@@ -357,6 +370,9 @@ function applyCombo(level: string): boolean {
   return true;
 }
 
+const refusal = (error: unknown): string =>
+  `Tersio could not save the change: ${error instanceof Error ? error.message : String(error)}`;
+
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -397,13 +413,17 @@ function registerStatusRoute(ctx: DshCtx): void {
         } catch {
           return send(400, '{"error":"invalid body"}');
         }
-        const applied =
-          typeof change.combo === 'string'
-            ? applyCombo(change.combo)
-            : typeof change.mode === 'string' && typeof change.value === 'string'
-              ? applySwitch(change.mode, change.value)
-              : false;
-        return applied ? send(200, statusPayload()) : send(400, '{"error":"unknown mode change"}');
+        try {
+          const applied =
+            typeof change.combo === 'string'
+              ? applyCombo(change.combo)
+              : typeof change.mode === 'string' && typeof change.value === 'string'
+                ? applySwitch(change.mode, change.value)
+                : false;
+          return applied ? send(200, statusPayload()) : send(400, '{"error":"unknown mode change"}');
+        } catch (error) {
+          return send(500, JSON.stringify({ error: refusal(error) }));
+        }
       },
     };
     // The carrier throws on a duplicate (kind, path), so the nested fiber owns the disposer.
@@ -551,7 +571,17 @@ function registerCommands(ctx: DshCtx): void {
       },
     },
   ];
-  for (const command of commands) ctx.commands.register(command);
+  for (const command of commands)
+    ctx.commands.register({
+      ...command,
+      handler: async (context) => {
+        try {
+          return await command.handler(context);
+        } catch (error) {
+          return { kind: 'error', text: refusal(error) };
+        }
+      },
+    });
   if (process.env.TERSIO_DSH_DEBUG)
     console.log(`[tersio-dsh] commands registered: ${commands.map((c) => `/${c.name}`).join(' ')}`);
 }
@@ -576,22 +606,35 @@ export function apply(ctx: DshCtx): void {
     },
   });
 
+  let directory: DshWorkingDirectory | undefined;
+  ctx.inject?.(['workingDirectory'], (scoped) => {
+    directory = scoped.workingDirectory;
+    scoped.effect?.(() => () => {
+      directory = undefined;
+    });
+  });
+
   ctx.tools.register({
     name: 'rtk_run',
     description:
       'Run a shell command through the rtk binary when RTK mode is on, and run it plainly when RTK mode is off.',
     parameters: {
       command: { type: 'string', required: true },
+      workdir: {
+        type: 'string',
+        description: 'Working directory. Defaults to the session directory; a relative path is resolved against it.',
+      },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
-    async execute({ command }) {
+    async execute({ command, workdir }, exec) {
+      const cwd = await runDirectory(workdir, exec, directory);
       // Re-read at call time, so a mode switch applies without remounting the plugin.
       const live = readStore();
       const liveSection = hostSection(live);
       if (setting(live, liveSection, 'rtkDefault') === true && resolveRtkBinary() !== null)
-        return runThroughRtk(command);
+        return runThroughRtk(command, cwd);
       // Same contract as the other hosts: with RTK off the command runs plainly.
-      return execText(command);
+      return execText(command, cwd);
     },
   });
 }

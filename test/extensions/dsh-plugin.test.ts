@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { apply, inject, name } from '../../extensions/dsh/index.ts';
@@ -35,14 +35,24 @@ async function withStore(from: string, body: () => Promise<void>): Promise<void>
 type CapturedTool = {
   name: string;
   output: { schema: { type?: string } };
-  execute: (args: { command: string }) => Promise<unknown>;
+  execute: (args: { command: string; workdir?: string }, exec?: unknown) => Promise<unknown>;
+};
+
+type CapturedCommand = {
+  name: string;
+  handler: (context: { rawInput: string }) => Promise<{ kind: string; text: string }>;
 };
 
 /** Registers the plugin against a stand-in context and hands back what it published. */
-function captureCtx(): { tools: CapturedTool[]; sections: Array<{ name: string; text: () => string }> } {
+function captureCtx(directory?: string): {
+  tools: CapturedTool[];
+  sections: Array<{ name: string; text: () => string }>;
+  commands: CapturedCommand[];
+} {
   const tools: CapturedTool[] = [];
   const sections: Array<{ name: string; text: () => string }> = [];
-  const ctx = {
+  const commands: CapturedCommand[] = [];
+  const ctx: Record<string, unknown> = {
     tools: {
       register: (tool: CapturedTool) => {
         tools.push(tool);
@@ -58,11 +68,20 @@ function captureCtx(): { tools: CapturedTool[]; sections: Array<{ name: string; 
         return () => {};
       },
     },
-    commands: { register: () => () => {} },
+    commands: {
+      register: (command: CapturedCommand) => {
+        commands.push(command);
+        return () => {};
+      },
+    },
     on: () => () => {},
   };
+  if (directory)
+    ctx.inject = (deps: string[], callback: (scoped: unknown) => void) => {
+      if (deps[0] === 'workingDirectory') callback({ ...ctx, workingDirectory: { ensure: async () => directory } });
+    };
   apply(ctx as unknown as Parameters<typeof apply>[0]);
-  return { tools, sections };
+  return { tools, sections, commands };
 }
 
 // #93: DSH checks execute()\u2019s value against output.schema and threw "value" must be a string on every call.
@@ -73,7 +92,7 @@ test('rtk_run answers the string its own schema declares', async () => {
     expect(tool, 'the plugin must register rtk_run').toBeDefined();
     expect(tool?.output.schema.type).toBe('string');
     // rtk off runs the command plainly, which is one of the two return sites that broke.
-    const value = await tool?.execute({ command: 'echo hello' });
+    const value = await tool?.execute({ command: 'echo hello', workdir: process.cwd() });
     expect(typeof value, 'rtk_run returned ' + JSON.stringify(value) + ' and the schema says string').toBe('string');
     expect(value).toBe('hello');
   });
@@ -82,13 +101,55 @@ test('rtk_run answers the string its own schema declares', async () => {
 test('rtk_run keeps returning a string when the command fails', async () => {
   await withStore(JSON.stringify({ rtkDefault: false }), async () => {
     const { tools } = captureCtx();
-    const value = await tools.find((t) => t.name === 'rtk_run')?.execute({ command: 'exit 3' });
+    const value = await tools
+      .find((t) => t.name === 'rtk_run')
+      ?.execute({ command: 'exit 3', workdir: process.cwd() });
     // The failing branch built { content } too, so it failed the same schema check.
     expect(typeof value).toBe('string');
     expect(value).not.toBe('');
   });
 });
 
+test('rtk_run runs in the session directory', async () => {
+  await withStore(JSON.stringify({ rtkDefault: false }), async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'tersio-dsh-cwd-'));
+    try {
+      const { tools } = captureCtx(directory);
+      const value = await tools
+        .find((t) => t.name === 'rtk_run')
+        ?.execute({ command: `"${process.execPath}" -p "process.cwd()"` }, { agent: {} });
+      expect(realpathSync(String(value))).toBe(realpathSync(directory));
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+test('rtk_run refuses to guess a directory', async () => {
+  await withStore(JSON.stringify({ rtkDefault: false }), async () => {
+    const { tools } = captureCtx();
+    const tool = tools.find((t) => t.name === 'rtk_run');
+    await expect(tool?.execute({ command: 'echo hello' }, { agent: {} })).rejects.toThrow(/absolute path/);
+  });
+});
+test('a DSH switch refuses a malformed settings file and leaves it untouched', async () => {
+  const broken = '{"rtkDefault": true,}';
+  await withStore(broken, async () => {
+    const { commands } = captureCtx();
+    const reply = await commands.find((c) => c.name === 'rtk')?.handler({ rawInput: 'on' });
+    expect(reply?.kind).toBe('error');
+    expect(readFileSync(path.join(tersioHome(), 'settings.json'), 'utf8')).toBe(broken);
+  });
+});
+test('a DSH switch keeps other hosts and shared keys', async () => {
+  await withStore(JSON.stringify({ retentionDays: 30, hosts: { pi: { rtkDefault: false } } }), async () => {
+    const { commands } = captureCtx();
+    await commands.find((c) => c.name === 'rtk')?.handler({ rawInput: 'on' });
+    expect(JSON.parse(readFileSync(path.join(tersioHome(), 'settings.json'), 'utf8'))).toMatchObject({
+      retentionDays: 30,
+      hosts: { pi: { rtkDefault: false }, dsh: { rtkDefault: true } },
+    });
+  });
+});
 // #91: the published entry is dist/extensions/dsh/index.js, so the .md rules sit three levels up from it.
 test('the mode rule bodies load from the published entry, not only from a checkout', async () => {
   const store = { cavemanDefault: 'ultra', ponytailDefault: 'ultra', pstackDefault: 'on' };
