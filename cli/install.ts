@@ -115,6 +115,7 @@ import {
     syncPluginManifest,
     syncTreeFiles,
 } from './manifest.ts';
+import {planOpencodeEntry} from './opencode-config.ts';
 import type {HostEntry} from './hosts.ts';
 import {
     detectHosts,
@@ -291,31 +292,15 @@ async function stepSelfPlugin(pluginsDir: string, options: InstallOptions): Prom
   return true;
 }
 
-const RETIRED_OMP_AGENT_DIRS = [
-  'caveman-session',
-  'rtk-session',
-  'rtk-filter',
-  'combo-toggle',
-  'tersio-commands',
-  'ai-addons-updater',
-  'shared',
-  'lib',
-];
-
 /** Drop the copies an older OMP install left in the agent tree, keeping rtk's `rtk.ts`. */
 async function stepRetireAgentCopies(extDir: string, options: InstallOptions): Promise<void> {
-  const stale = RETIRED_OMP_AGENT_DIRS.filter((dir) => existsSync(path.join(extDir, dir)));
+  const gone = await reapObsoleteTreeDirs(extDir, { ...options, verbose: false }, true);
   // Nothing retired is the normal case, so it stays silent; only a real sweep gets a line.
-  if (stale.length > 0) {
-    if (!options.quiet) console.log(`  🧹 Retired agent copies — remove ${stale.join(', ')}`);
-    if (options.dryRun) {
-      if (verbose) sayTagged(`  [dry-run] would remove ${stale.map((d) => path.join(extDir, d)).join(', ')}`);
-    } else {
-      await Promise.all(stale.map((dir) => fs.rm(path.join(extDir, dir), { recursive: true, force: true })));
-    }
-  }
-  // A retired tree can also be one this build never writes, such as the updater's old extension dir.
-  await reapObsoleteTreeDirs(extDir, options);
+  if (gone.length === 0) return;
+  const names = [...new Set(gone.map((rel) => rel.split('/')[0]))];
+  if (!options.quiet) console.log(`  🧹 Retired agent copies — remove ${names.join(', ')}`);
+  if (options.dryRun && verbose)
+    sayTagged(`  [dry-run] would remove ${gone.map((rel) => path.join(extDir, rel)).join(', ')}`);
 }
 
 // The binary is machine-wide; hosts without a hook only rebind. rtk updates itself: Tersio installs it only when missing.
@@ -525,6 +510,8 @@ async function stepPonytailBundle(treeDir: string, options: InstallOptions): Pro
 async function stepOpencode(options: InstallOptions): Promise<void> {
   const configDir = opencodeConfigDir();
   const dir = path.join(configDir, 'plugins', 'tersio');
+  // Planned before any write: an uneditable config must fail the install, not leave a tree nothing loads.
+  const { file: configPath, next } = await planOpencodeEntry(configDir, dir);
   if (!options.quiet) console.log(`  🤖 OpenCode — write the plugin tree${verbose ? ` (${dir})` : ''}`);
   // Retire the `-session`/`-toggle` leftovers first: a rule body found in one still resolves.
   await stepRetireAgentCopies(dir, options);
@@ -542,24 +529,10 @@ async function stepOpencode(options: InstallOptions): Promise<void> {
   await stepPonytailBundle(dir, options);
   await copySources(dir, rootFiles(), 'server.ts', options);
 
-  const configPath = path.join(configDir, 'opencode.json');
-  let config: Record<string, unknown> = {};
-  try {
-    config = JSON.parse((await readTextIfExists(configPath)) ?? '{}') as Record<string, unknown>;
-  } catch {
-    return;
-  }
-  const plugins = Array.isArray(config.plugins) ? [...config.plugins] : [];
-  // The tree ships the rtk rewrite, so its own plugin entry is redundant.
-  const kept = plugins.filter((p) => typeof p !== 'string' || !/[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(p));
-  if (!kept.includes(dir)) kept.push(dir);
-  config.plugins = kept;
-  if (!options.dryRun) {
-    await fs.mkdir(path.dirname(configPath), { recursive: true });
-    await fs.rm(path.join(configDir, 'plugins', 'rtk.ts'), { force: true }).catch(() => {});
-  }
+  // The tree ships the rtk rewrite, so its own plugin file is redundant.
+  if (!options.dryRun) await fs.rm(path.join(configDir, 'plugins', 'rtk.ts'), { force: true }).catch(() => {});
   // The user's own config, so keep the previous copy beside it.
-  await writeIfChanged(configPath, `${JSON.stringify(config, null, 2)}\n`, { ...options, backup: true });
+  await writeIfChanged(configPath, next, { ...options, backup: true });
 }
 
 async function resolveProfile(
@@ -1125,6 +1098,12 @@ async function stepDsh(installOptions: InstallOptions): Promise<void> {
   const fromCheckout = existsSync(path.join(root, 'tersio.ts'));
   const spec = fromCheckout ? `link:${root}` : `npm:${PACKAGE_NAME}@${PACKAGE_VERSION}`;
   const profiles = dshCliProfiles();
+  if (profiles.length === 0 && !installOptions.dryRun)
+    throw new Error(
+      dshDesktopProfilePresent()
+        ? `no dsh CLI profile to mount into — in the desktop app, add ${PACKAGE_NAME} from Plugins → Add plugin`
+        : 'no dsh CLI profile to mount into — start dsh web once, then re-run',
+    );
   // The bundle carries the same modes the other hosts install one by one, so the report names them here.
   if (!installOptions.quiet && !installOptions.dryRun) {
     reportLine('modes', '🪨 Caveman — session mode and rule bodies');
@@ -1381,7 +1360,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   const headroomEnabled =
     headroomRefusal && !headroomRefusal.ok ? false : await maybeInstallHeadroom(profile, quiet, targetHost);
   if (headroomEnabled) {
-    if (hostExplicit && !chosenFields.includes('headroomDefault')) chosenFields.push('headroomDefault');
+    if (!chosenFields.includes('headroomDefault')) chosenFields.push('headroomDefault');
     if (!hostExplicit) profile.headroomDefault = 'on';
   } else if (hostExplicit && !headroomHostSupported(targetHost)) {
     // No route means no endpoint change, so the host's own section starts off.
@@ -1478,8 +1457,12 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   };
   const writeHostSettings = async (headroomOn: boolean, saveDefaults = true): Promise<void> => {
     // The report owns the output while it collects, so the store's line is a Configuration member.
-    await writePluginSettings(profile, installOptions, {
-      keepSharedModes: hostExplicit,
+    const sharedKeys: Array<keyof Profile> = hostExplicit ? [] : [...chosenFields];
+    if (codegraphSyncFlag !== undefined) sharedKeys.push('codegraphSync');
+    await writePluginSettings(profile, sharedKeys, installOptions, {
+      ...(hostExplicit && String(profile.ponytailDefault) !== 'inherit'
+        ? { mirrorPonytail: profile.ponytailDefault }
+        : {}),
       report: (line) => reportLine('config', line),
     });
     if (saveDefaults && hostExplicit && (choseDefaults || headroomEnabled || codegraphChosen)) {
@@ -1553,6 +1536,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
       console.log(
         '  [fail] DeepSeek Harness not found — install its CLI (dsh), the desktop app, or use npx @deepseek-ai/dsh',
       );
+      process.exitCode = 1;
       closeRL();
       return;
     }

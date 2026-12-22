@@ -1,7 +1,7 @@
 // Single list of install writes, shared by installer, doctor, and tests.
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { findPackageRoot, readTextIfExists } from '../extensions/shared/utils.ts';
 import type { WriteOptions } from './common.ts';
@@ -139,18 +139,78 @@ export function treeFilesFor(id: 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh'): rea
   return id === 'pi' || id === 'pig' ? [...files, PI_RTK_MANIFEST] : files;
 }
 
-/** Obsolete install debris; explicit, not a sweep, because these trees are shared with tersio's other steps. */
-const OBSOLETE_DIRS = [
-  'updater',
+/** Names only Tersio ever used, so the whole directory is its own. */
+const RETIRED_DIRS: readonly string[] = [
   'caveman-session',
   'rtk-filter',
   'rtk-session',
   'combo-toggle',
   'tersio-commands',
   'ai-addons-updater',
-  'lib',
-  'opencode',
-] as const;
+];
+
+interface RetiredFiles {
+  dir: string;
+  files: readonly string[];
+  mark: RegExp;
+}
+const withBackups = (names: readonly string[]): string[] => names.flatMap((name) => [name, `${name}.bak`]);
+const OPENCODE_MARK = /OpenCode plugin entry: maps its plugin API onto the shared ExtensionApi/;
+
+/** Generic names a user may own too: only these files go, and only when one carries Tersio's text. */
+const RETIRED_FILES: readonly RetiredFiles[] = [
+  { dir: 'lib', files: withBackups(['utils.ts']), mark: /Shared helpers for the installer and the AI add-ons updater/ },
+  { dir: 'updater', files: withBackups(['index.ts']), mark: /ai-addons|\/tersio update/ },
+  { dir: 'opencode', files: withBackups(['index.ts', 'server.ts']), mark: OPENCODE_MARK },
+  { dir: '', files: [OPENCODE_ENTRY], mark: OPENCODE_MARK },
+];
+
+/** The OMP agent tree's old `shared/`; every other tree keeps a live one. */
+const RETIRED_SHARED: RetiredFiles = {
+  dir: 'shared',
+  files: withBackups([
+    ...TREE_FILES.filter((file) => file.startsWith('shared/')).map((file) => file.slice('shared/'.length)),
+    'agent-snapshot.ts',
+    'agent-sql.ts',
+    'agent-stats.ts',
+    'agent-types.ts',
+    'brand-marks.ts',
+    'codex-plugin.ts',
+    'headroom-gain.ts',
+    'headroom-wraps.ts',
+    'litellm-runtime.ts',
+    'mode-reinforcement.ts',
+    'rtk-gain.ts',
+    'snapshots.ts',
+    'sync-remote.ts',
+    'sync-seal.ts',
+    'usage-store.ts',
+  ]),
+  mark: /combo-session-state/,
+};
+
+/** Tree-relative retired files under `dest` that are provably Tersio's. */
+export function ownedRetiredFiles(dest: string, withShared = false): Set<string> {
+  const owned = new Set<string>();
+  for (const { dir, files, mark } of withShared ? [...RETIRED_FILES, RETIRED_SHARED] : RETIRED_FILES) {
+    const present = files.filter((file) => existsSync(path.join(dest, dir, file)));
+    const ours = present.some((file) => {
+      try {
+        return mark.test(readFileSync(path.join(dest, dir, file), 'utf8'));
+      } catch {
+        return false;
+      }
+    });
+    if (ours) for (const file of present) owned.add(dir ? `${dir}/${file}` : file);
+  }
+  return owned;
+}
+
+/** `rmdir` refuses a directory that still holds a user's file. */
+export async function dropEmptyDirs(dest: string, files: Iterable<string>): Promise<void> {
+  const dirs = new Set([...files].map((rel) => path.posix.dirname(rel)).filter((dir) => dir !== '.'));
+  for (const dir of dirs) await fs.rmdir(path.join(dest, dir)).catch(() => undefined);
+}
 
 /** Explicit retired files, so cleanup never sweeps user-owned neighbors. */
 const OBSOLETE_FILES = [
@@ -167,42 +227,42 @@ const OBSOLETE_FILES = [
 ] as const;
 
 /** Debris test for a tree-relative path; one definition shared by detection and repair. */
-export function isObsoleteTreeFile(rel: string, id: 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh'): boolean {
-  if (rel.endsWith('.bak') || rel === '.DS_Store') return true;
-  if (OBSOLETE_DIRS.includes(rel.split('/')[0] as (typeof OBSOLETE_DIRS)[number])) return true;
+export function isObsoleteTreeFile(
+  rel: string,
+  id: 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh',
+  owned: ReadonlySet<string> = new Set(),
+): boolean {
+  if (rel === '.DS_Store' || RETIRED_DIRS.includes(rel.split('/')[0]!)) return true;
   if ((OBSOLETE_FILES as readonly string[]).includes(rel)) return true;
-  return rel === 'server.ts' && id !== 'opencode';
+  // Tersio's backups sit beside a file it ships; any other .bak is the user's.
+  if (rel.endsWith('.bak') && treeFilesFor(id).includes(rel.slice(0, -'.bak'.length))) return true;
+  return owned.has(rel) && !(id === 'opencode' && rel === OPENCODE_ENTRY);
 }
 
 /** Drops explicitly retired directories and files from an installed tree. */
 export async function reapObsoleteTreeDirs(
   dest: string,
   options: { dryRun?: boolean; verbose?: boolean },
+  withShared = false,
 ): Promise<string[]> {
-  let entries;
-  try {
-    entries = await fs.readdir(dest, { withFileTypes: true });
-  } catch {
-    return [];
-  }
   const gone: string[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    if (!OBSOLETE_DIRS.includes(entry.name as (typeof OBSOLETE_DIRS)[number])) continue;
-    if (!options.dryRun) await fs.rm(path.join(dest, entry.name), { recursive: true, force: true });
-    gone.push(entry.name);
+  for (const name of RETIRED_DIRS) {
+    const at = path.join(dest, name);
+    if (!lstatSync(at, { throwIfNoEntry: false })?.isDirectory()) continue;
+    if (!options.dryRun) await fs.rm(at, { recursive: true, force: true });
+    gone.push(name);
   }
-  for (const rel of OBSOLETE_FILES) {
-    const file = path.join(dest, rel);
-    try {
-      const stat = await fs.lstat(file);
-      if (stat.isDirectory()) continue;
-    } catch {
-      continue;
-    }
-    if (!options.dryRun) await fs.rm(file, { force: true });
-    gone.push(rel);
+  const files: string[] = [];
+  for (const rel of [...OBSOLETE_FILES, ...ownedRetiredFiles(dest, withShared)]) {
+    // The root entry is live in OpenCode's tree; doctor judges it per host.
+    if (rel === OPENCODE_ENTRY) continue;
+    const stat = lstatSync(path.join(dest, rel), { throwIfNoEntry: false });
+    if (!stat || stat.isDirectory()) continue;
+    if (!options.dryRun) await fs.rm(path.join(dest, rel), { force: true });
+    files.push(rel);
   }
+  if (!options.dryRun) await dropEmptyDirs(dest, files);
+  gone.push(...files);
   if (gone.length > 0 && options.verbose) console.log(`  Retired debris — remove ${gone.join(', ')}`);
   return gone;
 }

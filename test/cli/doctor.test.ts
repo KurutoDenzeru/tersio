@@ -826,7 +826,7 @@ test('doctor --fix removes a foreign opencode tree from pi', () => {
     mkdirSync(path.join(ext, 'shared'), { recursive: true });
     writeFileSync(path.join(ext, 'shared', 'host.ts'), '// stale', 'utf8');
     mkdirSync(path.join(ext, 'opencode'), { recursive: true });
-    writeFileSync(path.join(ext, 'opencode', 'server.ts'), '// stale', 'utf8');
+    writeFileSync(path.join(ext, 'opencode', 'server.ts'), readFileSync(sourcePath('server.ts'), 'utf8'), 'utf8');
     const result = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'extensions', '--yes'], {
       cwd: root,
       encoding: 'utf8',

@@ -1,10 +1,12 @@
 // The Claude Code plugin: what Tersio writes into the local marketplace, and how it reads the install back.
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { claudeLocalPluginFiles, claudeModeContextJson } from '../../extensions/shared/claude-plugin.ts';
+import { defaultProfile, saveHostDefaults, writePluginSettings } from '../../cli/profile.ts';
+import { withHome } from '../helpers/env.ts';
 import {
   CLAUDE_PLUGIN_FILES,
   CLAUDE_PLUGIN_ID,
@@ -135,6 +137,53 @@ describe('installed claude plugin state', () => {
       else process.env.CLAUDE_CONFIG_DIR = before;
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  test('the RTK hook follows the resolved Claude default', async () => {
+    await withHome(async (home) => {
+      const claude = path.join(home, '.claude');
+      vi.stubEnv('CLAUDE_CONFIG_DIR', claude);
+      vi.stubEnv('XDG_CONFIG_HOME', path.join(home, '.config'));
+      try {
+        const dir = path.join(claude, 'cache', 'tersio');
+        for (const rel of CLAUDE_PLUGIN_FILES) {
+          const at = path.join(dir, ...rel.split('/'));
+          mkdirSync(path.dirname(at), { recursive: true });
+          writeFileSync(at, '{}', 'utf8');
+        }
+        const record = path.join(claude, 'plugins', 'installed_plugins.json');
+        mkdirSync(path.dirname(record), { recursive: true });
+        writeFileSync(
+          record,
+          JSON.stringify({ version: 2, plugins: { [CLAUDE_PLUGIN_ID]: [{ scope: 'user', installPath: dir }] } }),
+          'utf8',
+        );
+        mkdirSync(path.join(home, '.tersio'), { recursive: true });
+        writeFileSync(
+          path.join(home, '.tersio', 'settings.json'),
+          JSON.stringify({ rtkDefault: false, hosts: { claude: { rtkDefault: true } } }),
+          'utf8',
+        );
+        const settings = path.join(claude, 'settings.json');
+        const hooked = (): boolean => readFileSync(settings, 'utf8').includes('rtk hook claude');
+        expect(setClaudeRtkHook(true)).toBe(true);
+
+        const inherit = { ...defaultProfile(), rtkDefault: 'inherit' as unknown as boolean };
+        await saveHostDefaults('claude', ['rtkDefault'], inherit, { quiet: true });
+        expect(hooked()).toBe(false);
+        await writePluginSettings({ ...defaultProfile(), rtkDefault: true }, ['rtkDefault'], { quiet: true });
+        expect(hooked()).toBe(true);
+        await writePluginSettings({ ...defaultProfile(), rtkDefault: false }, ['rtkDefault'], { quiet: true });
+        expect(hooked()).toBe(false);
+
+        rmSync(record);
+        const before = readFileSync(settings, 'utf8');
+        await writePluginSettings({ ...defaultProfile(), rtkDefault: true }, ['rtkDefault'], { quiet: true });
+        expect(readFileSync(settings, 'utf8')).toBe(before);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
   });
 
   test('mcp is wired only when the bundled .mcp.json names tersio', () => {

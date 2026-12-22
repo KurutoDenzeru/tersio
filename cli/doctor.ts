@@ -41,6 +41,7 @@ import {
     EXT_DIR,
     GENERATED_TREE_FILES,
     isObsoleteTreeFile,
+    ownedRetiredFiles,
     PI_PONYTAIL_FILES,
     PONYTAIL_BUNDLE_FILES,
     PONYTAIL_VERSION,
@@ -277,6 +278,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     if (isPluginHost(host.id) || (host.id === 'omp' && ompLink !== null)) continue;
     const treeId = host.id === 'omp' ? 'opencode' : host.id;
     const base = treeBaseFor(host);
+    const owned = ownedRetiredFiles(base);
     let onDisk = new Set(hostTreeFiles(base).filter((rel) => path.extname(rel) !== '.js'));
     // The dsh bundle is the whole tersio package: only its own subpath is Tersio's to judge, so the package's other files (the OpenCode entry, the mode trees) never read as debris.
     if (treeId === 'dsh') onDisk = new Set([...onDisk].filter((rel) => rel.startsWith('dsh/')));
@@ -287,7 +289,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       const reference = treeFileText(rel);
       const at = path.join(base, ...rel.split('/'));
       // One debris definition for detection and repair, so a row can only name what a repair removes.
-      if (isObsoleteTreeFile(rel, treeId)) treeOrphan.push(`${host.id}/${rel}`);
+      if (isObsoleteTreeFile(rel, treeId, owned)) treeOrphan.push(`${host.id}/${rel}`);
       else if (!expected.has(rel)) continue;
       else if (!onDisk.has(rel)) treeMissing.push(`${host.id}/${rel}`);
       // No reference means this build dropped the entry: debris, not a mismatch.

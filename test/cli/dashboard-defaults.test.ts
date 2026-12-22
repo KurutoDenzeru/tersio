@@ -194,6 +194,37 @@ test('dashboard omits unavailable OMP add-ons and reports the active OpenCode co
   }
 }, 25_000);
 
+test('a malformed settings file fails the save and keeps the dashboard running', async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-broken-store-'));
+  const file = path.join(home, '.tersio', 'settings.json');
+  mkdirSync(path.dirname(file), { recursive: true });
+  const broken = '{"cavemanDefault":"full",}';
+  writeFileSync(file, broken);
+  try {
+    const { child, url } = await startDashboard(home, repairFixture(home).env);
+    try {
+      for (const [route, body] of [
+        ['/settings', { accent: 'rose' }],
+        ['/currency', { currency: 'PHP' }],
+      ] as const) {
+        const reply = await fetch(`${url}${route}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        expect(reply.status).toBe(400);
+        expect(await reply.json()).toMatchObject({ ok: false, error: expect.stringMatching(/is not a JSON object/) });
+      }
+      expect((await fetch(`${url}/settings`)).status).toBe(200);
+      expect(readFileSync(file, 'utf8')).toBe(broken);
+    } finally {
+      await stopDashboard(child);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 25_000);
+
 test('dashboard saves OMP Headroom as a session-only default without changing shared or other host defaults', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-omp-mode-'));
   const file = path.join(home, '.tersio', 'settings.json');

@@ -1,3 +1,5 @@
+import {existsSync, promises as fs} from 'node:fs';
+import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {findTopLevelKey, spliceTopLevelKey} from '../extensions/shared/jsonc-edit.ts';
 
@@ -14,6 +16,32 @@ function parseConfig(text: string): Record<string, unknown> {
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a config object');
   return value as Record<string, unknown>;
+}
+
+/** The edit that registers `pluginDir` and drops the redundant rtk entry. Throws before anything is written. */
+export async function planOpencodeEntry(
+  configDir: string,
+  pluginDir: string,
+): Promise<{ file: string; raw: string; next: string }> {
+  const json = path.join(configDir, 'opencode.json');
+  const jsonc = path.join(configDir, 'opencode.jsonc');
+  if (existsSync(json) && existsSync(jsonc))
+    throw new Error(`Both OpenCode config files exist; merge them into one, then re-run: ${json}, ${jsonc}`);
+  const file = existsSync(jsonc) ? jsonc : json;
+  const raw = await fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return '{}\n';
+    throw error;
+  });
+  try {
+    const next = editOpencodePlugins(
+      raw,
+      (entry) => typeof entry === 'string' && /[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(entry),
+      pluginDir,
+    );
+    return { file, raw, next };
+  } catch (error) {
+    throw new Error(`Invalid or uneditable OpenCode config: ${file}: ${(error as Error).message}`, { cause: error });
+  }
 }
 
 export function editOpencodePlugins(raw: string, remove: (entry: unknown) => boolean, add?: string): string {

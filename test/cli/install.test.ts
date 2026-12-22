@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-import {ensureExtensionInConfig, normalizeExtensionsKey, removeExtensionFromConfig} from '../../cli/common.ts';
+import {removeExtensionFromConfig} from '../../cli/common.ts';
 import {GENERATED_TREE_FILES, sourcePath, TREE_FILES, treeFilesFor} from '../../cli/manifest.ts';
 import {
     readCavemanDefault,
@@ -494,7 +494,14 @@ function tempHome(): string {
   mkdirSync(path.join(home, '.omp', 'plugins'), { recursive: true });
   for (const dir of RETIRED) {
     mkdirSync(path.join(ext, dir), { recursive: true });
-    writeFileSync(path.join(ext, dir, 'index.ts'), '// retired copy\n', 'utf8');
+    // Generic names go only for Tersio's own files, so each seed carries the text the cleanup recognises.
+    const [file, body] =
+      dir === 'lib'
+        ? ['utils.ts', '// Shared helpers for the installer and the AI add-ons updater.\n']
+        : dir === 'shared'
+          ? ['session-state.ts', "Symbol.for('tersio/combo-session-state');\n"]
+          : ['index.ts', '// retired copy\n'];
+    writeFileSync(path.join(ext, dir, file), body, 'utf8');
   }
   // rtk's own wiring, which config.yml registers by path, and a foreign directory.
   writeFileSync(path.join(ext, 'rtk.ts'), '// rtk wiring\n', 'utf8');
@@ -809,46 +816,12 @@ test.skipIf(isWindows())("an apply-update with rtk present never runs rtk's inst
   }
 });
 
-// The normalizer lives in cli/common.ts (import-safe), so this exercises shared behavior directly.
-test('config writer normalizes `extensions: null` before appending list items', () => {
-  for (const candidate of ['extensions: null', 'extensions: ~', 'extensions: []', 'extensions:']) {
-    const lines = ['foo: 1', candidate, 'bar: 2'];
-    expect(normalizeExtensionsKey(lines), candidate).toBe(true);
-    expect(lines[1], candidate).toBe('extensions:');
-  }
-  const healthy = ['extensions: foo', '  - /x/y.js'];
-  expect(normalizeExtensionsKey(healthy)).toBe(false);
-  expect(healthy).toEqual(['extensions: foo', '  - /x/y.js']);
-});
-
 function withConfig(body: string): { dir: string; file: string } {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-config-'));
   const file = path.join(dir, 'config.yml');
   writeFileSync(file, body, 'utf8');
   return { dir, file };
 }
-
-test('ensure drops the legacy compiled twin instead of duplicating it', async () => {
-  const { dir, file } = withConfig('extensions:\n  - /home/u/.omp/agent/extensions/combo-toggle/index.js\n');
-  try {
-    await ensureExtensionInConfig(file, '/home/u/.omp/agent/extensions/combo-toggle/index.ts', 'combo', {});
-    const body = readFileSync(file, 'utf8');
-    expect(body).toMatch(/combo-toggle\/index\.ts/);
-    expect(body).not.toMatch(/combo-toggle\/index\.js/);
-  } finally {
-    rmTree(dir);
-  }
-});
-
-test('ensure leaves .js entries alone when the new path is also .js', async () => {
-  const { dir, file } = withConfig('extensions:\n  - /x/ponytail/pi-extension/index.js\n');
-  try {
-    await ensureExtensionInConfig(file, '/x/ponytail/pi-extension/index.js', 'ponytail', {});
-    expect(readFileSync(file, 'utf8')).toMatch(/pi-extension\/index\.js/);
-  } finally {
-    rmTree(dir);
-  }
-});
 
 test('retired extension cleanup removes absolute and relative matching registrations', async () => {
   const { dir, file } = withConfig(
@@ -1086,6 +1059,79 @@ test('opencode install and repair use XDG_CONFIG_HOME without touching the defau
     expect(existsSync(rtk)).toBe(false);
     expect(readFileSync(defaultConfig, 'utf8')).toBe(before);
     expect(readFileSync(defaultRtk, 'utf8')).toBe('keep\n');
+  } finally {
+    rmTree(home);
+  }
+}, 150000);
+
+test('opencode install edits an existing opencode.jsonc', () => {
+  const dir = opencodePluginHome();
+  try {
+    const configDir = path.join(dir, '.config', 'opencode');
+    rmSync(path.join(configDir, 'opencode.json'));
+    const jsonc = path.join(configDir, 'opencode.jsonc');
+    writeFileSync(jsonc, '{\n  // keep\n  "plugins": []\n}\n');
+    opencodePluginRun(dir, ['install', '--host', 'opencode', '--yes']);
+    const text = readFileSync(jsonc, 'utf8');
+    expect(text).toContain('// keep');
+    expect(text).toMatch(/plugins[\\/]+tersio/);
+    expect(existsSync(path.join(configDir, 'opencode.json'))).toBe(false);
+  } finally {
+    rmTree(dir);
+  }
+}, 150000);
+
+test('opencode install fails on an unreadable config', () => {
+  const dir = opencodePluginHome();
+  try {
+    const configDir = path.join(dir, '.config', 'opencode');
+    const file = path.join(configDir, 'opencode.json');
+    writeFileSync(file, '{ "plugins": [');
+    const result = spawnSync(process.execPath, [installer, 'install', '--host', 'opencode', '--yes'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 120000,
+      env: cliEnv(dir, { PI_OFFLINE: '1' }),
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toMatch(/Invalid or uneditable OpenCode config/);
+    expect(readFileSync(file, 'utf8')).toBe('{ "plugins": [');
+    expect(existsSync(path.join(configDir, 'plugins', 'tersio'))).toBe(false);
+  } finally {
+    rmTree(dir);
+  }
+}, 150000);
+
+function runDshInstall(home: string) {
+  const empty = path.join(home, 'empty-bin');
+  mkdirSync(empty, { recursive: true });
+  return spawnSync(process.execPath, [installer, 'install', '--host', 'dsh', '--yes', '--codegraph-default', 'off'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 120000,
+    env: cliEnv(home, { PI_OFFLINE: '1', PATH: empty }),
+  });
+}
+
+test('dsh install fails with no CLI profile', () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dsh-noprofile-'));
+  try {
+    mkdirSync(path.join(home, '.dsh'), { recursive: true });
+    const result = runDshInstall(home);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toMatch(/no dsh CLI profile/);
+    expect(result.stdout).not.toMatch(/Done\. Restart dsh web/);
+  } finally {
+    rmTree(home);
+  }
+}, 150000);
+
+test.skipIf(process.platform === 'darwin')('dsh install fails when dsh is absent', () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dsh-absent-'));
+  try {
+    const result = runDshInstall(home);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toMatch(/DeepSeek Harness not found/);
   } finally {
     rmTree(home);
   }

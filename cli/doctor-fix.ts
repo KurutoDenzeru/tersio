@@ -1,6 +1,5 @@
 import {existsSync, promises as fs} from 'node:fs';
 import {spawnSync} from 'node:child_process';
-import os from 'node:os';
 import path from 'node:path';
 import {
     dryRun,
@@ -33,9 +32,11 @@ import {headroomProxyUrl, ompRoutedModelsFiles} from '../extensions/shared/headr
 import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
 import {runLatestUpdate} from './update.ts';
 import {
+    dropEmptyDirs,
     isObsoleteTreeFile,
     OPENCODE_ENTRY,
     dropSeparatePonytail,
+    ownedRetiredFiles,
     PONYTAIL_PKG,
     syncPluginManifest,
     syncTreeFiles,
@@ -44,7 +45,9 @@ import {
 } from './manifest.ts';
 import {detectHosts, hostExtensionsDir, ompPackageLink} from './hosts.ts';
 import {opencodeConfigDir} from '../extensions/shared/host-caps.ts';
-import {editOpencodePlugins} from './opencode-config.ts';
+import {planOpencodeEntry} from './opencode-config.ts';
+import {setClaudeRtkHook} from '../extensions/shared/claude-state.ts';
+import {readRtkDefault} from '../extensions/shared/plugin-settings.ts';
 import {repointTersioMcp, tersioMcpHosts, tersioMcpStale} from '../extensions/shared/mcp-config.ts';
 
 type FixTarget = 'extensions' | 'registrations' | 'rtk' | 'ponytail' | 'cli' | 'service' | 'headroom' | 'mcp';
@@ -107,6 +110,7 @@ export function serviceRunning(status: string): boolean {
 /** Every obsolete file under `dest`, or an empty list. `treeFilesFor` is what the install writes. */
 async function obsoleteFiles(dest: string, id: 'omp' | 'pi' | 'opencode' | 'pig'): Promise<string[]> {
   const keep = new Set(treeFilesFor(id));
+  const owned = ownedRetiredFiles(dest);
   const out: string[] = [];
   const walk = async (dir: string, rel: string): Promise<void> => {
     let entries;
@@ -124,7 +128,7 @@ async function obsoleteFiles(dest: string, id: 'omp' | 'pi' | 'opencode' | 'pig'
         continue;
       }
       if (keep.has(child)) continue;
-      if (isObsoleteTreeFile(child, id)) out.push(child);
+      if (isObsoleteTreeFile(child, id, owned)) out.push(child);
     }
   };
   await walk(dest, '');
@@ -151,15 +155,17 @@ async function obsoleteDirs(dest: string, id: 'omp' | 'pi' | 'opencode' | 'pig')
 const forHost = (id: string): readonly string[] => treeFilesFor(id as 'omp' | 'pi' | 'opencode' | 'pig');
 // Older trees nested the entry; a repair under the old filter may have left it at the root, so remove both strays.
 const scrubOpencodeEntry = async (dest: string): Promise<void> => {
-  for (const target of [path.join(dest, OPENCODE_ENTRY), path.join(dest, 'opencode')]) {
-    if (!existsSync(target)) continue;
+  const foreign = [...ownedRetiredFiles(dest)].filter((rel) => rel === OPENCODE_ENTRY || rel.startsWith('opencode/'));
+  for (const rel of foreign) {
+    const target = path.join(dest, rel);
     if (dryRun) {
       sayTagged(`  [dry-run] would remove foreign ${target}`);
       continue;
     }
-    await fs.rm(target, { recursive: true, force: true });
+    await fs.rm(target, { force: true });
     sayTagged(`  [rm] foreign ${target}`);
   }
+  if (!dryRun) await dropEmptyDirs(dest, foreign);
 };
 const ruleFile = (f: string): boolean => /^caveman\/rule.*\.md$/.test(f);
 
@@ -190,6 +196,7 @@ async function fixExtensionTrees(): Promise<void> {
       await fs.rm(at, { force: true });
       sayTagged(`  [rm] debris ${at}`);
     }
+    if (!dryRun) await dropEmptyDirs(dest, debris);
     for (const rel of await obsoleteDirs(dest, host.id as 'omp' | 'pi' | 'opencode' | 'pig')) {
       const at = path.join(dest, ...rel.split('/'));
       if (dryRun) {
@@ -208,26 +215,7 @@ async function fixExtensionTrees(): Promise<void> {
 async function fixOpencodeEntry(): Promise<void> {
   const configDir = opencodeConfigDir();
   const dir = path.join(configDir, 'plugins', 'tersio');
-  const json = path.join(configDir, 'opencode.json');
-  const jsonc = path.join(configDir, 'opencode.jsonc');
-  if (existsSync(json) && existsSync(jsonc)) throw new Error('Both OpenCode config files exist; repair them manually');
-  const configPath = existsSync(jsonc) ? jsonc : json;
-  const raw = await fs.readFile(configPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return '{}\n';
-    throw error;
-  });
-  let next: string;
-  try {
-    next = editOpencodePlugins(
-      raw,
-      (entry) => typeof entry === 'string' && /[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(entry),
-      dir,
-    );
-  } catch (error) {
-    throw new Error(`Invalid or uneditable OpenCode config: ${configPath}: ${(error as Error).message}`, {
-      cause: error,
-    });
-  }
+  const { file: configPath, raw, next } = await planOpencodeEntry(configDir, dir);
   // The loader resolves <pluginDir>/server.ts: an entry at the extensions root leaves a shim to a nested copy.
   const nested = path.join(dir, 'opencode');
   const staleNested = (await readTextIfExists(path.join(nested, 'server.ts'))) !== null;
@@ -287,6 +275,7 @@ async function fixExtensions(): Promise<void> {
     await fs.rm(at, { force: true });
     sayTagged(`  [rm] debris ${at}`);
   }
+  if (!dryRun) await dropEmptyDirs(pluginExtDir, debris);
   for (const rel of await obsoleteDirs(pluginExtDir, 'opencode')) {
     const at = path.join(pluginExtDir, ...rel.split('/'));
     if (dryRun) {
@@ -362,14 +351,16 @@ async function fixRtk(): Promise<void> {
   const bin = resolveRtkBinary();
   if (!bin) throw new Error(`rtk is not installed — get it from ${RTK_INSTALL_DOCS}, then re-run`);
   console.log('  Doctor --fix: re-wiring RTK into the installed hosts');
-  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
-  const targets: Array<'omp' | 'pi' | 'pig' | 'opencode' | 'claude'> = ['omp'];
-  if (existsSync(path.join(home, '.config', 'opencode', 'plugins', 'tersio'))) targets.push('opencode');
-  if (existsSync(path.join(home, '.pi', 'agent', 'extensions'))) targets.push('pi');
-  if (existsSync(path.join(home, '.pig', 'agent', 'extensions'))) targets.push('pig');
-  if (existsSync(path.join(home, '.claude', 'settings.json'))) targets.push('claude');
+  const installed = new Set(detectHosts().filter((host) => host.installed).map((host) => host.id));
+  // OMP always runs: its step only drops the hook an old rtk init generated.
+  const targets = (['omp', 'opencode', 'pi', 'pig', 'claude'] as const).filter(
+    (id) => id === 'omp' || installed.has(id),
+  );
   // Fail-open: a missing host wire must not fail the repair.
   for (const host of targets) await wireRtk(bin, host, { dryRun, verbose });
+  // rtk init always writes Claude's hook; the stored preference decides whether it stays.
+  if (!dryRun && targets.includes('claude') && !setClaudeRtkHook(readRtkDefault('claude')))
+    sayTagged('  [warn] could not apply the rtk preference to Claude Code settings');
 }
 
 async function fixPonytail(pluginsDir: string): Promise<void> {

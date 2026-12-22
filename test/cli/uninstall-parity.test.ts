@@ -23,6 +23,7 @@ const controls = vi.hoisted(() => ({
   log: vi.fn<() => void>(),
   codexRestore: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'restored' })),
   claudeRestore: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'restored' })),
+  confirm: vi.fn<() => Promise<boolean>>(async () => true),
   failMcp: false,
 }));
 
@@ -40,7 +41,7 @@ vi.mock('../../cli/interactive.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof InteractiveModule>()),
   tty: () => true,
   askInteractiveChoice: async () => ({ status: 'selected', value: 'headroom' }),
-  confirmDestructive: async () => true,
+  confirmDestructive: controls.confirm,
   sayTagged: controls.log,
   closeRL: () => undefined,
 }));
@@ -276,6 +277,66 @@ test('OpenCode uninstall honors XDG and refuses a failed MCP removal without del
     expect(await runUninstall({ host: 'opencode', yes: true })).toBe(true);
     expect(existsSync(plugin)).toBe(false);
     expect(JSON.parse(readFileSync(file, 'utf8')).mcp).toEqual({ other });
+  });
+});
+
+const installedHost = (id: 'claude' | 'pi', home: string): HostsModule.HostEntry => ({
+  id,
+  label: id,
+  bin: id,
+  installCmd: 'install',
+  removeCmd: 'remove',
+  installed: true,
+  declared: null,
+  via: 'tree',
+  version: null,
+  dir: path.join(home, id),
+});
+
+/** Claude counts as installed for the removal branch only when its marketplace is on disk or detected. */
+function seedSettings(home: string, value: string): string {
+  const file = path.join(home, '.tersio', 'settings.json');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, value);
+  return file;
+}
+
+test("uninstalling one agent keeps the others' settings", async () => {
+  await withHome(async (home) => {
+    const settings = {
+      cavemanDefault: 'lite',
+      prices: { m: 1 },
+      hosts: { claude: { rtkDefault: false }, pi: { rtkDefault: true } },
+    };
+    const file = seedSettings(home, JSON.stringify(settings));
+    controls.hosts.mockReturnValue([installedHost('claude', home), installedHost('pi', home)]);
+    expect(await runUninstall({ host: 'claude', yes: true })).toBe(true);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ ...settings, hosts: { pi: { rtkDefault: true } } });
+
+    controls.hosts.mockReturnValue([installedHost('claude', home)]);
+    expect(await runUninstall({ host: 'claude', yes: true })).toBe(true);
+    expect(existsSync(file)).toBe(false);
+  });
+});
+
+test('a malformed settings file survives while another agent remains', async () => {
+  await withHome(async (home) => {
+    const file = seedSettings(home, '{');
+    controls.hosts.mockReturnValue([installedHost('claude', home), installedHost('pi', home)]);
+    expect(await runUninstall({ host: 'claude', yes: true })).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe('{');
+    expect(controls.log).toHaveBeenCalledWith(expect.stringContaining('left unchanged'));
+  });
+});
+
+test('declining an uninstall leaves the Headroom route', async () => {
+  await withHome(async (home) => {
+    controls.hosts.mockReturnValue([installedHost('claude', home)]);
+    controls.confirm.mockResolvedValueOnce(false);
+    expect(await runUninstall({ host: 'claude' })).toBe(false);
+    expect(controls.claudeRestore).not.toHaveBeenCalled();
+    expect(await runUninstall({ host: 'claude' })).toBe(true);
+    expect(controls.claudeRestore).toHaveBeenCalledOnce();
   });
 });
 

@@ -1,8 +1,15 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { withHome } from '../helpers/env.ts';
-import { configEntries, defaultProfile, saveHostDefaults, writePluginSettings } from '../../cli/profile.ts';
+import { ensurePonytailConfigValue, readPluginsPackage } from '../../cli/common.ts';
+import {
+  configEntries,
+  defaultProfile,
+  saveHostDefaults,
+  storedProfileSync,
+  writePluginSettings,
+} from '../../cli/profile.ts';
 
 function store(home: string, settings: unknown): string {
   const dir = path.join(home, '.tersio');
@@ -43,14 +50,81 @@ test("the shared store names each value's source, and inherit clears an override
     ).toBeUndefined();
     expect(row('omp', 'comboDefault')?.source).toBe('inherited');
 
+    vi.stubEnv('XDG_CONFIG_HOME', path.join(home, '.config'));
     await writePluginSettings(
       { ...defaultProfile(), comboDefault: 'inherit' },
+      ['comboDefault'],
       { dryRun: false, quiet: true, verbose: false },
     );
+    vi.unstubAllEnvs();
     expect(
       (JSON.parse(readFileSync(file, 'utf8')) as { comboDefault?: string }).comboDefault,
       'the shared store never holds inherit',
     ).toBe('balanced');
+  });
+});
+
+test('a malformed plugins package.json is refused', async () => {
+  await withHome(async (home) => {
+    const file = path.join(home, 'package.json');
+    const fresh = { name: 'omp-plugins', private: true, dependencies: {} };
+    expect(await readPluginsPackage(file)).toEqual(fresh);
+    writeFileSync(file, '', 'utf8');
+    expect(await readPluginsPackage(file)).toEqual(fresh);
+    writeFileSync(file, '{"dependencies":{"a":"1",}}', 'utf8');
+    await expect(readPluginsPackage(file)).rejects.toThrow(/is not a JSON object/);
+  });
+});
+
+test('a malformed Ponytail config is left untouched', async () => {
+  await withHome(async (home) => {
+    vi.stubEnv('XDG_CONFIG_HOME', path.join(home, '.config'));
+    const file = path.join(home, '.config', 'ponytail', 'config.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    const broken = '{"defaultMode":"full",}';
+    writeFileSync(file, broken, 'utf8');
+    try {
+      await expect(ensurePonytailConfigValue('hideStatus', true)).rejects.toThrow(/is not a JSON object/);
+      expect(readFileSync(file, 'utf8')).toBe(broken);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+test('a malformed settings file is refused, not replaced', async () => {
+  await withHome(async (home) => {
+    vi.stubEnv('XDG_CONFIG_HOME', path.join(home, '.config'));
+    const file = store(home, {});
+    const broken = '{"cavemanDefault":"full",}';
+    writeFileSync(file, broken, 'utf8');
+    try {
+      await expect(writePluginSettings(defaultProfile(), ['accent'], { quiet: true })).rejects.toThrow(
+        /is not a JSON object/,
+      );
+      await expect(saveHostDefaults('pi', ['cavemanDefault'], defaultProfile(), { quiet: true })).rejects.toThrow(
+        /is not a JSON object/,
+      );
+      expect(readFileSync(file, 'utf8')).toBe(broken);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+test('a stale profile writes only its changed keys', async () => {
+  await withHome(async (home) => {
+    vi.stubEnv('XDG_CONFIG_HOME', path.join(home, '.config'));
+    const file = store(home, { retentionDays: 30, cavemanDefault: 'lite' });
+    const snapshot = storedProfileSync();
+    const newer = { retentionDays: 0, cavemanDefault: 'ultra', hosts: { pi: { rtkDefault: true } } };
+    writeFileSync(file, JSON.stringify(newer), 'utf8');
+    try {
+      await writePluginSettings({ ...snapshot, accent: 'rose' }, ['accent'], { quiet: true });
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ ...newer, accent: 'rose', comboSetupComplete: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

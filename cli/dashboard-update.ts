@@ -7,7 +7,7 @@ import { PACKAGE_VERSION } from './common.ts';
 import { findPackageRoot, withResolvers } from '../extensions/shared/utils.ts';
 import { patchState, readState } from '../extensions/shared/state.ts';
 import type { TersioState } from '../extensions/shared/state.ts';
-import { checkForUpdate, newerThan } from './update.ts';
+import { checkForUpdate, linkedCheckoutEntry, newerThan } from './update.ts';
 
 export type UpdateSchedule = 'off' | 'daily' | 'weekly' | 'monthly';
 export type UpdateStatus = 'idle' | 'checking' | 'applying';
@@ -207,6 +207,8 @@ async function runApply(): Promise<void> {
   error = null;
   try {
     const entry = cliEntry();
+    if (linkedCheckoutEntry(entry))
+      throw new Error('This dashboard runs from a source checkout. Update it there: git pull, then bun run build.');
     if (!existsSync(entry)) throw new Error(`No CLI to run at ${entry}. Build first.`);
     // The child runs this CLI's own update path, so the smoke check and the add-on refresh stay in one place.
     const { code, lines } = await runChild(process.execPath, [entry, 'update', '--yes']);

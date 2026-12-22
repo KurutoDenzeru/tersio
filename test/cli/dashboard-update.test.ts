@@ -1,6 +1,14 @@
 // The update surface's decision rules: when a cadence is due, when a release is offered, and what the operator's choices do to the next offer.
 import { expect, test } from 'vitest';
-import { dueIn, isDue, newerAvailable, setUpdatePrefs, shouldPrompt, updateView } from '../../cli/dashboard-update.ts';
+import {
+  dueIn,
+  isDue,
+  newerAvailable,
+  setUpdatePrefs,
+  shouldPrompt,
+  startApply,
+  updateView,
+} from '../../cli/dashboard-update.ts';
 import type { UpdateView } from '../../cli/dashboard-update.ts';
 import { patchState } from '../../extensions/shared/state.ts';
 import { withHome } from '../helpers/env.ts';
@@ -68,6 +76,15 @@ test('the prompt needs an available release, an idle server, and no live reminde
   expect(shouldPrompt(viewOf({ status: 'applying' }))).toBe(false);
   expect(shouldPrompt(viewOf({ status: 'checking' }))).toBe(false);
   expect(shouldPrompt(viewOf({ available: false }))).toBe(false);
+});
+
+test('apply refuses a source checkout', () => {
+  withHome(() => {
+    startApply();
+    const view = updateView();
+    expect(view.status).toBe('idle');
+    expect(view.error).toContain('source checkout');
+  });
 });
 
 test('a schedule choice round-trips, and a level outside the set leaves the stored one alone', () => {

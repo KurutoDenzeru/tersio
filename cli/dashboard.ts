@@ -41,7 +41,7 @@ import {
     PONYTAIL_DEFAULTS,
     PSTACK_DEFAULTS,
 } from './common.ts';
-import type {BackupSchedule, HostDefaultField} from './profile.ts';
+import type {BackupSchedule, HostDefaultField, Profile} from './profile.ts';
 import {
     applyComboPreset,
     BACKUP_SCHEDULES,
@@ -967,10 +967,18 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
       profile.sidebarWidth = clampSidebarWidth(body.sidebarWidth);
     }
     // A host scope writes only the mode fields the request changed; non-mode fields are global-only and never host-scoped.
-    if (hostScope) {
-      if (changedFields.length > 0) await saveHostDefaults(hostScope, changedFields, profile, {});
-    } else {
-      await writePluginSettings(profile, {});
+    const changed: Array<keyof Profile> = [
+      ...changedFields,
+      ...(
+        ['codegraphSync', 'backupSchedule', 'retentionDays', 'devTools', 'accent', 'sidebarOpen', 'sidebarWidth'] as const
+      ).filter((key) => body[key] !== undefined),
+    ];
+    try {
+      if (hostScope) {
+        if (changedFields.length > 0) await saveHostDefaults(hostScope, changedFields, profile, {});
+      } else if (changed.length > 0) await writePluginSettings(profile, changed, {});
+    } catch (error) {
+      return { ok: false, error: (error as Error).message };
     }
     for (const title of events)
       recordActivity('mode', title, hostScope ? `Applies to new ${hostScope} sessions.` : 'Applies to new sessions.');
@@ -1004,14 +1012,16 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
   return result;
 }
 // Persist the picker choice: every run serves a fresh port, so localStorage alone cannot survive a restart.
-async function saveDashboardCurrency(raw: unknown): Promise<CurrencyCode | null> {
-  if (typeof raw !== 'string') return null;
-  const code = raw.trim().toUpperCase();
-  if (!isCurrencyCode(code)) return null;
-  const profile = await storedProfile();
-  profile.currency = code;
-  await writePluginSettings(profile, {});
-  return code;
+type SaveCurrencyResult = { ok: true; currency: CurrencyCode } | { ok: false; error: string };
+async function saveDashboardCurrency(raw: unknown): Promise<SaveCurrencyResult> {
+  const code = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (!isCurrencyCode(code)) return { ok: false, error: 'unknown currency' };
+  try {
+    await writePluginSettings({ ...(await storedProfile()), currency: code }, ['currency'], {});
+  } catch (error) {
+    return { ok: false, error: (error as Error).message };
+  }
+  return { ok: true, currency: code };
 }
 
 function readBody(req: http.IncomingMessage): Promise<string> {
@@ -1589,11 +1599,10 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
         code = null;
       }
       const saved = await saveDashboardCurrency(code);
-      if (saved === null) {
-        json(res, 400, { ok: false, error: 'unknown currency' });
-      } else {
-        servedCurrency = saved;
-        json(res, 200, { ok: true, currency: saved });
+      if (!saved.ok) json(res, 400, saved);
+      else {
+        servedCurrency = saved.currency;
+        json(res, 200, saved);
       }
       return;
     }

@@ -4,6 +4,32 @@ import { expect, test } from 'vitest';
 import { isObsoleteTreeFile, reapObsoleteTreeDirs } from '../../cli/manifest.ts';
 import { withHome } from '../helpers/env.ts';
 
+test("cleanup keeps a user's own lib and shared", async () => {
+  await withHome(async (home) => {
+    const dest = path.join(home, 'extensions');
+    const mine = 'export const mine = 1;\n';
+    for (const dir of ['lib', 'shared']) {
+      mkdirSync(path.join(dest, dir), { recursive: true });
+      writeFileSync(path.join(dest, dir, 'utils.ts'), mine);
+    }
+    await reapObsoleteTreeDirs(dest, {}, true);
+    expect(readFileSync(path.join(dest, 'lib', 'utils.ts'), 'utf8')).toBe(mine);
+    expect(readFileSync(path.join(dest, 'shared', 'utils.ts'), 'utf8')).toBe(mine);
+
+    writeFileSync(path.join(dest, 'lib', 'utils.ts'), '// Shared helpers for the installer and the AI add-ons updater.\n');
+    writeFileSync(path.join(dest, 'lib', 'mine.ts'), mine);
+    await reapObsoleteTreeDirs(dest, {}, true);
+    expect(existsSync(path.join(dest, 'lib', 'utils.ts'))).toBe(false);
+    expect(existsSync(path.join(dest, 'lib', 'mine.ts'))).toBe(true);
+    expect(existsSync(path.join(dest, 'shared', 'utils.ts'))).toBe(true);
+  });
+});
+
+test('only a backup beside a shipped file is debris', () => {
+  expect(isObsoleteTreeFile('my-ext/config.json.bak', 'pi')).toBe(false);
+  expect(isObsoleteTreeFile('caveman/rule.md.bak', 'pi')).toBe(true);
+});
+
 test('install cleanup removes the retired WordPress resolver and preserves neighboring graph extensions', async () => {
   await withHome(async (home) => {
     const dir = path.join(home, 'extensions', 'codegraph');

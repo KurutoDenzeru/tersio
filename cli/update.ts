@@ -1,5 +1,5 @@
 // cli/update.ts — update check, per-add-on plan, latest-installer run.
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
@@ -42,10 +42,10 @@ import { disableCodeGraphTelemetry, installCodeGraphBundle } from '../extensions
 import { readCodegraphDefault } from '../extensions/shared/plugin-settings.ts';
 import { CAVEMAN_PIN } from './upstream.ts';
 
-/** The checkout entry behind a linked global bin (`bun link`, `npm link`), or null for an installed copy: only a source tree holds `tersio.ts`. */
+/** The entry when this CLI runs from a source checkout, linked or not: only a source tree holds `tersio.ts`. `TERSIO_UPDATE_AS_INSTALLED=1` lets the suite drive the npm path from a checkout. */
 export function linkedCheckoutEntry(self = process.argv[1] ?? ''): string | null {
+  if (!self || process.env.TERSIO_UPDATE_AS_INSTALLED === '1') return null;
   try {
-    if (!lstatSync(self).isSymbolicLink()) return null;
     const real = realpathSync(self);
     return existsSync(path.join(findPackageRoot(path.dirname(real)), 'tersio.ts')) ? real : null;
   } catch {
@@ -476,30 +476,30 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
       console.log('The CLI is up to date; extensions and add-ons refresh per agent: tersio update --host <agent>.');
     return graphOk;
   }
-  if (targets.length === 0) console.log('Updating Tersio');
-
-  // A checkout runs its own entry: the published CLI cannot carry unshipped changes, and the global install would replace the tree this copy lives in.
-  const sourceEntry = process.argv[1]?.endsWith('.ts') ? process.argv[1] : linkedCheckoutEntry();
+  // The published CLI cannot carry unshipped changes, and a global install would replace the link.
+  const sourceEntry = linkedCheckoutEntry();
   if (sourceEntry) {
+    const checkout = findPackageRoot(path.dirname(sourceEntry));
     try {
       for (const host of targets)
         await execInherit(process.execPath, [sourceEntry, '--apply-update', ...applyArgs(host)]);
-      await updateCodegraph();
-      console.log(
-        targets.length > 0
-          ? `Done — tersio ${PACKAGE_VERSION} and add-ons updated for ${targets.length} agent${targets.length === 1 ? '' : 's'}.`
-          : `Done — tersio ${PACKAGE_VERSION} updated.`,
-      );
-      await refreshPrices().catch(() => {
-        /* pricing is best-effort; update already succeeded */
-      });
     } catch (e) {
       console.error(`[fail] Could not run ${sourceEntry}: ${(e as Error).message}`);
       process.exitCode = 1;
       return false;
     }
-    return true;
+    const graphOk = await updateCodegraph();
+    console.log(
+      targets.length > 0
+        ? `Done — add-ons updated from the checkout at ${checkout} for ${targets.length} agent${targets.length === 1 ? '' : 's'}.`
+        : `This CLI runs from the checkout at ${checkout}, so nothing was installed. Update it there: git pull, then bun run build.`,
+    );
+    await refreshPrices().catch(() => {
+      /* pricing is best-effort */
+    });
+    return graphOk;
   }
+  if (targets.length === 0) console.log('Updating Tersio');
 
   // Broken payloads (v2.20.0) crash on boot — smoke-check the target before touching anything installed.
   const smokeArgs = IS_WINDOWS

@@ -10,7 +10,7 @@ import { installerManager, linkedCheckoutEntry } from '../../cli/update.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
-test.skipIf(process.platform === 'win32')('only a symlink into a source tree counts as a linked checkout', () => {
+test.skipIf(process.platform === 'win32')('only a source tree counts as a checkout', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-update-link-'));
   try {
     const bin = (name: string, source: boolean): { real: string; link: string } => {
@@ -27,7 +27,8 @@ test.skipIf(process.platform === 'win32')('only a symlink into a source tree cou
     const checkout = bin('checkout', true);
     expect(linkedCheckoutEntry(checkout.link)).toBe(realpathSync(checkout.real));
     expect(linkedCheckoutEntry(bin('installed', false).link)).toBeNull();
-    expect(linkedCheckoutEntry(checkout.real), 'a plain file is not a link').toBeNull();
+    expect(linkedCheckoutEntry(checkout.real)).toBe(realpathSync(checkout.real));
+    expect(linkedCheckoutEntry(bin('plain', false).real)).toBeNull();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -35,8 +36,8 @@ test.skipIf(process.platform === 'win32')('only a symlink into a source tree cou
 
 /** A registry that cannot answer, so the target falls back to `@latest` with nothing on the wire. */
 const deadRegistry = { TERSIO_UPDATE_URL: 'http://127.0.0.1:1/latest' };
-/** A release feed that cannot answer, so the registry alone decides the version. */
-const deadReleases = { TERSIO_RELEASES_URL: 'http://127.0.0.1:1/releases/latest' };
+/** A release feed that cannot answer, so the registry alone decides the version. The seam drives the npm path from this checkout. */
+const deadReleases = { TERSIO_RELEASES_URL: 'http://127.0.0.1:1/releases/latest', TERSIO_UPDATE_AS_INSTALLED: '1' };
 
 /** A fresh home per spawn: the CLI writes update state, settings and CodeGraph consent under it. */
 const homes: string[] = [];
@@ -197,6 +198,38 @@ test('update refreshes the globally installed CLI before delegating', () => {
     expect(result.stdout).toMatch(/fake-npm exec --yes --prefer-online --package=@krtclcdy\/tersio@99\.0\.0/);
     expect(result.stdout).toMatch(/Done — tersio .* and add-ons updated/);
     expect(result.stdout).not.toMatch(/Restart OMP/);
+  } finally {
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+
+test('update from a checkout installs nothing', () => {
+  const fakeBin = mkdtempSync(path.join(os.tmpdir(), 'omp-update-checkout-'));
+  const npm = path.join(fakeBin, process.platform === 'win32' ? 'npm.cmd' : 'npm');
+  try {
+    if (process.platform === 'win32') {
+      writeFileSync(npm, '@echo off\r\necho fake-npm %*\r\n', 'utf8');
+    } else {
+      writeFileSync(npm, '#!/bin/sh\nprintf \'fake-npm %s\\n\' "$*"\n', 'utf8');
+      chmodSync(npm, 0o755);
+    }
+    const result = spawnSync(process.execPath, [installer, 'update'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...cliEnv(sandbox()),
+        ...deadPricesEnv(),
+        TERSIO_UPDATE_URL: registryUrl('99.0.0'),
+        TERSIO_RELEASES_URL: deadReleases.TERSIO_RELEASES_URL,
+        PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}`,
+      },
+      timeout: 10000,
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/runs from the checkout at/);
+    expect(result.stdout).not.toMatch(/fake-npm/);
+    expect(result.stdout).not.toMatch(/Done —/);
   } finally {
     rmSync(fakeBin, { recursive: true, force: true });
   }

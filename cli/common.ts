@@ -262,17 +262,6 @@ async function writeIfChanged(dest: string, content: string, options: WriteOptio
   return true;
 }
 
-// omp ships 'extensions: null'; normalize it to a mapping key first, or YAML rejects the list items.
-const EXTENSIONS_KEY_RE = /^\s*extensions\s*:/i;
-const EXTENSIONS_NULL_RE = /^\s*extensions\s*:\s*(?:\[\s*]|null|~)?\s*$/i;
-
-function normalizeExtensionsKey(lines: string[]): boolean {
-  const idx = lines.findIndex((l) => EXTENSIONS_NULL_RE.test(l));
-  if (idx === -1) return false;
-  lines[idx] = 'extensions:';
-  return true;
-}
-
 async function writeConfigLines(
   configPath: string,
   lines: string[],
@@ -283,81 +272,6 @@ async function writeConfigLines(
   await fs.copyFile(configPath, `${configPath}.bak`).catch(() => {});
   await fs.writeFile(configPath, lines.join('\n'), 'utf8');
   if (verbose && !options.quiet) console.log(logMsg);
-}
-
-async function ensureExtensionInConfig(
-  configPath: string,
-  extensionPath: string,
-  label: string,
-  options: WriteOptions = {},
-): Promise<boolean> {
-  const normalizedPath = extensionPath.replace(/\\/g, '/');
-  const line = `  - ${normalizedPath}`;
-
-  const raw = await readTextIfExists(configPath);
-  let lines = (raw || '').split('\n');
-
-  // Drop legacy compiled twins (.js beside the name): OMP must never load both. Matched on the trailing path.
-  if (normalizedPath.endsWith('.ts')) {
-    const legacyTail = `${normalizedPath.slice(0, -3)}.js`.split('/').slice(-2).join('/');
-    lines = lines.filter((l) => !l.trim().replace(/^\.\//, '').endsWith(legacyTail));
-  }
-
-  const matchingEntries = lines.filter(
-    (entry) =>
-      entry
-        .trim()
-        .replace(/^-\s*/, '')
-        .replace(/^['"]|['"]$/g, '') === normalizedPath,
-  );
-  if (matchingEntries.length > 1) {
-    if (options.dryRun) {
-      if (verbose && !options.quiet)
-        console.log(
-          `  [dry-run] would remove ${matchingEntries.length - 1} duplicate ${label} registration${matchingEntries.length === 2 ? '' : 's'}`,
-        );
-      return true;
-    }
-    let kept = false;
-    lines = lines.filter((entry) => {
-      if (
-        entry
-          .trim()
-          .replace(/^-\s*/, '')
-          .replace(/^['"]|['"]$/g, '') !== normalizedPath
-      )
-        return true;
-      if (kept) return false;
-      kept = true;
-      return true;
-    });
-    await writeConfigLines(configPath, lines, `  [write] Removed duplicate ${label} registration`, options);
-    return true;
-  }
-  if (matchingEntries.length === 1) {
-    debug(`${label} already in config.yml`);
-    return false;
-  }
-
-  const extLineIdx = lines.findIndex((l) => EXTENSIONS_KEY_RE.test(l));
-
-  if (options.dryRun) {
-    if (verbose && !options.quiet) console.log(`  [dry-run] would add ${label} to config.yml`);
-    return true;
-  }
-
-  if (normalizeExtensionsKey(lines)) {
-    lines.splice(extLineIdx + 1, 0, line, '');
-  } else if (extLineIdx === -1) {
-    lines.push('extensions:');
-    lines.push(line);
-    lines.push('');
-  } else {
-    lines.splice(extLineIdx + 1, 0, line);
-  }
-
-  await writeConfigLines(configPath, lines, `  [write] Added ${label} to config.yml`, options);
-  return true;
 }
 
 async function removeExtensionFromConfig(
@@ -418,8 +332,19 @@ function parseJsonObject<T extends Record<string, unknown>>(text: string | null)
   }
 }
 
-function parsePonytailConfig(existing: string | null): PonytailConfig {
-  return parseJsonObject<PonytailConfig>(existing) ?? {};
+/** Null when the file is missing or empty. Throws when it holds something else, so a write never replaces it. */
+async function readUserJson<T extends Record<string, unknown>>(file: string): Promise<T | null> {
+  let text: string;
+  try {
+    text = await fs.readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!text.trim()) return null;
+  const parsed = parseJsonObject<T>(text);
+  if (!parsed) throw new Error(`${file} is not a JSON object; fix or delete it`);
+  return parsed;
 }
 
 async function patchPonytailConfig(
@@ -433,7 +358,7 @@ async function patchPonytailConfig(
     if (verbose && !options.quiet) console.log(`  [dry-run] ${dryRunNote}`);
     return;
   }
-  const cfg = parsePonytailConfig(await readTextIfExists(config.path));
+  const cfg = (await readUserJson<PonytailConfig>(config.path)) ?? {};
   if (!apply(cfg)) {
     debug('Ponytail config already up to date');
     return;
@@ -460,9 +385,9 @@ async function ensurePonytailConfigValue<K extends keyof PonytailConfig>(
   );
 }
 
-// Read plugins/package.json tolerantly; a corrupt or missing file starts fresh with installer-managed defaults.
+// A missing or empty file starts fresh; a malformed one throws, because npm would prune every plugin it lists.
 async function readPluginsPackage(pkgPath: string): Promise<PluginsPackage & { dependencies: Record<string, string> }> {
-  const pkg = parseJsonObject<PluginsPackage>(await readTextIfExists(pkgPath)) ?? {};
+  const pkg = (await readUserJson<PluginsPackage>(pkgPath)) ?? {};
   return { ...pkg, name: pkg.name || 'omp-plugins', private: true, dependencies: pkg.dependencies || {} };
 }
 
@@ -573,14 +498,11 @@ export {
   execFileP,
   execP,
   writeIfChanged,
-  normalizeExtensionsKey,
   writeConfigLines,
-  ensureExtensionInConfig,
   removeExtensionFromConfig,
   shortError,
   readPonytailConfig,
   parseJsonObject,
-  parsePonytailConfig,
   patchPonytailConfig,
   ensurePonytailConfigValue,
   readPluginsPackage,

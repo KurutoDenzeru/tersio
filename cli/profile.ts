@@ -18,10 +18,16 @@ import type {CurrencyCode} from './currency.ts';
 import {DEFAULT_CURRENCY, isCurrencyCode} from './currency.ts';
 import {recordActivity} from './activity.ts';
 import type {HostId} from '../extensions/shared/host-caps.ts';
-import {readTextIfExists} from '../extensions/shared/utils.ts';
 import type {CodegraphSyncMode} from '../extensions/shared/plugin-settings.ts';
-import {CODEGRAPH_SYNC_MODES, readPluginSettings, tersioSettingsFile} from '../extensions/shared/plugin-settings.ts';
-import {setClaudeRtkHook} from '../extensions/shared/claude-state.ts';
+import {
+    CODEGRAPH_SYNC_MODES,
+    readPluginSettings,
+    readPonytailDefault,
+    readRtkDefault,
+    tersioSettingsFile,
+    updateSettings,
+} from '../extensions/shared/plugin-settings.ts';
+import {claudePluginInstalled, setClaudeRtkHook} from '../extensions/shared/claude-state.ts';
 
 function readTextIfExistsSync(file: string): string | null {
   try {
@@ -187,15 +193,19 @@ function stripRetiredRoutingDefaults(stored: StoredSettings): void {
 async function storedProfile(host?: HostId | null): Promise<Profile> {
   return storedProfileSync(host);
 }
+/** Older files nest the values under settings[PACKAGE_NAME]; a write flattens them. */
+function unwrapStored(raw: Record<string, unknown>): Record<string, unknown> {
+  const nested = (raw.settings as Record<string, Record<string, unknown>> | undefined)?.[PACKAGE_NAME];
+  return nested ?? raw;
+}
+
 
 function parseStored(raw: string | null): StoredSettings | null {
   if (!raw) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
-    const direct = parsed as Record<string, unknown>;
-    const nested = (direct.settings as Record<string, StoredSettings> | undefined)?.[PACKAGE_NAME];
-    return (nested ?? direct) as StoredSettings;
+    return unwrapStored(parsed as Record<string, unknown>) as StoredSettings;
   } catch {
     return null;
   }
@@ -225,70 +235,44 @@ async function mirrorPonytailDefault(mode: string, options: WriteOptions): Promi
   }
 }
 
-// A host section may hold `inherit`; the shared store never does, so a stored value stands and 'inherit' writes nothing.
-function modeSection(key: HostDefaultField, value: unknown): Record<string, unknown> {
-  return String(value) === 'inherit' ? {} : { [key]: value };
+/** The hook follows what Claude resolves to, never the raw request, which may say `inherit`. */
+function syncClaudeRtkHook(): void {
+  if (claudePluginInstalled()) setClaudeRtkHook(readRtkDefault('claude'));
 }
 
 // Persist profile where every host reads it. `omp plugin config get` no longer reports it; `tersio settings` does.
 async function writePluginSettings(
   profile: Profile,
+  changed: ReadonlyArray<keyof Profile>,
   options: WriteOptions,
-  opts: { keepSharedModes?: boolean; report?: (line: string) => void } = {},
+  opts: { mirrorPonytail?: string; report?: (line: string) => void } = {},
 ): Promise<void> {
   const file = tersioSettingsFile();
-  const before = parseStored(await readTextIfExists(file));
-  const stored = { ...before };
-  stripRetiredRoutingDefaults(stored);
-  // A host-scoped run keeps the shared mode values: its choices belong in the host section only.
-  const modes: Record<string, unknown> = opts.keepSharedModes
-    ? {}
-    : {
-        ...modeSection('comboDefault', profile.comboDefault),
-        ...modeSection('cavemanDefault', profile.cavemanDefault),
-        ...modeSection('rtkDefault', profile.rtkDefault),
-        ...modeSection('ponytailDefault', profile.ponytailDefault),
-        ...modeSection('pstackDefault', profile.pstackDefault),
-        ...modeSection('headroomDefault', profile.headroomDefault),
-        ...modeSection('codegraphDefault', profile.codegraphDefault),
-      };
-  const values = {
-    ...stored,
-    ...modes,
-    comboSetupComplete: true,
-    currency: profile.currency,
-    backupSchedule: profile.backupSchedule,
-    retentionDays: profile.retentionDays,
-    devTools: profile.devTools,
-    accent: profile.accent,
-    sidebarWidth: profile.sidebarWidth,
-    sidebarOpen: profile.sidebarOpen,
-    // The sync interval belongs to the project, not to one agent, so it never lands in a host section.
-    codegraphSync: profile.codegraphSync,
-    ...(profile.subagentMarkers.length > 0 ? { subagentMarkers: profile.subagentMarkers } : {}),
-  };
   if (options.dryRun) {
     if (verbose && !options.quiet) console.log(`  [dry-run] would write session defaults to ${file}`);
     return;
   }
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, `${JSON.stringify(values, null, 2)}\n`, 'utf8');
-  // Only a mode write is a session default; an accent or currency save is not, and would mislabel one.
-  const modesChanged =
-    !before ||
-    [
-      'comboDefault',
-      'cavemanDefault',
-      'rtkDefault',
-      'ponytailDefault',
-      'pstackDefault',
-      'headroomDefault',
-      'codegraphDefault',
-    ].some((key) => before[key as keyof StoredSettings] !== values[key as keyof typeof values]);
+  // Only the keys this call chose: the rest of `profile` may be older than the file.
+  const patch: Record<string, unknown> = {};
+  for (const key of changed) {
+    const value: unknown = profile[key];
+    // Trim-2 is host-only, and the shared store never holds `inherit`.
+    if (key !== 'trim2Default' && value !== 'inherit') patch[key] = value;
+  }
+  let modesChanged = false as boolean;
+  updateSettings((raw) => {
+    const stored = unwrapStored(raw);
+    stripRetiredRoutingDefaults(stored as StoredSettings);
+    // Only a mode write is a session default; an accent or currency save is not, and would mislabel one.
+    modesChanged =
+      Object.keys(stored).length === 0 || CONFIG_KEYS.some((key) => key in patch && stored[key] !== patch[key]);
+    return { ...stored, ...patch, comboSetupComplete: true };
+  });
+  if ('rtkDefault' in patch) syncClaudeRtkHook();
   if (modesChanged) recordActivity('mode', 'Session defaults saved', formatProfile(profile));
   // A report that collects prints this line in its own band; otherwise it prints here.
   if (!options.quiet) (opts.report ?? console.log)('⚙️ Session defaults saved');
-  await mirrorPonytailDefault(profile.ponytailDefault, options);
+  await mirrorPonytailDefault(opts.mirrorPonytail ?? readPonytailDefault(), options);
 }
 
 /** The mode fields a host section can carry. */
@@ -310,37 +294,27 @@ export async function saveHostDefaults(
   options: WriteOptions,
 ): Promise<void> {
   const file = tersioSettingsFile();
-  const before = parseStored(await readTextIfExists(file)) ?? {};
-  stripRetiredRoutingDefaults(before);
-  const flat = before as Record<string, unknown>;
-  const section: Record<string, string | boolean> = {};
-  for (const field of new Set(fields)) {
-    const value = profile[field];
-    // Equality with the flat key is inheritance, not an override, so the section never freezes the shared value.
-    if (field === 'trim2Default' || flat[field] === undefined || flat[field] !== value)
-      section[field] = value as string | boolean;
-  }
-  const hosts = { ...(before.hosts as Record<string, Record<string, unknown>> | undefined) };
-  const merged: Record<string, string | boolean> = {
-    ...(hosts[host] as Record<string, string | boolean> | undefined),
-    ...section,
-  };
-  for (const field of new Set(fields)) {
-    // `inherit` is a removal, and so is a value the shared store already holds: neither is an override.
-    if (profile[field] === 'inherit' || (field !== 'trim2Default' && flat[field] === profile[field]))
-      delete merged[field];
-  }
-  if (Object.keys(merged).length > 0) hosts[host] = merged;
-  else delete hosts[host];
-  const next = { ...before, hosts };
   if (options.dryRun) {
     if (verbose && !options.quiet) console.log(`  [dry-run] would write session defaults for ${host} to ${file}`);
     return;
   }
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+  updateSettings((raw) => {
+    const flat = unwrapStored(raw);
+    stripRetiredRoutingDefaults(flat as StoredSettings);
+    const hosts = { ...(flat.hosts as Record<string, Record<string, unknown>> | undefined) };
+    const merged: Record<string, unknown> = { ...hosts[host] };
+    for (const field of new Set(fields)) {
+      const value: unknown = profile[field];
+      // `inherit`, or a value the shared store already holds, is inheritance and not an override.
+      if (value === 'inherit' || (field !== 'trim2Default' && flat[field] === value)) delete merged[field];
+      else merged[field] = value;
+    }
+    if (Object.keys(merged).length > 0) hosts[host] = merged;
+    else delete hosts[host];
+    return { ...flat, hosts };
+  });
   // Claude's RTK hook is a settings entry, not a mode body, so the stored toggle has to move it.
-  if (host === 'claude' && fields.includes('rtkDefault')) setClaudeRtkHook(profile.rtkDefault);
+  if (host === 'claude' && fields.includes('rtkDefault')) syncClaudeRtkHook();
   recordActivity('mode', `Session defaults for ${host} saved`, formatProfile(profile));
   // The shared write already said the file was saved; this line only adds which agent got its own section.
   if (!options.quiet && verbose) console.log(`  ⚙️ Session defaults saved for ${host}`);

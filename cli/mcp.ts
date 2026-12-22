@@ -229,7 +229,13 @@ async function modesText(want: ModeWants, host: HostId | null): Promise<string> 
   }
   // A host argument writes that agent's own section, which wins over the shared store at session start.
   const { text } = await captureLog(() =>
-    host ? saveHostDefaults(host, fields, next, { quiet: true }) : writePluginSettings(next, { quiet: true }),
+    host
+      ? saveHostDefaults(host, fields, next, { quiet: true })
+      : writePluginSettings(
+          next,
+          [...fields, ...(want.codegraphSync !== null ? (['codegraphSync'] as const) : [])],
+          { quiet: true },
+        ),
   );
   return [text, `Session defaults${host ? ` for ${host}` : ''} saved: ${formatModesProfile(next, host)}`]
     .filter(Boolean)
