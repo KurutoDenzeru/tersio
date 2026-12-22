@@ -1,6 +1,6 @@
 // One settings file for every host; parse failure reads as {} with per-caller defaults, and every write refuses it.
 
-import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {homeDir, tersioHome} from './utils.ts';
 
@@ -241,7 +241,9 @@ function fileHostSection(stored: Record<string, unknown>, host: HostScope): Reco
 }
 
 /** Whole-file replace through a sibling temp file, so a concurrent reader never sees a half-written store. */
-function writeSettingsFile(file: string, value: Record<string, unknown>): void {
+function writeSettingsFile(requested: string, value: Record<string, unknown>): void {
+  // A symlinked store is written through; renaming over it would replace the link.
+  const file = existsSync(requested) ? realpathSync(requested) : requested;
   mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.tmp`;
   try {
@@ -256,6 +258,15 @@ function writeSettingsFile(file: string, value: Record<string, unknown>): void {
     rmSync(temporary, { force: true });
     throw error;
   }
+}
+
+/** Read fresh, change, replace atomically. Throws on a malformed file; a null result writes nothing. */
+export function updateSettings(
+  mutate: (stored: Record<string, unknown>) => Record<string, unknown> | null,
+): void {
+  // A clone: the parsed object is also this module's read cache.
+  const next = mutate(structuredClone(fileOnlySettings()));
+  if (next !== null) writeSettingsFile(tersioSettingsFile(), next);
 }
 
 /** Persist the policy for one host, or as the shared default when no host is named. */
