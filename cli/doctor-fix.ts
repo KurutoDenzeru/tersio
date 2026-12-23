@@ -28,7 +28,7 @@ import {
     RTK_INSTALL_DOCS,
     shimCommand,
 } from '../extensions/shared/utils.ts';
-import {headroomProxyUrl, ompRoutedModelsFiles} from '../extensions/shared/headroom-proxy.ts';
+import {headroomProxyUrl, hostHasStaticProxyRoutes} from '../extensions/shared/headroom-proxy.ts';
 import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
 import {runLatestUpdate} from './update.ts';
 import {
@@ -439,7 +439,7 @@ function durableProxyWanted(): boolean {
   return detectHosts().some((host) => {
     try {
       const route = readHeadroomRoute(host.id);
-      return route.routed || route.unreadable === true || (host.id === 'omp' && ompRoutedModelsFiles().length > 0);
+      return route.routed || route.unreadable === true || hostHasStaticProxyRoutes(host.id);
     } catch {
       return true;
     }

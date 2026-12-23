@@ -970,8 +970,8 @@ export function headroomRestartConflict(
   if (live === null) return null;
   const mismatched = upstreamMismatches(wanted, live);
   if (mismatched.length === 0) return null;
-  // A gateway host names its upstream per request, so a proxy restart cannot strand its own models.
-  // Static OMP routes in models files name the proxy port directly, so they strand like durable routes.
+  // Gateway hosts name their upstream per request, so a proxy restart cannot strand their models.
+  // omp also writes static routes in models files, so it strands like a durable-route host.
   const others = headroomRoutedHosts(host).filter(
     (id) => id !== host && (id === 'omp' || hostCap(id)?.headroomGateway !== true),
   );

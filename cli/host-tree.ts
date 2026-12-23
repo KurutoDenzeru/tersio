@@ -10,6 +10,7 @@ import {
   ownedRetiredFiles,
   treeFileText,
   treeFilesFor,
+  treeIdFor,
 } from './manifest.ts';
 import { isPluginHost } from '../extensions/shared/host-caps.ts';
 
@@ -57,7 +58,7 @@ export function checkHostTrees(hosts: DetectedHost[], pluginExtDir: string): Hos
   const unwritten: string[] = [];
   for (const host of hosts.filter((entry) => entry.installed)) {
     if (isPluginHost(host.id)) continue;
-    const treeId = host.id === 'omp' ? 'opencode' : host.id;
+    const treeId = treeIdFor(host.id);
     const base = host.id === 'omp' ? pluginExtDir : hostExtensionsDir(host.id);
     const owned = ownedRetiredFiles(base);
     let onDisk = new Set(hostTreeFiles(base).filter((rel) => path.extname(rel) !== '.js'));
@@ -84,7 +85,7 @@ export function checkHostTrees(hosts: DetectedHost[], pluginExtDir: string): Hos
     // A file absent from disk and from the declaration cannot show in the pair loop.
     for (const rel of expected) {
       if (existsSync(path.join(base, ...rel.split('/')))) continue;
-      if (host.id === 'omp' && GENERATED_TREE_FILES[rel] !== undefined) continue;
+      if (GENERATED_TREE_FILES[rel] !== undefined) continue;
       unwritten.push(`${host.id}/${rel}`);
     }
   }

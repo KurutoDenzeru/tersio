@@ -222,6 +222,11 @@ export function ompRoutedModelsFiles(port: number = headroomProxyPort()): string
   });
 }
 
+/** True when any static config file for the host still names the shared proxy. */
+export function hostHasStaticProxyRoutes(host: string): boolean {
+  return host === 'omp' && ompRoutedModelsFiles().length > 0;
+}
+
 /** omp's model cache: the catalog it resolves a selector against, including its built-in providers. */
 export function ompModelsDb(): string {
   return ompHostModelsDb() ?? path.join(ompAgentDataDir(ompAgentDir()), 'models.db');

@@ -25,6 +25,7 @@ import {
     sourcePath,
     treeFilesFor,
     treeFileText,
+    treeIdFor,
 } from './manifest.ts';
 import {adaptCavemanFull} from '../extensions/shared/updater.ts';
 import {CODEGRAPH_NPM_LATEST, installedCodegraphVersion} from './codegraph-bundle.ts';
@@ -1204,7 +1205,7 @@ async function checkHosts(): Promise<HostRow[]> {
       });
       continue;
     }
-    const treeId = host.id === 'omp' ? 'opencode' : host.id;
+    const treeId = treeIdFor(host.id);
     const base = host.id === 'omp' ? (host.dir ? path.join(host.dir, 'extensions') : null) : hostExtensionsDir(host.id);
     if (!host.installed || !base) {
       rows.push({

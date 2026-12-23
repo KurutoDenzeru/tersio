@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {hostCap, type HostId, OMP_HEADROOM_DISABLED} from './host-caps.ts';
-import {isHeadroomCompatibleApi} from './headroom-proxy.ts';
+import {headroomHostGateway, isHeadroomCompatibleApi} from './headroom-proxy.ts';
 import {piAgentDir, pigAgentDir} from './utils.ts';
 
 /** The endpoint an agent's own catalog records for a provider the agent keeps built in. */
@@ -153,7 +153,7 @@ export function agentProviderRoute(host: string): AgentProviderRoute | null {
  * `ok` with nothing to do, so the switch never invents an endpoint.
  */
 export function ensureAgentProviderRoute(host: string): AgentRouteResult {
-  if (host === 'omp') return { ok: false, detail: OMP_HEADROOM_DISABLED };
+  if (headroomHostGateway(host)) return { ok: false, detail: OMP_HEADROOM_DISABLED };
   const route = agentProviderRoute(host);
   if (!route) return { ok: true, detail: '' };
   if (route.configured) return { ok: true, detail: '' };

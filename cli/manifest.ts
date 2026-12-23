@@ -131,7 +131,13 @@ export const GENERATED_TREE_FILES: Readonly<Record<string, string>> = {
 /** The files the DeepSeek Harness bundle mounts, relative to the package's extensions dir: the plugin module and the patch layer it carries. */
 export const DSH_BUNDLE_FILES: readonly string[] = ['dsh/index.ts', 'dsh/cordis.patch.yml'];
 
+/** The tree shape a host's files follow: omp reads the plugin package, so it shares the OpenCode tree. */
+export function treeIdFor(id: 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh'): 'pi' | 'opencode' | 'pig' | 'dsh' {
+  return id === 'omp' ? 'opencode' : id;
+}
+
 /** The files one host's extension tree holds. The package tree holds all of them. DeepSeek Harness mounts the tersio package as a bundle, so its tree is the plugin's own two files. */
+
 export function treeFilesFor(id: 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh'): readonly string[] {
   if (id === 'dsh') return DSH_BUNDLE_FILES;
   if (id === 'opencode') return TREE_FILES;

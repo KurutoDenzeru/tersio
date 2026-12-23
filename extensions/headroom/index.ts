@@ -34,7 +34,7 @@ import {
     headroomProxyPort,
     headroomProxyUrl,
     ompDashboardPort,
-    ompRoutedModelsFiles,
+    hostHasStaticProxyRoutes,
 } from '../shared/headroom-proxy.ts';
 import type {HeadroomRoute} from '../shared/headroom-routing.ts';
 import {describeHeadroomRoute, readHeadroomRoute, sameProxyEndpoint} from '../shared/headroom-routing.ts';
@@ -153,8 +153,8 @@ export default async function headroomSessionExtension(pi: ExtensionApi): Promis
     const model = sessionContext?.models?.current() ?? sessionContext?.model;
     if (model && sameProxyEndpoint(model.baseUrl, headroomProxyUrl())) return true;
     if (readHeadroomRoute(host).routed) return true;
-    // OMP keeps one models file per profile, so the active model alone would miss the others.
-    return host === 'omp' && ompRoutedModelsFiles().length > 0;
+    // omp keeps one models file per profile, so the active model alone would miss the others.
+    return hostHasStaticProxyRoutes(host);
   }
 
   async function ensureSessionGateway(): Promise<{ ok: boolean; detail: string }> {

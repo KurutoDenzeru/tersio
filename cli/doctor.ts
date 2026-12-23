@@ -48,6 +48,7 @@ import {
     TREE_PSTACK_FILES,
     treeFilesFor,
     treeFileText,
+    treeIdFor,
 } from './manifest.ts';
 import {askInteractiveChoice, askInteractiveConfirm, runInteractivePhase} from './interactive.ts';
 import {usageDbPath} from '../extensions/shared/usage-store.ts';
@@ -276,7 +277,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   // Only an install this build recognises is compared; a partial tree is debris, and the host row already names the command that clears it.
   for (const host of hosts.filter((h) => h.installed)) {
     if (isPluginHost(host.id) || (host.id === 'omp' && ompLink !== null)) continue;
-    const treeId = host.id === 'omp' ? 'opencode' : host.id;
+    const treeId = treeIdFor(host.id);
     const base = treeBaseFor(host);
     const owned = ownedRetiredFiles(base);
     let onDisk = new Set(hostTreeFiles(base).filter((rel) => path.extname(rel) !== '.js'));
@@ -306,11 +307,11 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     const out: string[] = [];
     for (const host of hosts.filter((h) => h.installed)) {
       if (isPluginHost(host.id) || (host.id === 'omp' && ompLink !== null)) continue;
-      const treeId = host.id === 'omp' ? 'opencode' : host.id;
+      const treeId = treeIdFor(host.id);
       const base = treeBaseFor(host);
       for (const rel of treeFilesFor(treeId)) {
         if (existsSync(path.join(base, ...rel.split('/')))) continue;
-        if (host.id === 'omp' && GENERATED_TREE_FILES[rel] !== undefined) continue;
+        if (GENERATED_TREE_FILES[rel] !== undefined) continue;
         out.push(`${host.id}/${rel}`);
       }
     }
