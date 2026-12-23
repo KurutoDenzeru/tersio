@@ -2,30 +2,30 @@
 // action per agent — no per-session wrap, no ledger of which tool was wrapped when.
 
 import type http from 'node:http';
-import { hostCap } from '../extensions/shared/host-caps.ts';
+import {hostCap} from '../extensions/shared/host-caps.ts';
 import {
-  headroomHostDurable,
-  headroomProxyPort,
-  headroomProxyUrl,
-  ompDashboardPort,
-  type HeadroomUpstreams,
+    headroomHostDurable,
+    headroomProxyPort,
+    headroomProxyUrl,
+    type HeadroomUpstreams,
+    ompDashboardPort,
 } from '../extensions/shared/headroom-proxy.ts';
-import { describeHeadroomRoute, readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
+import {describeHeadroomRoute, readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
 import {
-  headroomRestartConflict,
-  headroomRoutePreflight,
-  headroomRouteUpstreams,
-  routeHostOff,
-  routeHostOn,
+    headroomRestartConflict,
+    headroomRoutePreflight,
+    headroomRouteUpstreams,
+    routeHostOff,
+    routeHostOn,
+    routedHeadroomUpstreams,
+    type RoutedUpstreams,
 } from '../extensions/shared/headroom-routes.ts';
-import { liveHeadroomUpstreams, tersioBridgeOn } from '../extensions/shared/headroom-runtime.ts';
-import { readHeadroomReport } from '../extensions/shared/agent-stats.ts';
-import { detectHosts } from './hosts.ts';
-import { codexPresent, resolveHeadroomBinary, resolveHostBinary } from '../extensions/shared/utils.ts';
-import {
-  effectiveLitellmCompression,
-} from '../extensions/shared/plugin-settings.ts';
-import { gatewayStatus, litellmGatewaySettings } from '../extensions/shared/litellm-runtime.ts';
+import {liveHeadroomUpstreams, tersioBridgeOn} from '../extensions/shared/headroom-runtime.ts';
+import {readHeadroomReport} from '../extensions/shared/agent-stats.ts';
+import {detectHosts} from './hosts.ts';
+import {codexPresent, resolveHeadroomBinary, resolveHostBinary} from '../extensions/shared/utils.ts';
+import {effectiveLitellmCompression} from '../extensions/shared/plugin-settings.ts';
+import {gatewayStatus, litellmGatewaySettings} from '../extensions/shared/litellm-runtime.ts';
 
 export interface HeadroomRouteCtx {
   json: (res: Pick<http.ServerResponse, 'writeHead' | 'end'>, code: number, body: unknown) => void;
@@ -69,18 +69,18 @@ export async function handleHeadroomRoutes(
       ctx.json(res, 400, { ok: false, error: 'headroom is not installed' });
       return true;
     }
+    let needs: RoutedUpstreams;
     try {
-      const conflict = headroomRestartConflict('dashboard', {}, liveHeadroomUpstreams());
-      if (conflict) {
-        ctx.json(res, 409, { ok: false, error: conflict });
-        return true;
-      }
+      needs = routedHeadroomUpstreams();
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      ctx.json(res, 409, { ok: false, error: `Headroom routes could not be inspected: ${detail}` });
+      ctx.json(res, 409, { ok: false, error: `Headroom routes could not be inspected: ${(error as Error).message}` });
       return true;
     }
-    ctx.json(res, 200, await ctx.ensureRuntime(bin));
+    ctx.json(
+      res,
+      200,
+      needs.conflict ? { ok: false, error: needs.conflict } : await ctx.ensureRuntime(bin, needs.upstreams),
+    );
     return true;
   }
   // Every Tersio agent, with the one fact a reader needs: does its traffic reach the proxy.
@@ -101,9 +101,8 @@ export async function handleHeadroomRoutes(
         };
       });
     // The port travels with the route list: one line states where agents point and where the
-    // OMP session bridge answers when the durable proxy holds the shared port.
-    // The yield port is a configuration, not a fact: the OMP session bridge only exists while a
-    // session runs, so it is reported only when something actually answers there.
+    // OMP session bridge answers. The bridge exists only while an OMP session runs, so its port
+    // is reported only when something actually answers there.
     const bridgePort = ompDashboardPort(headroomProxyPort());
     // Identity comes from the bridge's own header: a bare TCP answer proves only that something listens.
     const bridgeUp = await tersioBridgeOn(bridgePort);
@@ -145,9 +144,13 @@ export async function handleHeadroomRoutes(
         detail: `${name}: Headroom route could not be restored: ${error instanceof Error ? error.message : String(error)}`,
       }));
       // Other OMP profiles share this proxy even when the current profile was just restored.
-      ctx.json(res, 200, removed.ok
-        ? { ok: true, detail: `${removed.detail}; the shared proxy was not stopped` }
-        : { ok: false, error: removed.detail });
+      ctx.json(
+        res,
+        200,
+        removed.ok
+          ? { ok: true, detail: `${removed.detail}; the shared proxy was not stopped` }
+          : { ok: false, error: removed.detail },
+      );
       return true;
     }
     const bin = resolveHeadroomBinary();
@@ -166,8 +169,9 @@ export async function handleHeadroomRoutes(
       let wanted: HeadroomUpstreams;
       let conflict: string | null;
       try {
-        wanted = headroomRouteUpstreams(name);
-        conflict = headroomRestartConflict(name, wanted, liveHeadroomUpstreams());
+        const needs = routedHeadroomUpstreams(name);
+        wanted = needs.upstreams;
+        conflict = needs.conflict ?? headroomRestartConflict(name, headroomRouteUpstreams(name), liveHeadroomUpstreams());
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         ctx.json(res, 409, { ok: false, error: `Headroom routes could not be inspected: ${detail}` });

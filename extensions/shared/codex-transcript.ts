@@ -133,6 +133,15 @@ function toolName(name: string, detail: string): string {
   return name || 'tool';
 }
 
+/** The session's running total on a token_count event, as a comparable key; '' when absent, null, or all zero. */
+export function codexTotalKey(payload: Record<string, unknown>): string {
+  const total = obj(obj(payload.info).total_token_usage);
+  const parts = ['input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens', 'total_tokens'].map(
+    (name) => num(total[name]),
+  );
+  return parts.some((part) => part !== 0) ? parts.join(':') : '';
+}
+
 function usageOf(usage: Row): CodexUsage {
   const output = num(usage.output_tokens);
   const cacheRead = num(usage.cached_input_tokens);
@@ -190,6 +199,7 @@ export function parseCodexTranscript(text: string): CodexTranscript {
   const turns: CodexTurn[] = [];
   let lastUsage: CodexUsage | null = null;
   let lastUsageSource: 'record' | 'event' | null = null;
+  let lastTotal = '';
 
   const addTool = (id: string, name: string, ts: number, args: unknown, detail = ''): CodexTool => {
     const held = calls.get(id) ?? {
@@ -434,6 +444,12 @@ export function parseCodexTranscript(text: string): CodexTranscript {
       continue;
     }
     if (payloadType === 'token_count' || payloadType === 'token_usage_record') {
+      if (payloadType === 'token_count') {
+        // Codex re-emits the event on a rate-limit refresh: an unchanged running total is not a new request.
+        const total = codexTotalKey(payload);
+        if (total !== '' && total === lastTotal) continue;
+        if (total !== '') lastTotal = total;
+      }
       const usage =
         payloadType === 'token_usage_record'
           ? usageOf(obj(payload.usage))

@@ -1,12 +1,12 @@
 import {CODEGRAPH_SYNC_MODES} from '../extensions/shared/plugin-settings.ts';
 // cli/common.ts — shared foundation: CLI flags, paths, exec, file/config helpers.
 import {execFile} from 'node:child_process';
-import {existsSync, promises as fs} from 'node:fs';
+import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {promisify} from 'node:util';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
-import {findPackageRoot, ompAgentDir, ompPluginsDir, readTextIfExists} from '../extensions/shared/utils.ts';
+import {findPackageRoot, ompAgentDir, ompPluginsDir, readTextIfExists, shimCommand} from '../extensions/shared/utils.ts';
 import type {CurrencyCode} from './currency.ts';
 import {parseCurrencyFlag, readStoredCurrency} from './currency.ts';
 import {recordActivity, shortPath} from './activity.ts';
@@ -16,10 +16,13 @@ const RTK_BINARY_NAME = IS_WINDOWS ? 'rtk.exe' : 'rtk';
 const HOME = process.env.HOME || process.env.USERPROFILE || '';
 function requiredOmpPath(dir: string | null): string {
   if (dir === null) {
-    const mcpProfile = process.argv[2] === 'mcp'
-      ? process.argv.find((arg) => arg.startsWith('--tersio-omp-profile='))
-      : undefined;
-    const name = mcpProfile ? '--tersio-omp-profile' : process.env.OMP_PROFILE !== undefined ? 'OMP_PROFILE' : 'PI_PROFILE';
+    const mcpProfile =
+      process.argv[2] === 'mcp' ? process.argv.find((arg) => arg.startsWith('--tersio-omp-profile=')) : undefined;
+    const name = mcpProfile
+      ? '--tersio-omp-profile'
+      : process.env.OMP_PROFILE !== undefined
+        ? 'OMP_PROFILE'
+        : 'PI_PROFILE';
     const value = mcpProfile ? mcpProfile.slice(name.length + 1) : process.env[name];
     throw new Error(`Invalid OMP profile: ${name}=${JSON.stringify(value)}`);
   }
@@ -29,9 +32,9 @@ const requiredOmpAgentDir = (): string => requiredOmpPath(ompAgentDir());
 const requiredOmpPluginsDir = (): string => requiredOmpPath(ompPluginsDir());
 const BUN_BIN_DIR = path.join(HOME, '.bun', 'bin');
 const OMP_BIN = IS_WINDOWS ? 'omp.cmd' : 'omp';
-// npm and bun are `.cmd` shims on Windows, and CreateProcess spawns neither a bare name nor a shim, so the spawn name itself carries the extension the way `omp.cmd` does.
+// npm is a .cmd shim on Windows, so its spawn name carries the extension the way omp.cmd does; bun ships a real bun.exe.
 const NPM_BIN = IS_WINDOWS ? 'npm.cmd' : 'npm';
-const BUN_BIN = IS_WINDOWS ? 'bun.cmd' : 'bun';
+const BUN_BIN = IS_WINDOWS ? 'bun.exe' : 'bun';
 
 const PACKAGE_NAME = '@krtclcdy/tersio';
 const PACKAGE_BIN = 'tersio';
@@ -221,23 +224,6 @@ export interface ExecOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-/** Windows has no real `omp`, `npm`, or `pgrep`: `.cmd` shims throw EINVAL when spawned, so a bare name wraps through cmd.exe only when a `<name>.cmd` really sits on PATH. */
-export function shimCommand(cmd: string, argv: string[]): { cmd: string; args: string[] } {
-  if (!IS_WINDOWS) return { cmd, args: argv };
-  if (/\.(?:cmd|bat)$/i.test(cmd)) {
-    return { cmd: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', cmd, ...argv] };
-  }
-  if (hasCmdShim(cmd)) {
-    return { cmd: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', cmd, ...argv] };
-  }
-  return { cmd, args: argv };
-}
-
-function hasCmdShim(cmd: string): boolean {
-  if (cmd.includes('/') || cmd.includes('\\')) return false;
-  return (process.env.PATH || '').split(path.delimiter).some((dir) => dir && existsSync(path.join(dir, `${cmd}.cmd`)));
-}
-
 async function execP(cmd: string, argv: string[], opts: ExecOptions = {}): Promise<{ stdout: string; stderr: string }> {
   const shim = shimCommand(cmd, argv);
   return execFileP(shim.cmd, shim.args, {
@@ -276,17 +262,6 @@ async function writeIfChanged(dest: string, content: string, options: WriteOptio
   return true;
 }
 
-// omp ships 'extensions: null'; normalize it to a mapping key first, or YAML rejects the list items.
-const EXTENSIONS_KEY_RE = /^\s*extensions\s*:/i;
-const EXTENSIONS_NULL_RE = /^\s*extensions\s*:\s*(?:\[\s*]|null|~)?\s*$/i;
-
-function normalizeExtensionsKey(lines: string[]): boolean {
-  const idx = lines.findIndex((l) => EXTENSIONS_NULL_RE.test(l));
-  if (idx === -1) return false;
-  lines[idx] = 'extensions:';
-  return true;
-}
-
 async function writeConfigLines(
   configPath: string,
   lines: string[],
@@ -294,84 +269,9 @@ async function writeConfigLines(
   options: WriteOptions = {},
 ): Promise<void> {
   await fs.mkdir(path.dirname(configPath), { recursive: true });
-  await fs.copyFile(configPath, `${configPath}.bak`).catch(() => { });
+  await fs.copyFile(configPath, `${configPath}.bak`).catch(() => {});
   await fs.writeFile(configPath, lines.join('\n'), 'utf8');
   if (verbose && !options.quiet) console.log(logMsg);
-}
-
-async function ensureExtensionInConfig(
-  configPath: string,
-  extensionPath: string,
-  label: string,
-  options: WriteOptions = {},
-): Promise<boolean> {
-  const normalizedPath = extensionPath.replace(/\\/g, '/');
-  const line = `  - ${normalizedPath}`;
-
-  const raw = await readTextIfExists(configPath);
-  let lines = (raw || '').split('\n');
-
-  // Drop legacy compiled twins (.js beside the name): OMP must never load both. Matched on the trailing path.
-  if (normalizedPath.endsWith('.ts')) {
-    const legacyTail = `${normalizedPath.slice(0, -3)}.js`.split('/').slice(-2).join('/');
-    lines = lines.filter((l) => !l.trim().replace(/^\.\//, '').endsWith(legacyTail));
-  }
-
-  const matchingEntries = lines.filter(
-    (entry) =>
-      entry
-        .trim()
-        .replace(/^-\s*/, '')
-        .replace(/^['"]|['"]$/g, '') === normalizedPath,
-  );
-  if (matchingEntries.length > 1) {
-    if (options.dryRun) {
-      if (verbose && !options.quiet)
-        console.log(
-          `  [dry-run] would remove ${matchingEntries.length - 1} duplicate ${label} registration${matchingEntries.length === 2 ? '' : 's'}`,
-        );
-      return true;
-    }
-    let kept = false;
-    lines = lines.filter((entry) => {
-      if (
-        entry
-          .trim()
-          .replace(/^-\s*/, '')
-          .replace(/^['"]|['"]$/g, '') !== normalizedPath
-      )
-        return true;
-      if (kept) return false;
-      kept = true;
-      return true;
-    });
-    await writeConfigLines(configPath, lines, `  [write] Removed duplicate ${label} registration`, options);
-    return true;
-  }
-  if (matchingEntries.length === 1) {
-    debug(`${label} already in config.yml`);
-    return false;
-  }
-
-  const extLineIdx = lines.findIndex((l) => EXTENSIONS_KEY_RE.test(l));
-
-  if (options.dryRun) {
-    if (verbose && !options.quiet) console.log(`  [dry-run] would add ${label} to config.yml`);
-    return true;
-  }
-
-  if (normalizeExtensionsKey(lines)) {
-    lines.splice(extLineIdx + 1, 0, line, '');
-  } else if (extLineIdx === -1) {
-    lines.push('extensions:');
-    lines.push(line);
-    lines.push('');
-  } else {
-    lines.splice(extLineIdx + 1, 0, line);
-  }
-
-  await writeConfigLines(configPath, lines, `  [write] Added ${label} to config.yml`, options);
-  return true;
 }
 
 async function removeExtensionFromConfig(
@@ -432,8 +332,19 @@ function parseJsonObject<T extends Record<string, unknown>>(text: string | null)
   }
 }
 
-function parsePonytailConfig(existing: string | null): PonytailConfig {
-  return parseJsonObject<PonytailConfig>(existing) ?? {};
+/** Null when the file is missing or empty. Throws when it holds something else, so a write never replaces it. */
+async function readUserJson<T extends Record<string, unknown>>(file: string): Promise<T | null> {
+  let text: string;
+  try {
+    text = await fs.readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!text.trim()) return null;
+  const parsed = parseJsonObject<T>(text);
+  if (!parsed) throw new Error(`${file} is not a JSON object; fix or delete it`);
+  return parsed;
 }
 
 async function patchPonytailConfig(
@@ -447,7 +358,7 @@ async function patchPonytailConfig(
     if (verbose && !options.quiet) console.log(`  [dry-run] ${dryRunNote}`);
     return;
   }
-  const cfg = parsePonytailConfig(await readTextIfExists(config.path));
+  const cfg = (await readUserJson<PonytailConfig>(config.path)) ?? {};
   if (!apply(cfg)) {
     debug('Ponytail config already up to date');
     return;
@@ -474,9 +385,9 @@ async function ensurePonytailConfigValue<K extends keyof PonytailConfig>(
   );
 }
 
-// Read plugins/package.json tolerantly; a corrupt or missing file starts fresh with installer-managed defaults.
+// A missing or empty file starts fresh; a malformed one throws, because npm would prune every plugin it lists.
 async function readPluginsPackage(pkgPath: string): Promise<PluginsPackage & { dependencies: Record<string, string> }> {
-  const pkg = parseJsonObject<PluginsPackage>(await readTextIfExists(pkgPath)) ?? {};
+  const pkg = (await readUserJson<PluginsPackage>(pkgPath)) ?? {};
   return { ...pkg, name: pkg.name || 'omp-plugins', private: true, dependencies: pkg.dependencies || {} };
 }
 
@@ -490,6 +401,12 @@ function relTime(ageMs: number): string {
   if (days < 14) return `${days} day${days === 1 ? '' : 's'} ago`;
   const weeks = Math.floor(days / 7);
   return `${weeks} week${weeks === 1 ? '' : 's'} ago`;
+}
+
+/** A failed command's stderr when it wrote one, else the message: newlines folded to spaces and capped, so it stays one [warn] line. */
+function shortError(e: unknown): string {
+  const text = (e as Error & { stderr?: string }).stderr || (e as Error).message || '';
+  return text.replace(/\s*[\r\n]+\s*/g, ' ').trim().slice(0, 200);
 }
 
 function pad(s: string, n: number): string {
@@ -581,13 +498,11 @@ export {
   execFileP,
   execP,
   writeIfChanged,
-  normalizeExtensionsKey,
   writeConfigLines,
-  ensureExtensionInConfig,
   removeExtensionFromConfig,
+  shortError,
   readPonytailConfig,
   parseJsonObject,
-  parsePonytailConfig,
   patchPonytailConfig,
   ensurePonytailConfigValue,
   readPluginsPackage,

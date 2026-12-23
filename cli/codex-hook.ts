@@ -43,7 +43,10 @@ function maybeSyncCodegraph(payload: Record<string, unknown>): void {
     const cwd = typeof payload.cwd === 'string' && payload.cwd.trim() !== '' ? payload.cwd : process.cwd();
     if (!existsSync(join(cwd, '.codegraph', 'codegraph.db'))) return;
     const shim = shimCommand('tersio', ['codegraph', 'sync']);
-    spawn(shim.cmd, shim.args, { cwd, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    const child = spawn(shim.cmd, shim.args, { cwd, detached: true, stdio: 'ignore', windowsHide: true });
+    // A tersio missing from PATH is a stale map, never a crashed hook.
+    child.on('error', () => {});
+    child.unref();
   } catch {
     // A failed sync is a stale map, never a broken prompt.
   }

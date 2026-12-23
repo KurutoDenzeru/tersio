@@ -184,7 +184,7 @@ export async function restoreSync(name: string): Promise<{ backup: string }> {
   const local = name.replace(/\.tsb$/, '') + '.snap';
   const target = path.join(backupDir(), local);
   fs.mkdirSync(backupDir(), { recursive: true });
-  fs.writeFileSync(target, body);
+  fs.writeFileSync(target, body, { mode: 0o600 });
   // The backup list reads each file header, so membership is the validity check before anything is overwritten.
   if (!listDataBackups().some((entry) => entry.name === local)) {
     fs.rmSync(target, { force: true });

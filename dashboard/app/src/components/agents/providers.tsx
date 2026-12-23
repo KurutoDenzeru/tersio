@@ -24,6 +24,7 @@ import {
 import {EmptyState, Picker} from "@/components/common"
 import {TopUsedCards, type TopUsedEntry} from "./top-hero"
 import {
+    bucketWord,
     coverageNote,
     fmt,
     fmtShort,
@@ -149,8 +150,7 @@ export function ProvidersPage({
   const totals = agent.overall
   const unpriced = totals.unpricedRequests
   const burnFmt = metric === "cost" ? money : fmtShort
-  const bucketWord =
-    agent.bucketMs < 3_600_000 ? "5 minutes" : agent.bucketMs < 86_400_000 ? "hour" : "day"
+  const word = bucketWord(agent.bucketMs)
   const topProvider = useMemo(
     () =>
       agent.byProvider.reduce<AgentRow | null>(
@@ -239,8 +239,8 @@ export function ProvidersPage({
           icon="flame"
           description={
             metric === "cost" && unpriced > 0
-              ? `API-equivalent estimate per ${agent.bucketMs < 86_400_000 ? "hour" : "day"}; excludes unpriced subscription requests`
-              : `Per ${bucketWord}, top ${TOP_PROVIDERS} providers stacked`
+              ? `API-equivalent estimate per ${word}; excludes unpriced subscription requests`
+              : `Per ${word}, top ${TOP_PROVIDERS} providers stacked`
           }
           actions={
             <Segmented
@@ -544,17 +544,15 @@ function PeakHoursCard({
       requests[point.hour] += point.requests
     }
     let peak = 0
-    const totals = perHour[Object.keys(perHour)[0] ?? ""] ?? Array.from({ length: 24 }, () => 0)
     for (let hour = 1; hour < 24; hour++) {
       const sum = shown.reduce((acc, name) => acc + perHour[name][hour], 0)
       const top = shown.reduce((acc, name) => acc + perHour[name][peak], 0)
       if (sum > top) peak = hour
     }
-    void totals
     const hasData = shown.some((name) => perHour[name][peak] > 0)
     const rows = Array.from({ length: 24 }, (_, hour) => {
       const row: Record<string, number> = { hour }
-      for (const name of shown) row[name] = perHour[name][hour]
+      for (const [i, name] of shown.entries()) row[`p${i}`] = perHour[name][hour]
       return row
     })
     return { rows, output, requests, peak, hasData, perHour }
@@ -562,8 +560,8 @@ function PeakHoursCard({
 
   const spec = useMemo<SeriesSpec[]>(
     () =>
-      shown.map((name) => ({
-        key: name,
+      shown.map((name, i) => ({
+        key: `p${i}`,
         label: name,
         color: colors.get(name) ?? providerColor(name),
         value: hours.perHour[name]?.reduce((total, v) => total + v, 0) ?? 0,
@@ -607,7 +605,7 @@ function PeakHoursCard({
       {spec.length > 1 && <Legend items={spec} className="mt-3" valueFmt={fmtShort} />}
       <p className="mono mt-2 text-[11px] text-dim">
         {hours.hasData
-          ? `Peak hour: ${fmt(shown.reduce((acc, name) => acc + hours.rows[hours.peak][name], 0))} tokens, ${fmt(hours.output[hours.peak])} output across ${fmt(hours.requests[hours.peak])} requests.`
+          ? `Peak hour: ${fmt(shown.reduce((acc, name) => acc + hours.perHour[name][hours.peak], 0))} tokens, ${fmt(hours.output[hours.peak])} output across ${fmt(hours.requests[hours.peak])} requests.`
           : "No activity in this range."}
       </p>
     </Card>
@@ -683,7 +681,8 @@ const INSIGHT_COLUMNS: Array<Column<AgentWindowInsight>> = [
   {
     key: "capacity",
     header: "Tokens / window",
-    title: "OMP-host provider tokens burned ÷ summed snapshot fractions. May include accounts without snapshots; not attributable per account.",
+    title:
+      "OMP-host provider tokens burned ÷ summed snapshot fractions. May include accounts without snapshots; not attributable per account.",
     align: "right",
     sort: (i) => i.estTokensPerWindow ?? -1,
     render: (i) =>
@@ -1100,13 +1099,13 @@ const ACCOUNT_COLUMNS: Array<Column<AccountRow>> = [
     render: (r) => {
       const badge =
         BADGE_BY_STATUS[
-        !r.latest
-          ? "none"
-          : r.latest.exhausted
-            ? "exhausted"
-            : r.latest.fraction >= 0.8
-              ? "high"
-              : "ok"
+          !r.latest
+            ? "none"
+            : r.latest.exhausted
+              ? "exhausted"
+              : r.latest.fraction >= 0.8
+                ? "high"
+                : "ok"
         ]
       return (
         <Badge variant={badge.variant} className={badge.className}>

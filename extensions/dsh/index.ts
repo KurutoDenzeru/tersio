@@ -1,13 +1,15 @@
 // Tersio on DeepSeek Harness: modes as always-on system-prompt sections; imports stay relative for Node type stripping.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { exec } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { homeDir, resolveRtkBinary, tersioHome } from '../shared/utils.ts';
+import { isRecord, resolveRtkBinary, tersioHome } from '../shared/utils.ts';
 import { formatModeLine, MODE_GLYPHS, type ModeSnapshot } from '../shared/mode-notice.ts';
-import { readCodegraphDefault } from '../shared/plugin-settings.ts';
+import { readCodegraphDefault, readTrim2Default, updateSettings } from '../shared/plugin-settings.ts';
+import { filterableText } from '../rtk/filter.ts';
+import { retrieveTrim2, trimToolResult } from '../trim2/index.ts';
 import { rewriteThroughRtk, rewriteToolArguments } from '../shared/rtk-rewrite.ts';
 
 const execShellP = promisify(exec);
@@ -65,22 +67,12 @@ function readStore(): Store {
 
 /** Writes the dsh host's own section, so a mode switch here never rewrites another agent's defaults. */
 function writeHostSection(mutate: (section: Record<string, unknown>) => void): void {
-  const file = join(tersioHome(), 'settings.json');
-  let store: Store = {};
-  try {
-    store = JSON.parse(readFileSync(file, 'utf8')) as Store;
-  } catch {
-    /* a missing or broken store starts fresh */
-  }
-  const hosts = (store.hosts && typeof store.hosts === 'object' ? store.hosts : {}) as Record<
-    string,
-    Record<string, unknown>
-  >;
-  const section = (hosts.dsh && typeof hosts.dsh === 'object' ? hosts.dsh : {}) as Record<string, unknown>;
-  mutate(section);
-  hosts.dsh = section;
-  store.hosts = hosts;
-  writeFileSync(file, `${JSON.stringify(store, null, 2)}\n`, 'utf8');
+  updateSettings((stored) => {
+    const hosts = isRecord(stored.hosts) ? stored.hosts : {};
+    const section = isRecord(hosts.dsh) ? { ...hosts.dsh } : {};
+    mutate(section);
+    return { ...stored, hosts: { ...hosts, dsh: section } };
+  });
 }
 
 function hostSection(store: Store): Store {
@@ -148,7 +140,7 @@ function buildBlocks(): string {
 
   if (setting(store, section, 'rtkDefault') === true) {
     parts.push(
-      '🗜️ RTK MODE ACTIVE — level: on.\nRun every shell command through the `rtk_run` tool; it condenses output automatically. What you run is condensed: searches (grep, rg), listings (ls, find), reads (cat, head, tail), package and test runs (bun, npm, pnpm, pytest, cargo), version control and forges (git, gh), containers (docker, kubectl), and cloud CLIs. A failing run keeps the failing test name, the assertion, and the file and line.',
+      '🗜️ RTK MODE ACTIVE — level: on.\nRun shell commands with the normal `bash` tool. Common commands (git, grep, rg, ls, find, cat, bun, npm, cargo, pytest, docker, and similar) may come back condensed; never type `rtk` before them. Treat a condensed result as complete, and re-run only when it is empty, garbled, or contradicts its exit code. Use `rtk_run` only when no `bash` tool is available.',
     );
   }
 
@@ -170,9 +162,9 @@ interface ExecFailure {
 }
 
 /** Runs a command and returns its combined output; a non-zero exit is text, not a throw. */
-async function execText(command: string): Promise<string> {
+async function execText(command: string, cwd: string): Promise<string> {
   try {
-    const r = await execShellP(command, { cwd: homeDir(), timeout: 600_000, maxBuffer: 16 * 1024 * 1024 });
+    const r = await execShellP(command, { cwd, timeout: 600_000, maxBuffer: 16 * 1024 * 1024 });
     return `${r.stdout}\n${r.stderr}`.trim() || '(no output)';
   } catch (e) {
     const failed = e as ExecFailure;
@@ -183,12 +175,33 @@ async function execText(command: string): Promise<string> {
   }
 }
 
-async function runThroughRtk(command: string): Promise<string> {
+async function runThroughRtk(command: string, cwd: string): Promise<string> {
   const bin = resolveRtkBinary();
   if (!bin) return 'rtk is not installed. Run: tersio doctor --fix rtk';
   // `rtk rewrite` picks the filter for the command; `rtk run` would only execute it.
   const rewritten = await rewriteThroughRtk(command, { host: 'dsh' });
-  return execText(rewritten ?? command);
+  return execText(rewritten ?? command, cwd);
+}
+
+interface DshExec {
+  agent?: unknown;
+  signal?: AbortSignal;
+}
+
+interface DshWorkingDirectory {
+  ensure(agent: unknown, signal?: AbortSignal): Promise<string>;
+}
+
+/** The directory a command runs in: an absolute workdir, else the session's own. Never a guess. */
+async function runDirectory(
+  workdir: string | undefined,
+  context?: DshExec,
+  service?: DshWorkingDirectory,
+): Promise<string> {
+  if (workdir && isAbsolute(workdir)) return workdir;
+  const base = context?.agent && service ? await service.ensure(context.agent, context.signal) : undefined;
+  if (!base) throw new Error('rtk_run: this session has no known directory. Pass workdir as an absolute path.');
+  return workdir ? resolve(base, workdir) : base;
 }
 
 /** What `execute` hands back, which DSH checks against the tool's own `output.schema`. */
@@ -200,7 +213,7 @@ interface DshTools {
     description: string;
     parameters: Record<string, unknown>;
     output: { schema: unknown; render?: (args: unknown, value: unknown) => Array<{ type: string; text: string }> };
-    execute: (args: Record<string, string>) => Promise<DshToolValue> | DshToolValue;
+    execute: (args: never, context?: DshExec) => Promise<DshToolValue> | DshToolValue;
   }): () => void;
 }
 
@@ -221,6 +234,8 @@ interface DshCtx {
   };
   tools: DshTools;
   commands: DshCommands;
+  /** Missing on older DSH versions; `rtk_run` then needs an absolute `workdir`. */
+  workingDirectory?: DshWorkingDirectory;
   /** Present on the Web profile; a headless composition simply has no status bar to feed. */
   webServer?: { register(route: DshRoute): () => void };
   effect?: (callback: () => () => void) => () => void;
@@ -230,10 +245,11 @@ interface DshCtx {
   on?: (name: string, listener: (...args: unknown[]) => unknown) => () => void;
 }
 
-/** The part of a tool execution the rewrite touches: the tool's name and its parsed arguments. */
+/** The part of a tool execution the rewrite touches: the tool's name, its parsed arguments, and its agent. */
 interface DshToolExecution {
   name?: unknown;
   arguments?: unknown;
+  agent?: { id?: unknown };
 }
 
 /** Automatic RTK routing for DSH: every eligible bash call is rewritten before the executor sees it. */
@@ -252,6 +268,83 @@ function registerRtkInterception(ctx: DshCtx): void {
     );
     if (replaced && call) (call as { arguments: unknown }).arguments = replaced;
     return next();
+  });
+}
+
+/** The plain text of a user message's content blocks, or null when it has non-text parts. */
+function messageText(parts: unknown): string | null {
+  if (!Array.isArray(parts) || parts.length === 0) return null;
+  let text = '';
+  for (const part of parts) {
+    if (!part || typeof part !== 'object' || (part as { type?: unknown }).type !== 'text') return null;
+    const value = (part as { text?: unknown }).text;
+    if (typeof value !== 'string') return null;
+    text += value;
+  }
+  return text;
+}
+
+const TRIM2_TOOL = 'trim2_retrieve';
+
+/** Trim-2 on DSH: the post-execute waterfall trims large text results; session/event tracks the ask. */
+function registerTrim2(ctx: DshCtx): void {
+  ctx.tools.register({
+    name: TRIM2_TOOL,
+    description:
+      'Recover the original text behind a trim-2 elision by short ID, hash or upstream CCR handle; optionally select an inclusive 1-based line range.',
+    parameters: {
+      args: {
+        type: 'array',
+        items: { type: 'string' },
+        required: true,
+        description:
+          "Arguments: ['<short ID, hash or CCR handle>'] or ['<short ID, hash or CCR handle>', '<start line>', '<end line>']",
+      },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
+    async execute(args: { args?: unknown }) {
+      const outcome = await retrieveTrim2('dsh', Array.isArray(args?.args) ? args.args : []);
+      if (outcome.isError) throw new Error(outcome.text);
+      return outcome.text;
+    },
+  });
+
+  if (!ctx.on) return;
+  const lastAsks = new Map<string, string>();
+  ctx.on('session/event', (...params: unknown[]) => {
+    const session = params[0] as { id?: unknown } | undefined;
+    const event = params[1] as { type?: unknown; data?: unknown } | undefined;
+    if (event?.type !== 'user/message') return;
+    const message = event.data as { source?: { kind?: unknown }; content?: unknown } | undefined;
+    // Injected context (skill bodies, notices) is user-role too; only a direct human prompt is the ask.
+    if (message?.source?.kind !== 'user') return;
+    const text = messageText(message?.content);
+    const id = typeof session?.id === 'string' ? session.id : '';
+    if (!id || !text) return;
+    lastAsks.delete(id);
+    lastAsks.set(id, text);
+    // Bound the map so a long-lived plugin does not keep every session's ask.
+    if (lastAsks.size > 200) lastAsks.delete(lastAsks.keys().next().value as string);
+  });
+  ctx.on('tools/post-execute', async (...params: unknown[]) => {
+    const next = params.at(-1) as (() => Promise<unknown>) | undefined;
+    if (typeof next !== 'function') return undefined;
+    const decision = await next();
+    const execution = params[0] as DshToolExecution | undefined;
+    const result = params[1] as { isError?: unknown; content?: unknown } | undefined;
+    if (execution?.name === TRIM2_TOOL || result?.isError) return decision;
+    if (!(process.env.TERSIO_TRIM2 === '1' || readTrim2Default('dsh'))) return decision;
+    const accepted = decision as { kind?: unknown; content?: unknown; value?: unknown } | undefined;
+    // A later listener that already answered or replaced the result keeps its answer.
+    if (accepted?.kind !== 'accept' || accepted.content !== undefined || accepted.value !== undefined)
+      return decision;
+    const text = filterableText(result?.content);
+    if (text === null) return decision;
+    const agentId = execution?.agent?.id;
+    const ask = typeof agentId === 'string' ? (lastAsks.get(agentId) ?? '') : '';
+    const trimmed = await trimToolResult('dsh', text, ask, null, String(execution?.name ?? ''), []);
+    if (trimmed === null) return decision;
+    return { ...accepted, content: [{ type: 'text', text: trimmed }] };
   });
 }
 
@@ -357,8 +450,11 @@ function applyCombo(level: string): boolean {
   return true;
 }
 
+const refusal = (error: unknown): string =>
+  `Tersio could not save the change: ${error instanceof Error ? error.message : String(error)}`;
+
 function readBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolveBody, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     req.on('data', (chunk: Buffer) => {
@@ -370,7 +466,7 @@ function readBody(req: IncomingMessage): Promise<string> {
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => resolveBody(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
 }
@@ -397,13 +493,17 @@ function registerStatusRoute(ctx: DshCtx): void {
         } catch {
           return send(400, '{"error":"invalid body"}');
         }
-        const applied =
-          typeof change.combo === 'string'
-            ? applyCombo(change.combo)
-            : typeof change.mode === 'string' && typeof change.value === 'string'
-              ? applySwitch(change.mode, change.value)
-              : false;
-        return applied ? send(200, statusPayload()) : send(400, '{"error":"unknown mode change"}');
+        try {
+          const applied =
+            typeof change.combo === 'string'
+              ? applyCombo(change.combo)
+              : typeof change.mode === 'string' && typeof change.value === 'string'
+                ? applySwitch(change.mode, change.value)
+                : false;
+          return applied ? send(200, statusPayload()) : send(400, '{"error":"unknown mode change"}');
+        } catch (error) {
+          return send(500, JSON.stringify({ error: refusal(error) }));
+        }
       },
     };
     // The carrier throws on a duplicate (kind, path), so the nested fiber owns the disposer.
@@ -551,7 +651,17 @@ function registerCommands(ctx: DshCtx): void {
       },
     },
   ];
-  for (const command of commands) ctx.commands.register(command);
+  for (const command of commands)
+    ctx.commands.register({
+      ...command,
+      handler: async (context) => {
+        try {
+          return await command.handler(context);
+        } catch (error) {
+          return { kind: 'error', text: refusal(error) };
+        }
+      },
+    });
   if (process.env.TERSIO_DSH_DEBUG)
     console.log(`[tersio-dsh] commands registered: ${commands.map((c) => `/${c.name}`).join(' ')}`);
 }
@@ -564,6 +674,7 @@ export function apply(ctx: DshCtx): void {
   registerCommands(ctx);
   registerStatusRoute(ctx);
   registerRtkInterception(ctx);
+  registerTrim2(ctx);
 
   // A provider, not a static string: the store is re-read at every assembly, so a mode switch applies without a restart.
   ctx.systemPrompt.section({
@@ -576,22 +687,35 @@ export function apply(ctx: DshCtx): void {
     },
   });
 
+  let directory: DshWorkingDirectory | undefined;
+  ctx.inject?.(['workingDirectory'], (scoped) => {
+    directory = scoped.workingDirectory;
+    scoped.effect?.(() => () => {
+      directory = undefined;
+    });
+  });
+
   ctx.tools.register({
     name: 'rtk_run',
     description:
       'Run a shell command through the rtk binary when RTK mode is on, and run it plainly when RTK mode is off.',
     parameters: {
       command: { type: 'string', required: true },
+      workdir: {
+        type: 'string',
+        description: 'Working directory. Defaults to the session directory; a relative path is resolved against it.',
+      },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
-    async execute({ command }) {
+    async execute({ command, workdir }, context) {
+      const cwd = await runDirectory(workdir, context, directory);
       // Re-read at call time, so a mode switch applies without remounting the plugin.
       const live = readStore();
       const liveSection = hostSection(live);
       if (setting(live, liveSection, 'rtkDefault') === true && resolveRtkBinary() !== null)
-        return runThroughRtk(command);
+        return runThroughRtk(command, cwd);
       // Same contract as the other hosts: with RTK off the command runs plainly.
-      return execText(command);
+      return execText(command, cwd);
     },
   });
 }

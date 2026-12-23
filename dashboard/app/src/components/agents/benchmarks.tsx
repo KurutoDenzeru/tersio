@@ -1,24 +1,16 @@
 // Benchmarks page, laid out as a report: a masthead of headline figures, distinct chart treatments
 // rather than one shape repeated, then one spread per published result file. Every number is parsed
 // from docs/BENCH_*.md by the API, so the page cannot claim a figure the docs do not carry.
-import { useEffect, useMemo, useState } from "react"
-import { Badge } from "@/components/ui/badge"
-import { Card, Page } from "@/components/charts"
-import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart"
-import type { ChartConfig } from "@/components/ui/chart"
-import { EmptyState } from "@/components/common"
-import { Icon } from "@/components/icon"
-import { Skeleton } from "@/components/ui/skeleton"
-import { cn } from "cn"
-import {
-  PolarAngleAxis,
-  PolarGrid,
-  PolarRadiusAxis,
-  Radar,
-  RadarChart,
-  RadialBar,
-  RadialBarChart,
-} from "recharts"
+import {useEffect, useMemo, useState} from "react"
+import {Badge} from "@/components/ui/badge"
+import {Card, Page} from "@/components/charts"
+import type {ChartConfig} from "@/components/ui/chart"
+import {ChartContainer, ChartTooltip, ChartTooltipContent} from "@/components/ui/chart"
+import {EmptyState} from "@/components/common"
+import {Icon} from "@/components/icon"
+import {Skeleton} from "@/components/ui/skeleton"
+import {cn} from "cn"
+import {PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, RadialBar, RadialBarChart,} from "recharts"
 
 interface BenchTable {
   title: string
@@ -511,26 +503,28 @@ export function BenchmarksPage() {
   const radar = useMemo(() => {
     const families = ["Caveman", "Ponytail", "pstack", "RTK", "Headroom", "CodeGraph"]
     const GATES = ["Quality", "Pass", "Fidelity", "Sentinel"]
-    return families.map((family) => {
-      const values: number[] = []
-      for (const file of files) {
-        if (!plainTitle(file.title).startsWith(family)) continue
-        for (const table of file.tables) {
-          for (const gate of GATES) {
-            const at = columnIndex(table, gate)
-            if (at < 0) continue
-            for (const row of table.rows) {
-              if (/^(base|control)/i.test(row[0])) continue
-              const value = cellNumber(row[at])
-              if (value !== null) values.push(value)
+    return families
+      .map((family) => {
+        const values: number[] = []
+        for (const file of files) {
+          if (!plainTitle(file.title).startsWith(family)) continue
+          for (const table of file.tables) {
+            for (const gate of GATES) {
+              const at = columnIndex(table, gate)
+              if (at < 0) continue
+              for (const row of table.rows) {
+                if (/^(base|control)/i.test(row[0])) continue
+                const value = cellNumber(row[at])
+                if (value !== null) values.push(value)
+              }
             }
           }
         }
-      }
-      const mean =
-        values.length > 0 ? values.reduce((sum, value) => sum + value, 0) / values.length : 0
-      return { source: family, pct: Math.round(mean), measured: values.length > 0 }
-    }).filter((row) => row.measured)
+        const mean =
+          values.length > 0 ? values.reduce((sum, value) => sum + value, 0) / values.length : 0
+        return { source: family, pct: Math.round(mean), measured: values.length > 0 }
+      })
+      .filter((row) => row.measured)
   }, [files])
 
   const modes = files.filter((file) => !/^combo/i.test(plainTitle(file.title)))
@@ -771,9 +765,9 @@ export function BenchmarksPage() {
                     unmeasured(file)
                       ? "Protocol published, no run recorded yet"
                       : (file.meta.Mode ?? file.meta.Stack ?? file.meta.Model ?? "") +
-                      " · " +
-                      file.tables.length +
-                      " tables"
+                        " · " +
+                        file.tables.length +
+                        " tables"
                   }
                   actions={
                     <span className="mono text-[10px] tabular-nums text-dim">

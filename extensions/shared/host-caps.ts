@@ -1,15 +1,16 @@
 // One table of what each agent host supports. Install, MCP, RTK, and Headroom read this
 // instead of repeating the same host conditionals.
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import path from 'node:path';
-import { homeDir, ompAgentDir, piAgentDir, pigAgentDir } from './utils.ts';
-import { codexPluginInstalled } from './codex-state.ts';
-import { claudeMcpConfigured } from './claude-state.ts';
+import {homeDir, ompAgentDir, piAgentDir, pigAgentDir} from './utils.ts';
+import {codexPluginInstalled} from './codex-state.ts';
+import {claudeMcpConfigured} from './claude-state.ts';
 
 export type HostId = 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh' | 'codex' | 'claude';
 
-export const OMP_HEADROOM_DISABLED = 'Headroom is disabled for OMP models.yml routing because its upstream cannot be verified before sending; use the Headroom session gateway instead';
+export const OMP_HEADROOM_DISABLED =
+  'Headroom is disabled for OMP models.yml routing because its upstream cannot be verified before sending; use the Headroom session gateway instead';
 
 type McpShape = 'mcpServers' | 'mcp' | 'plugin';
 
@@ -33,10 +34,12 @@ export interface HostCap {
   rtkCopyFrom?: HostId;
   /** Headroom can route this host when its provider endpoint points at the proxy. */
   headroom: boolean;
-  /** Headroom ships a config writer Tersio can run for this host. */
+  /** The Headroom route is written to this host's config and survives a restart. */
   headroomDurable?: boolean;
   /** Headroom reaches this host through a local gateway, so its provider line moves too. */
   headroomGateway?: boolean;
+  /** Trim-2 trims tool results on this host, so it saves its own per-host default. */
+  trim2?: boolean;
 }
 
 /** OpenCode's global config and plugin root. Relative XDG paths are invalid. */
@@ -47,10 +50,7 @@ export function opencodeConfigDir(): string {
 
 function opencodeConfig(): string {
   const dir = opencodeConfigDir();
-  const candidates = [
-    path.join(dir, 'opencode.json'),
-    path.join(dir, 'opencode.jsonc'),
-  ];
+  const candidates = [path.join(dir, 'opencode.json'), path.join(dir, 'opencode.jsonc')];
   return candidates.find((file) => existsSync(file)) ?? candidates[0]!;
 }
 
@@ -87,9 +87,11 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
       const dir = ompAgentDir();
       return dir ? path.join(dir, 'mcp.json') : null;
     },
-    rtkAgent: 'omp',
+    rtkAgent: null,
+    rtkPlugin: true,
     headroom: true,
     headroomDurable: true,
+    trim2: true,
     headroomGateway: true,
   },
   pi: {
@@ -102,6 +104,7 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     mcpFile: () => path.join(piAgentDir(), 'mcp.json'),
     rtkAgent: 'pi',
     headroom: true,
+    trim2: true,
   },
   opencode: {
     id: 'opencode',
@@ -115,6 +118,7 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     rtkPlugin: true,
     headroom: true,
     headroomDurable: true,
+    trim2: true,
   },
   pig: {
     id: 'pig',
@@ -127,6 +131,7 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     rtkAgent: 'pi',
     rtkCopyFrom: 'pi',
     headroom: true,
+    trim2: true,
   },
   dsh: {
     id: 'dsh',
@@ -139,6 +144,7 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     mcpBundle: dshBundleMounted,
     rtkAgent: null,
     headroom: true,
+    trim2: true,
   },
   codex: {
     id: 'codex',

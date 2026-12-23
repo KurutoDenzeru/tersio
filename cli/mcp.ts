@@ -1,44 +1,44 @@
 // The MCP server: one stdio endpoint so any MCP client can read Tersio's data and steer its modes.
-import { createInterface } from 'node:readline';
-import { readActivity } from './activity.ts';
+import {createInterface} from 'node:readline';
+import {readActivity} from './activity.ts';
 import {
-  CAVEMAN_DEFAULTS,
-  CODEGRAPH_DEFAULTS,
-  COMBO_DEFAULTS,
-  execFileP,
-  HEADROOM_DEFAULTS,
-  PACKAGE_VERSION,
-  PONYTAIL_DEFAULTS,
-  PSTACK_DEFAULTS,
-  RTK_DEFAULTS,
+    CAVEMAN_DEFAULTS,
+    CODEGRAPH_DEFAULTS,
+    COMBO_DEFAULTS,
+    execFileP,
+    HEADROOM_DEFAULTS,
+    PACKAGE_VERSION,
+    PONYTAIL_DEFAULTS,
+    PSTACK_DEFAULTS,
+    RTK_DEFAULTS,
 } from './common.ts';
 import {
-  CODEGRAPH_SYNC_MODES,
-  type CodegraphSyncMode,
-  supportsCodegraph,
+    CODEGRAPH_SYNC_MODES,
+    type CodegraphSyncMode,
+    codegraphReachable,
 } from '../extensions/shared/plugin-settings.ts';
-import { resolveHeadroomBinary } from '../extensions/shared/utils.ts';
-import { formatCurrency, readStoredCurrency } from './currency.ts';
-import { agentStats } from '../extensions/shared/agent-snapshot.ts';
-import { detectHosts } from './hosts.ts';
-import type { HostDefaultField } from './profile.ts';
-import { applyComboPreset, saveHostDefaults, storedProfile, writePluginSettings } from './profile.ts';
-import { formatModesProfile, OMP_SESSION_HEADROOM_NOTE } from './modes.ts';
-import { isRangeKey, RANGES } from '../extensions/shared/agent-stats.ts';
-import type { RangeKey } from '../extensions/shared/agent-types.ts';
-import { readHeadroomSavings, readHeadroomStats } from '../extensions/shared/headroom-gain.ts';
-import { headroomProxyUrl } from '../extensions/shared/headroom-proxy.ts';
-import { describeHeadroomRoute, readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
-import { hostCap, type HostId } from '../extensions/shared/host-caps.ts';
-import { tersioMcpConfigured, tersioMcpHosts } from '../extensions/shared/mcp-config.ts';
-import { hostOfSessionFile } from '../extensions/shared/usage-ledger.ts';
+import {resolveHeadroomBinary} from '../extensions/shared/utils.ts';
+import {formatCurrency, readStoredCurrency} from './currency.ts';
+import {agentStats} from '../extensions/shared/agent-snapshot.ts';
+import {detectHosts} from './hosts.ts';
+import type {HostDefaultField} from './profile.ts';
+import {applyComboPreset, saveHostDefaults, storedProfile, writePluginSettings} from './profile.ts';
+import {formatModesProfile, OMP_SESSION_HEADROOM_NOTE} from './modes.ts';
+import {isRangeKey, RANGES} from '../extensions/shared/agent-stats.ts';
+import type {RangeKey} from '../extensions/shared/agent-types.ts';
+import {readHeadroomSavings, readHeadroomStats} from '../extensions/shared/headroom-gain.ts';
+import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
+import {describeHeadroomRoute, readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
+import {hostCap, type HostId} from '../extensions/shared/host-caps.ts';
+import {tersioMcpConfigured, tersioMcpHosts} from '../extensions/shared/mcp-config.ts';
+import {hostOfSessionFile} from '../extensions/shared/usage-ledger.ts';
 import {
-  ensureCodeGraphBundle,
-  exploreSymbol,
-  getCodeGraphStatus,
-  syncCodeGraph
+    ensureCodeGraphBundle,
+    exploreSymbol,
+    getCodeGraphStatus,
+    syncCodeGraph,
 } from '../extensions/codegraph/client.ts';
-import { formatExplore, resolveCodeGraphLibrary } from '../extensions/codegraph/shared.ts';
+import {formatExplore, resolveCodeGraphLibrary} from '../extensions/codegraph/shared.ts';
 
 /** The spec version this server speaks; a client asking for an older one it knows gets that back. */
 const PROTOCOL_VERSION = '2025-06-18';
@@ -229,7 +229,13 @@ async function modesText(want: ModeWants, host: HostId | null): Promise<string> 
   }
   // A host argument writes that agent's own section, which wins over the shared store at session start.
   const { text } = await captureLog(() =>
-    host ? saveHostDefaults(host, fields, next, { quiet: true }) : writePluginSettings(next, { quiet: true }),
+    host
+      ? saveHostDefaults(host, fields, next, { quiet: true })
+      : writePluginSettings(
+          next,
+          [...fields, ...(want.codegraphSync !== null ? (['codegraphSync'] as const) : [])],
+          { quiet: true },
+        ),
   );
   return [text, `Session defaults${host ? ` for ${host}` : ''} saved: ${formatModesProfile(next, host)}`]
     .filter(Boolean)
@@ -283,131 +289,83 @@ async function retrieveText(hash: string, signal?: AbortSignal): Promise<{ text:
 const TOOLS = [
   {
     name: 'tersio_stats',
-    description:
-      'Agent usage for a time range: requests, errors, tokens, cache rate, cost, and the top models and providers.',
+    description: 'Agent usage for a time range: requests, errors, tokens, cost, top models.',
     inputSchema: {
       type: 'object',
-      properties: {
-        range: {
-          type: 'string',
-          enum: [...RANGES],
-          description: `Time range, default 24h. One of ${RANGES.join(', ')}.`,
-        },
-      },
+      properties: { range: { type: 'string', enum: [...RANGES], description: 'Default 24h.' } },
     },
   },
   {
     name: 'tersio_activity',
     description:
-      'What Tersio changed on this machine, newest first: mode switches, installs, updates, removals, doctor runs.',
+      'Tersio changes, newest first: mode switches, installs, updates, removals, doctor runs.',
     inputSchema: {
       type: 'object',
-      properties: { limit: { type: 'number', description: 'Entries to return, 1-200, default 20.' } },
+      properties: { limit: { type: 'number', description: '1-200, default 20.' } },
     },
   },
   {
     name: 'tersio_hosts',
     description:
-      'Every agent Tersio supports, its installed version, and whether the Tersio MCP server is wired into it. The first call to reach for when a tool is missing or an install looks stale.',
+      'Supported agents, versions, Tersio MCP wiring. Start here when a tool is missing or stale.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'tersio_sessions',
-    description:
-      'The newest agent sessions behind the usage numbers: when, which agent, project, model, requests, tokens, and cost.',
+    description: 'Newest agent sessions: agent, project, model, requests, tokens, cost.',
     inputSchema: {
       type: 'object',
       properties: {
-        range: {
-          type: 'string',
-          enum: [...RANGES],
-          description: `Time range, default 24h. One of ${RANGES.join(', ')}.`,
-        },
-        limit: { type: 'number', description: 'Sessions to return, 1-50, default 10.' },
+        range: { type: 'string', enum: [...RANGES], description: 'Default 24h.' },
+        limit: { type: 'number', description: '1-50, default 10.' },
       },
     },
   },
   {
     name: 'tersio_modes',
     description:
-      `Read or set session-start mode defaults; existing sessions keep their saved modes. ${OMP_SESSION_HEADROOM_NOTE}. Combo applies a preset; each single mode (caveman, rtk, ponytail, pstack, headroom, codegraph) sets one mode; codegraphSync sets the CodeGraph sync interval for every agent. Pass host to scope a mode to one agent.`,
+      'Read or set session-start mode defaults; existing sessions keep theirs. Combo sets a preset; single modes set one; host scopes to one agent. Headroom is session-only: see tersio://settings.',
     inputSchema: {
       type: 'object',
       properties: {
-        combo: {
-          type: 'string',
-          enum: [...COMBO_DEFAULTS],
-          description: `Combo preset to apply: ${[...COMBO_DEFAULTS].join(', ')}.`,
-        },
-        caveman: {
-          type: 'string',
-          enum: [...CAVEMAN_DEFAULTS],
-          description: `Caveman reply level: ${[...CAVEMAN_DEFAULTS].join(', ')}.`,
-        },
-        rtk: { type: 'string', enum: [...RTK_DEFAULTS], description: 'Condensed shell output: on or off.' },
-        ponytail: {
-          type: 'string',
-          enum: [...PONYTAIL_DEFAULTS],
-          description: `Lean-code level: ${[...PONYTAIL_DEFAULTS].join(', ')}.`,
-        },
-        pstack: { type: 'string', enum: [...PSTACK_DEFAULTS], description: 'Rigor mode: on or off.' },
+        combo: { type: 'string', enum: [...COMBO_DEFAULTS] },
+        caveman: { type: 'string', enum: [...CAVEMAN_DEFAULTS] },
+        rtk: { type: 'string', enum: [...RTK_DEFAULTS] },
+        ponytail: { type: 'string', enum: [...PONYTAIL_DEFAULTS] },
+        pstack: { type: 'string', enum: [...PSTACK_DEFAULTS] },
         headroom: {
           type: 'string',
           enum: [...HEADROOM_DEFAULTS],
-          description: "Headroom token-saver mode: on or off. Opt-in; tracks the user's own Headroom install.",
+          description: 'Opt-in; uses your Headroom install.',
         },
-        codegraph: {
-          type: 'string',
-          enum: [...CODEGRAPH_DEFAULTS],
-          description: 'CodeGraph code index: on or off. On by default; tracks the local CodeGraph index.',
-        },
-        codegraphSync: {
-          type: 'string',
-          enum: [...CODEGRAPH_SYNC_MODES],
-          description: 'CodeGraph sync: live (file watcher), 5m, 15m, 1h, or manual.',
-        },
-        host: {
-          type: 'string',
-          enum: tersioMcpHosts(),
-          description:
-            'Scope the read or the write to one agent. Omit it to read or write the shared defaults every agent inherits.',
-        },
+        codegraph: { type: 'string', enum: [...CODEGRAPH_DEFAULTS] },
+        codegraphSync: { type: 'string', enum: [...CODEGRAPH_SYNC_MODES], description: 'live uses a file watcher.' },
+        host: { type: 'string', enum: tersioMcpHosts() },
       },
     },
   },
   {
     name: 'tersio_headroom',
     description:
-      'Headroom, the token saver: savings by default, live proxy counters and routing with status, original content by hash with retrieve, or its memory store, an eval suite, and the savings dashboard. Unmeasured when Headroom is not installed.',
+      'Headroom token saver: savings (default), status, retrieve, memory, evals, dashboard. Unmeasured without Headroom.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: {
-          type: 'string',
-          enum: ['savings', 'status', 'retrieve', 'memory', 'evals', 'dashboard'],
-          description: 'What to ask headroom for. savings is the default. retrieve needs hash.',
-        },
-        suite: { type: 'string', description: 'With evals: the suite name, as `headroom evals --help` lists them.' },
-        hash: { type: 'string', description: 'With retrieve: the hash from a <<ccr:HASH>> compression marker.' },
+        action: { type: 'string', enum: ['savings', 'status', 'retrieve', 'memory', 'evals', 'dashboard'] },
+        suite: { type: 'string', description: 'Eval suite; see headroom evals --help.' },
+        hash: { type: 'string', description: 'Retrieve: hash from a <<ccr:HASH>> marker.' },
       },
     },
   },
   {
     name: 'tersio_codegraph',
     description:
-      'CodeGraph: explore code structure, symbol definitions, callers, dependencies, and blast radius across the indexed codebase.',
+      'CodeGraph: symbol definitions, blast radius, callers, dependencies. Not for exact paths or strings.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: {
-          type: 'string',
-          description: 'Symbol name, function name, class, or search query to explore.',
-        },
-        action: {
-          type: 'string',
-          enum: ['explore', 'sync', 'status'],
-          description: 'Action to perform: explore (default), sync, or status.',
-        },
+        query: { type: 'string', description: 'Symbol, function, class, or search query.' },
+        action: { type: 'string', enum: ['explore', 'sync', 'status'], description: 'Default explore.' },
       },
     },
   },
@@ -571,7 +529,7 @@ async function callTool(
       throw new RpcError(-32602, `host must be one of ${tersioMcpHosts().join(', ')}`);
     if (asked !== null && want.codegraphSync !== null)
       throw new RpcError(-32602, 'codegraphSync applies to every agent; omit host');
-    if (asked !== null && want.codegraph !== null && !supportsCodegraph(asked))
+    if (asked !== null && want.codegraph !== null && !codegraphReachable(asked))
       throw new RpcError(-32602, `CodeGraph is not supported for ${asked}`);
     const host = asked as HostId | null;
     return { content: [{ type: 'text', text: await modesText(want, host) }] };
@@ -649,6 +607,16 @@ type WireMessage = { jsonrpc?: string; id?: unknown; method?: unknown; params?: 
 /** A cancelling client names the request it gave up on; its tool call is aborted in place. */
 const inflight = new Map<string, AbortController>();
 
+/** JSON-RPC ids 1 and "1" name different requests, so the key keeps the id's type. */
+function inflightKey(id: unknown): string {
+  return `${typeof id}:${String(id)}`;
+}
+
+/** Drops the entry only while it still belongs to this call, so a later request reusing the id keeps its own. */
+function releaseInflight(key: string, controller: AbortController): void {
+  if (inflight.get(key) === controller) inflight.delete(key);
+}
+
 /** Read-only snapshots a client can pull without spending a tool call. */
 const RESOURCES = [
   {
@@ -672,21 +640,32 @@ async function readResource(uri: string): Promise<{ uri: string; mimeType: strin
   throw new RpcError(-32602, `unknown resource: ${uri}`);
 }
 
-/** Handles one wire message; exposed so a test can drive the protocol without a process. Async because tools/call awaits the tool. */
-export async function handleMessage(message: WireMessage, send: (msg: unknown) => void): Promise<void> {
+/**
+ * Handles one wire message; exposed so a test can drive the protocol without a process. Async because tools/call awaits the tool.
+ * `controller` is registered by a caller that queues the request, so a cancel can reach it before it starts.
+ */
+export async function handleMessage(
+  message: WireMessage,
+  send: (msg: unknown) => void,
+  controller: AbortController = new AbortController(),
+): Promise<void> {
   const { id, method, params } = message;
   if (method === 'notifications/cancelled') {
     const requestId = (params as { requestId?: unknown } | undefined)?.requestId;
-    if (requestId !== undefined && requestId !== null) inflight.get(String(requestId))?.abort();
+    if (requestId !== undefined && requestId !== null) inflight.get(inflightKey(requestId))?.abort();
     return;
   }
   // A notification carries no id and wants no answer.
   const reply = id !== undefined && id !== null;
-  const key = reply ? String(id) : '';
-  if (typeof method !== 'string' || method.startsWith('notifications/')) return;
-  const controller = new AbortController();
+  const key = reply ? inflightKey(id) : '';
+  if (typeof method !== 'string' || method.startsWith('notifications/')) {
+    if (reply) releaseInflight(key, controller);
+    return;
+  }
   if (reply) inflight.set(key, controller);
   try {
+    // Cancelled while it waited its turn: the tool never starts.
+    if (controller.signal.aborted) throw new RpcError(-32800, 'request cancelled');
     let result: unknown;
     if (method === 'initialize') {
       const asked = (params as { protocolVersion?: unknown } | undefined)?.protocolVersion;
@@ -696,7 +675,7 @@ export async function handleMessage(message: WireMessage, send: (msg: unknown) =
         capabilities: { tools: {}, resources: {} },
         serverInfo: { name: 'tersio', version: PACKAGE_VERSION },
         instructions:
-          "Tersio watches this machine's agent sessions. Ask for usage with tersio_stats, the newest sessions with tersio_sessions, recent changes with tersio_activity, which agents are wired with tersio_hosts, read or set session modes with tersio_modes, and Headroom compression savings with tersio_headroom.",
+          "Tersio watches this machine's agent sessions: usage, sessions, changes, agents, modes, Headroom savings.",
       };
     } else if (method === 'ping') result = {};
     else if (method === 'tools/list') result = { tools: TOOLS };
@@ -714,7 +693,7 @@ export async function handleMessage(message: WireMessage, send: (msg: unknown) =
     const text = cancelled ? 'request cancelled' : (e as Error).message;
     if (reply) send({ jsonrpc: '2.0', id, error: { code, message: text } });
   } finally {
-    if (reply) inflight.delete(key);
+    if (reply) releaseInflight(key, controller);
   }
 }
 
@@ -736,10 +715,17 @@ export async function runMcpServer(input: NodeJS.ReadableStream = process.stdin)
       /* a malformed line is dropped; the client's own timeout surfaces it */
     }
     // A client may call tools in parallel, and the printing tools patch the console, so one handler at a time; an overlapping patch could leak a print onto the wire.
-    if (message) queue = queue.then(() => handleMessage(message, mcpSend));
+    // A cancel prints nothing and must reach the call it names while that call still holds the queue.
+    if (message?.method === 'notifications/cancelled') void handleMessage(message, mcpSend);
+    else if (message) {
+      // Known to the cancel path from the moment it arrives, not only once its turn comes.
+      const controller = new AbortController();
+      if (message.id !== undefined && message.id !== null) inflight.set(inflightKey(message.id), controller);
+      queue = queue.then(() => handleMessage(message, mcpSend, controller));
+    }
   });
   // A closed stream ends the server, but the answers already queued are still owed to the client.
   lines.on('close', () => void queue.then(() => process.exit(0)));
-  const { promise } = Promise.withResolvers<void>();
-  await promise;
+  // Runs until the stream closes and the exit above fires. Promise.withResolvers is Node 22; the package supports 20.12.
+  await new Promise<void>(() => undefined);
 }

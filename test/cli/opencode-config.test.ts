@@ -1,5 +1,5 @@
-import { expect, test } from 'vitest';
-import { editOpencodePlugins } from '../../cli/opencode-config.ts';
+import {expect, test} from 'vitest';
+import {editOpencodePlugins} from '../../cli/opencode-config.ts';
 
 test.each(['', ' \n\t', '// keep\n'])('repair registers a plugin in blank JSONC: %j', (raw) => {
   const next = editOpencodePlugins(raw, () => false, '/plugins/tersio');
@@ -8,7 +8,8 @@ test.each(['', ' \n\t', '// keep\n'])('repair registers a plugin in blank JSONC:
 });
 
 test('repair keeps object plugins and comments while replacing RTK', () => {
-  const raw = '{"plugins":["rtk", /* keep */ {"name":"other","options":{"values":[1,2]}}, ["configured", {"enabled":true}], "third",]}';
+  const raw =
+    '{"plugins":["rtk", /* keep */ {"name":"other","options":{"values":[1,2]}}, ["configured", {"enabled":true}], "third",]}';
   const next = editOpencodePlugins(raw, (entry) => entry === 'rtk', '/plugins/tersio');
   expect(next).toContain('/* keep */');
   expect(next).toContain('{"name":"other","options":{"values":[1,2]}}');

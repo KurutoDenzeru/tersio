@@ -1,20 +1,21 @@
 // One owner per request: a `litellm` model is compressed locally only when the policy says `local`.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import {mkdirSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { expect, test, vi } from 'vitest';
+import {expect, test, vi} from 'vitest';
 
 // The mock must carry the real signature, so a changed gateway shape fails here.
-import type { SessionGateway, startSessionGateway } from '../../extensions/shared/headroom-session-gateway.ts';
+import type {SessionGateway, startSessionGateway} from '../../extensions/shared/headroom-session-gateway.ts';
+import headroomExtension from '../../extensions/headroom/index.ts';
+import type {LitellmCompression} from '../../extensions/shared/plugin-settings.ts';
+import {saveLitellmCompression} from '../../extensions/shared/plugin-settings.ts';
+import {resetSharedComboState} from '../../extensions/shared/session-state.ts';
+import {resetSessionGatewayPool} from '../../extensions/shared/headroom-gateway-pool.ts';
+import type {AgentModel, ExtensionApi, ExtensionCtx} from '../../extensions/shared/types.ts';
+import {setOmpHostPaths} from '../../extensions/shared/utils.ts';
+import {fakeExecutable, withHome} from '../helpers/env.ts';
 
 const gateway = vi.hoisted(() => ({ startSessionGateway: vi.fn<typeof startSessionGateway>() }));
 vi.mock('../../extensions/shared/headroom-session-gateway.ts', () => gateway);
-import headroomExtension from '../../extensions/headroom/index.ts';
-import type { LitellmCompression } from '../../extensions/shared/plugin-settings.ts';
-import { saveLitellmCompression } from '../../extensions/shared/plugin-settings.ts';
-import { resetSharedComboState } from '../../extensions/shared/session-state.ts';
-import type { AgentModel, ExtensionApi, ExtensionCtx } from '../../extensions/shared/types.ts';
-import { setOmpHostPaths } from '../../extensions/shared/utils.ts';
-import { fakeExecutable, withHome } from '../helpers/env.ts';
 
 const codex: AgentModel = {
   id: 'gpt-6.2-sol',
@@ -67,6 +68,7 @@ async function fixture(
     resetSharedComboState();
     saveLitellmCompression(host, policy);
     gateway.startSessionGateway.mockReset().mockResolvedValue({ ok: false, detail: 'test Headroom child unavailable' });
+    resetSessionGatewayPool();
     try {
       await run();
     } finally {
@@ -215,9 +217,7 @@ test('pi host: gateway and off policies skip litellm models with one notice', as
         const out = await h.emitPayload({ model: litellmChat.id, messages: [] });
         expect(out).toBeUndefined();
         expect(
-          h.notify.mock.calls.filter(([message]) =>
-            message.includes(`LiteLLM compression policy is ${policy}`),
-          ),
+          h.notify.mock.calls.filter(([message]) => message.includes(`LiteLLM compression policy is ${policy}`)),
         ).toHaveLength(1);
       },
       'pi',

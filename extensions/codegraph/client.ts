@@ -1,14 +1,14 @@
-import { type ChildProcess, fork } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import {type ChildProcess, fork} from 'node:child_process';
+import {existsSync} from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { resolveHostBinary } from '../shared/utils.ts';
-import { CODEGRAPH_WRITE_TOOLS, findRepoRoot, resolveCodeGraphLibrary } from './shared.ts';
-import type { HostScope } from '../shared/plugin-settings.ts';
-import { readCodegraphDefault, readCodegraphSync } from '../shared/plugin-settings.ts';
-import { clearWatcherStatus, readWatcherStatus, writeWatcherStatus } from './status-file.ts';
-import { installCodeGraphBundle } from './install.ts';
-import type { CodeGraphStats, CodeGraphStatus, ExploreResult } from './types.ts';
+import {fileURLToPath} from 'node:url';
+import {resolveHostBinary} from '../shared/utils.ts';
+import {CODEGRAPH_WRITE_TOOLS, findRepoRoot, resolveCodeGraphLibrary} from './shared.ts';
+import type {HostScope} from '../shared/plugin-settings.ts';
+import {readCodegraphDefault, readCodegraphSync} from '../shared/plugin-settings.ts';
+import {clearWatcherStatus, readWatcherStatus, writeWatcherStatus} from './status-file.ts';
+import {installCodeGraphBundle} from './install.ts';
+import type {CodeGraphStats, CodeGraphStatus, ExploreResult} from './types.ts';
 
 type Request =
   | { op: 'ensure' | 'status' | 'sync' | 'index' | 'stop'; root: string }
@@ -34,6 +34,9 @@ interface Worker {
 }
 
 let worker: Worker | undefined;
+
+/** Sessions using each repository's watcher. A subagent shares the process, so only the last one out stops it. */
+const holders = new Map<string, Set<object>>();
 
 interface Bootstrap {
   controller: AbortController;
@@ -218,15 +221,11 @@ function bootstrapRuntime(root: string, report?: (message: string) => void): Boo
  * bundle is already present, so the MCP tool and any future caller can make a missing install
  * their own problem instead of a dead end.
  */
-export async function ensureCodeGraphBundle(
-  root = process.cwd(),
-  report?: (message: string) => void,
-): Promise<void> {
+export async function ensureCodeGraphBundle(root = process.cwd(), report?: (message: string) => void): Promise<void> {
   const project = findRepoRoot(root);
   if (!project) throw new Error(`CodeGraph needs a git repository at or above ${root}; none found.`);
   if (resolveCodeGraphLibrary()) return;
-  if (process.env.PI_OFFLINE === '1')
-    throw new Error('PI_OFFLINE=1, so the CodeGraph bundle could not be fetched.');
+  if (process.env.PI_OFFLINE === '1') throw new Error('PI_OFFLINE=1, so the CodeGraph bundle could not be fetched.');
   if ((bootstrapRetryAfter.get(project) ?? 0) > Date.now())
     throw new Error('the last CodeGraph install attempt failed; try again in a minute.');
   const state = bootstrapRuntime(project, report);
@@ -236,9 +235,15 @@ export async function ensureCodeGraphBundle(
 export async function ensureInitializedAndWatching(
   root = process.cwd(),
   report?: (message: string) => void,
+  holder?: object,
 ): Promise<boolean> {
   const project = findRepoRoot(root);
   if (!project) return false;
+  if (holder) {
+    const held = holders.get(project) ?? new Set<object>();
+    held.add(holder);
+    holders.set(project, held);
+  }
   if (!resolveCodeGraphLibrary()) {
     if (
       process.env.PI_OFFLINE === '1' ||
@@ -283,8 +288,15 @@ export const indexCodeGraph = (root = process.cwd()): Promise<CodeGraphStats> =>
 export const exploreSymbol = (query: string, root = process.cwd()): Promise<ExploreResult> =>
   request({ op: 'explore', root, query });
 
-export async function stopWatching(root = process.cwd()): Promise<void> {
+/** Drops one hold and stops with the last one. Without a holder it stops at once. */
+export async function stopWatching(root = process.cwd(), holder?: object): Promise<void> {
   const project = findRepoRoot(root) ?? path.resolve(root);
+  if (holder) {
+    const held = holders.get(project);
+    held?.delete(holder);
+    if (held?.size) return;
+  }
+  holders.delete(project);
   bootstrap?.roots.delete(project);
   clearWatcherStatus(project);
   bootstrapStatusRoots.delete(project);
@@ -292,7 +304,14 @@ export async function stopWatching(root = process.cwd()): Promise<void> {
     bootstrap.controller.abort();
     await bootstrap.done;
   }
+  // A session that started during the wait owns the watcher now.
+  if (holders.has(project)) return;
   if (worker?.child.connected) await request({ op: 'stop', root });
+}
+
+/** Releases every repository this session held. */
+export async function releaseWatching(holder: object): Promise<void> {
+  for (const [project, held] of holders) if (held.has(holder)) await stopWatching(project, holder);
 }
 
 /** Close the worker process and wait for it to exit, so the bundle's node binary is no longer held open. */

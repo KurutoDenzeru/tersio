@@ -4,7 +4,14 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { DetectedHost } from './hosts.ts';
 import { hostExtensionsDir } from './hosts.ts';
-import { GENERATED_TREE_FILES, isObsoleteTreeFile, treeFileText, treeFilesFor } from './manifest.ts';
+import {
+  GENERATED_TREE_FILES,
+  isObsoleteTreeFile,
+  ownedRetiredFiles,
+  treeFileText,
+  treeFilesFor,
+  treeIdFor,
+} from './manifest.ts';
 import { isPluginHost } from '../extensions/shared/host-caps.ts';
 
 export interface HostTreeIssues {
@@ -51,15 +58,16 @@ export function checkHostTrees(hosts: DetectedHost[], pluginExtDir: string): Hos
   const unwritten: string[] = [];
   for (const host of hosts.filter((entry) => entry.installed)) {
     if (isPluginHost(host.id)) continue;
-    const treeId = host.id === 'omp' ? 'opencode' : host.id;
+    const treeId = treeIdFor(host.id);
     const base = host.id === 'omp' ? pluginExtDir : hostExtensionsDir(host.id);
+    const owned = ownedRetiredFiles(base);
     let onDisk = new Set(hostTreeFiles(base).filter((rel) => path.extname(rel) !== '.js'));
     // The dsh bundle mounts the whole package: only its own subpath is Tersio's to judge.
     if (treeId === 'dsh') onDisk = new Set([...onDisk].filter((rel) => rel.startsWith('dsh/')));
     const expected = new Set(treeFilesFor(treeId));
     const every = new Set([...onDisk, ...expected]);
     for (const rel of every) {
-      if (isObsoleteTreeFile(rel, treeId)) {
+      if (isObsoleteTreeFile(rel, treeId, owned)) {
         orphan.push(`${host.id}/${rel}`);
         continue;
       }
@@ -77,7 +85,7 @@ export function checkHostTrees(hosts: DetectedHost[], pluginExtDir: string): Hos
     // A file absent from disk and from the declaration cannot show in the pair loop.
     for (const rel of expected) {
       if (existsSync(path.join(base, ...rel.split('/')))) continue;
-      if (host.id === 'omp' && GENERATED_TREE_FILES[rel] !== undefined) continue;
+      if (GENERATED_TREE_FILES[rel] !== undefined) continue;
       unwritten.push(`${host.id}/${rel}`);
     }
   }

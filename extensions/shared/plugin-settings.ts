@@ -1,8 +1,8 @@
-// One settings file for every host; parse failure yields {} with per-caller defaults.
+// One settings file for every host; parse failure reads as {} with per-caller defaults, and every write refuses it.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { homeDir, tersioHome } from './utils.ts';
+import {homeDir, tersioHome} from './utils.ts';
 
 export const PLUGIN_NAME = '@krtclcdy/tersio';
 
@@ -91,7 +91,12 @@ export function readPluginSettings(): Record<string, unknown> {
   for (const [name, section] of Object.entries(fileHosts)) {
     const before = hosts[name];
     hosts[name] =
-      before && typeof before === 'object' && !Array.isArray(before) && section && typeof section === 'object' && !Array.isArray(section)
+      before &&
+      typeof before === 'object' &&
+      !Array.isArray(before) &&
+      section &&
+      typeof section === 'object' &&
+      !Array.isArray(section)
         ? { ...(before as Record<string, unknown>), ...(section as Record<string, unknown>) }
         : section;
   }
@@ -160,6 +165,10 @@ export function readCavemanDefault(host?: HostScope | null): string {
   return readStringDefault('cavemanDefault', CAVEMAN_MODES, host);
 }
 
+export function readTrim2Default(host: HostScope): boolean {
+  return hostDefaults(host).trim2Default === true;
+}
+
 export function readRtkDefault(host?: HostScope | null): boolean {
   const scoped = hostDefaults(host).rtkDefault;
   if (typeof scoped === 'boolean') return scoped;
@@ -217,7 +226,11 @@ export function effectiveLitellmCompression(): LitellmCompression {
  * into this file. Matches `writePluginSettings`, which also reads the file only.
  */
 function fileOnlySettings(): Record<string, unknown> {
-  return readSettingsFile() ?? {};
+  const stored = readSettingsFile();
+  if (stored) return stored;
+  // Unparseable is not empty: re-serializing {} here would erase every key the user had.
+  if (existsSync(tersioSettingsFile())) throw new Error(`${tersioSettingsFile()} is not a JSON object; fix or delete it`);
+  return {};
 }
 
 /** One host's section as this file stores it, without the merged legacy fallback. */
@@ -227,24 +240,52 @@ function fileHostSection(stored: Record<string, unknown>, host: HostScope): Reco
   return section && typeof section === 'object' && !Array.isArray(section) ? (section as Record<string, unknown>) : {};
 }
 
+/** Whole-file replace through a sibling temp file, so a concurrent reader never sees a half-written store. */
+function writeSettingsFile(requested: string, value: Record<string, unknown>): void {
+  // A symlinked store is written through; renaming over it would replace the link.
+  const file = existsSync(requested) ? realpathSync(requested) : requested;
+  mkdirSync(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  try {
+    // The replacement keeps the mode of the file it replaces, so a 0600 store is never widened; a new file takes the umask default.
+    const mode = statSync(file, { throwIfNoEntry: false })?.mode;
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, {
+      encoding: 'utf8',
+      ...(mode === undefined ? {} : { mode: mode & 0o777 }),
+    });
+    renameSync(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+/** Read fresh, change, replace atomically. Throws on a malformed file; a null result writes nothing. */
+export function updateSettings(
+  mutate: (stored: Record<string, unknown>) => Record<string, unknown> | null,
+): void {
+  // A clone: the parsed object is also this module's read cache.
+  const next = mutate(structuredClone(fileOnlySettings()));
+  if (next !== null) writeSettingsFile(tersioSettingsFile(), next);
+}
+
 /** Persist the policy for one host, or as the shared default when no host is named. */
 export function saveLitellmCompression(host: HostScope | null, value: LitellmCompression): boolean {
   const file = tersioSettingsFile();
   try {
-    mkdirSync(path.dirname(file), { recursive: true });
     const stored = fileOnlySettings();
     const next = host
       ? {
-        ...stored,
-        hosts: {
-          ...(stored.hosts as Record<string, unknown> | undefined),
-          // The file's own host section, never hostDefaults(): that one reads the merged stores,
-          // and a write must not copy legacy values in behind the user's back.
-          [host]: { ...fileHostSection(stored, host), litellmCompression: value },
-        },
-      }
+          ...stored,
+          hosts: {
+            ...(stored.hosts as Record<string, unknown> | undefined),
+            // The file's own host section, never hostDefaults(): that one reads the merged stores,
+            // and a write must not copy legacy values in behind the user's back.
+            [host]: { ...fileHostSection(stored, host), litellmCompression: value },
+          },
+        }
       : { ...stored, litellmCompression: value };
-    writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    writeSettingsFile(file, next);
     return true;
   } catch {
     return false;
@@ -266,8 +307,7 @@ export function saveLitellmGatewayEnabled(enabled: boolean): boolean {
 export function saveLitellmGatewaySetting(key: string, value: string | number | boolean): boolean {
   const file = tersioSettingsFile();
   try {
-    mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, `${JSON.stringify({ ...fileOnlySettings(), [key]: value }, null, 2)}\n`, 'utf8');
+    writeSettingsFile(file, { ...fileOnlySettings(), [key]: value });
     return true;
   } catch {
     return false;
@@ -299,7 +339,6 @@ export function readStatusVisible(host?: HostScope | null): boolean {
 export function saveStatusVisible(host: HostScope, visible: boolean): boolean {
   const file = tersioSettingsFile();
   try {
-    mkdirSync(path.dirname(file), { recursive: true });
     // The file's own values, never the merged store: a write must not snapshot legacy defaults.
     const stored = fileOnlySettings();
     const next = {
@@ -309,7 +348,7 @@ export function saveStatusVisible(host: HostScope, visible: boolean): boolean {
         [host]: { ...fileHostSection(stored, host), statusVisible: visible },
       },
     };
-    writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    writeSettingsFile(file, next);
     return true;
   } catch {
     return false;
@@ -343,7 +382,6 @@ export interface SavedModeState {
 export function saveModeState(host: HostScope, state: SavedModeState, writeHeadroom = false): boolean {
   const file = tersioSettingsFile();
   try {
-    mkdirSync(path.dirname(file), { recursive: true });
     // Same rule as the other writers: only this file's values are re-serialized.
     const stored = fileOnlySettings();
     const patch: Record<string, unknown> = {
@@ -365,7 +403,7 @@ export function saveModeState(host: HostScope, state: SavedModeState, writeHeadr
         [host]: { ...fileHostSection(stored, host), ...hostPatch },
       },
     };
-    writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    writeSettingsFile(file, next);
     return true;
   } catch {
     return false;
@@ -374,23 +412,25 @@ export function saveModeState(host: HostScope, state: SavedModeState, writeHeadr
 
 export function saveComboSetup(level: string, host?: HostScope | null): boolean {
   if (!(level in COMBO_MODE_DEFAULTS)) return false;
-  const file = tersioSettingsFile();
-  mkdirSync(path.dirname(file), { recursive: true });
   const patch = { comboDefault: level, ...COMBO_MODE_DEFAULTS[level as keyof typeof COMBO_MODE_DEFAULTS] };
-  // Only this file's values are re-serialized; the legacy store stays where it is.
-  const stored = fileOnlySettings();
-  // A host scope writes its own section, so this agent's preset never becomes every agent's.
-  const next = host
-    ? {
-      ...stored,
-      hosts: {
-        ...(stored.hosts as Record<string, unknown> | undefined),
-        [host]: { ...fileHostSection(stored, host), ...patch },
-      },
-    }
-    : { ...stored, ...patch };
-  writeFileSync(file, `${JSON.stringify({ ...next, comboSetupComplete: true }, null, 2)}\n`, 'utf8');
-  return true;
+  try {
+    // Only this file's values are re-serialized; the legacy store stays where it is.
+    const stored = fileOnlySettings();
+    // A host scope writes its own section, so this agent's preset never becomes every agent's.
+    const next = host
+      ? {
+          ...stored,
+          hosts: {
+            ...(stored.hosts as Record<string, unknown> | undefined),
+            [host]: { ...fileHostSection(stored, host), ...patch },
+          },
+        }
+      : { ...stored, ...patch };
+    writeSettingsFile(tersioSettingsFile(), { ...next, comboSetupComplete: true });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The agents that load the CodeGraph extension; one list for the CLI, the dashboard, MCP and the installer. */
@@ -401,9 +441,9 @@ export function supportsCodegraph(host: string): boolean {
 }
 
 /**
- * Codex loads no CodeGraph extension, but its edit-sync hook rides the same flag; DeepSeek Harness reaches
- * the search through the Tersio MCP tool its bundle mounts. Both answer the mode, so both see the prompt.
+ * Codex loads no CodeGraph extension, but its edit-sync hook rides the same flag; DeepSeek Harness and
+ * Claude Code reach the search through the Tersio MCP tool their bundle mounts. All answer the mode.
  */
 export function codegraphReachable(host: string): boolean {
-  return supportsCodegraph(host) || host === 'codex' || host === 'dsh';
+  return supportsCodegraph(host) || host === 'codex' || host === 'dsh' || host === 'claude';
 }

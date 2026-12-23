@@ -13,5 +13,5 @@
     "noEmitOnError": true
   },
   "include": ["**/*.ts"],
-  "exclude": ["node_modules", "dist", "test", "dashboard", "vitest.config.ts", "bench"]
+  "exclude": ["node_modules", "dist", "test", "dashboard", "vitest.config.ts", "bench/rtk.bench.ts"]
 }

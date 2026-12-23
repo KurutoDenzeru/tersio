@@ -1,78 +1,88 @@
 // cli/doctor.ts — installation health checks.
-import { execFileSync } from 'node:child_process';
-import { existsSync, promises as fs, readdirSync, statSync } from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {existsSync, promises as fs, readdirSync, statSync} from 'node:fs';
 import path from 'node:path';
 import {
-  args,
-  BUN_BIN_DIR,
-  dryRun,
-  execP,
-  fix,
-  HOME,
-  OMP_BIN,
-  PACKAGE_VERSION,
-  relTime,
-  shimCommand,
-  yes,
+    args,
+    BUN_BIN_DIR,
+    dryRun,
+    execP,
+    fix,
+    HOME,
+    OMP_BIN,
+    PACKAGE_VERSION,
+    relTime,
+    yes,
 } from './common.ts';
-import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion } from './codegraph-bundle.ts';
+import {CODEGRAPH_NPM_LATEST, installedCodegraphVersion} from './codegraph-bundle.ts';
 import {
-  CODEGRAPH_HOSTS,
-  effectiveLitellmCompression,
-  litellmGatewayWanted,
-  readCodegraphDefault,
-  readCodegraphSync,
+    CODEGRAPH_HOSTS,
+    effectiveLitellmCompression,
+    litellmGatewayWanted,
+    readCodegraphDefault,
+    readCodegraphSync,
+    readRtkDefault,
 } from '../extensions/shared/plugin-settings.ts';
-import { findRepoRoot } from '../extensions/codegraph/shared.ts';
-import { gatewayStatus, litellmGatewaySettings, validateGatewayConfig } from '../extensions/shared/litellm-runtime.ts';
-import type { DetectedHost } from './hosts.ts';
+import {findRepoRoot} from '../extensions/codegraph/shared.ts';
+import {gatewayStatus, litellmGatewaySettings, validateGatewayConfig} from '../extensions/shared/litellm-runtime.ts';
+import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
+import type {DetectedHost} from './hosts.ts';
 import {
-  detectHosts,
-  dshPackageDir,
-  hostAgentInfo,
-  hostExtensionsDir,
-  ompPackageDir,
-  pigPonytailPackageDir,
-  piPonytailPackageDir,
+    detectHosts,
+    dshPackageDir,
+    hostAgentInfo,
+    hostExtensionsDir,
+    ompPackageDir,
+    ompPackageLink,
+    pigPonytailPackageDir,
+    piPonytailPackageDir,
 } from './hosts.ts';
 import {
-  EXT_DIR,
-  GENERATED_TREE_FILES,
-  isObsoleteTreeFile,
-  PI_PONYTAIL_FILES,
-  PONYTAIL_BUNDLE_FILES,
-  PONYTAIL_VERSION,
-  TREE_PSTACK_FILES,
-  treeFilesFor,
-  treeFileText,
+    EXT_DIR,
+    GENERATED_TREE_FILES,
+    isObsoleteTreeFile,
+    ownedRetiredFiles,
+    PI_PONYTAIL_FILES,
+    PONYTAIL_BUNDLE_FILES,
+    PONYTAIL_VERSION,
+    TREE_PSTACK_FILES,
+    treeFilesFor,
+    treeFileText,
+    treeIdFor,
 } from './manifest.ts';
-import { askInteractiveChoice, askInteractiveConfirm, runInteractivePhase } from './interactive.ts';
-import { usageDbPath } from '../extensions/shared/usage-store.ts';
+import {askInteractiveChoice, askInteractiveConfirm, runInteractivePhase} from './interactive.ts';
+import {usageDbPath} from '../extensions/shared/usage-store.ts';
 
 import {
-  fileContains,
-  litellmRoleIds,
-  normalizeRtkVersion,
-  ompAgentDir,
-  piAgentDir,
-  pigAgentDir,
-  readTextIfExists,
-  resolveHeadroomBinary,
-  resolveHostBinary,
-  resolveRtkBinary,
-  RTK_RELEASE_API,
-  ruleBodyProblem,
+    fileContains,
+    litellmRoleIds,
+    normalizeRtkVersion,
+    ompAgentDir,
+    piAgentDir,
+    pigAgentDir,
+    readTextIfExists,
+    resolveHeadroomBinary,
+    resolveHostBinary,
+    resolveRtkBinary,
+    RTK_RELEASE_API,
+    ruleBodyProblem,
+    shimCommand,
 } from '../extensions/shared/utils.ts';
-import { sqliteScript, statsDbPath } from '../extensions/shared/agent-stats.ts';
-import { OMP_SUBAGENT_MARKER } from '../extensions/shared/session-state.ts';
-import { hostCap, isPluginHost } from '../extensions/shared/host-caps.ts';
-import { tersioMcpConfigured, tersioMcpFile, tersioMcpMissingPath, tersioMcpStale } from '../extensions/shared/mcp-config.ts';
+import {sqliteScript, statsDbPath} from '../extensions/shared/agent-stats.ts';
+import {OMP_SUBAGENT_MARKER} from '../extensions/shared/session-state.ts';
+import {hostCap, isPluginHost} from '../extensions/shared/host-caps.ts';
+import {
+    tersioMcpConfigured,
+    tersioMcpFile,
+    tersioMcpMissingPath,
+    tersioMcpStale,
+} from '../extensions/shared/mcp-config.ts';
 // One definition, in the module that runs the repairs, so the menu and the parser cannot drift.
-import type { FixRequest, FixTarget } from './doctor-fix.ts';
-import { serviceRunning, serviceState } from './doctor-fix.ts';
-import { readState } from '../extensions/shared/state.ts';
-import { CAVEMAN_PIN } from './upstream.ts';
-import { newerThan } from './update.ts';
+import type {FixRequest, FixTarget} from './doctor-fix.ts';
+import {serviceRunning, serviceState} from './doctor-fix.ts';
+import {readState} from '../extensions/shared/state.ts';
+import {CAVEMAN_PIN} from './upstream.ts';
+import {newerThan} from './update.ts';
 
 /** Bytes at the scale a transcript gap reads in: `5.6M`, not `5571992`. */
 function shortBytes(bytes: number): string {
@@ -118,6 +128,93 @@ function reportUnused(label: string, detail: string): void {
   console.log(`  —  ${label}: not installed ${detail}`);
 }
 
+const HEADROOM_SENTINEL = 'FATAL checkout failed order=8841';
+const LOOPBACK_HOSTS: Record<string, true> = { '127.0.0.1': true, localhost: true, '[::1]': true };
+
+/** BENCHMARK §9's payload: 200 log lines, one FATAL line that compression must keep. */
+function headroomEffectPayload(): string {
+  const lines = Array.from({ length: 200 }, (_, i) => {
+    const minute = String(i).padStart(2, '0');
+    const req = String(i).padStart(4, '0');
+    return (
+      `2026-11-03T10:${minute}:00Z INFO request_id=req-${req} user=u${i % 7} status=200 ` +
+      `latency_ms=${i % 120} path=/api/v1/items`
+    );
+  });
+  lines[67] = `2026-11-03T10:01:07Z ${HEADROOM_SENTINEL}`;
+  const content = `Keep the FATAL line.\n${lines.join('\n')}`;
+  return JSON.stringify({ model: 'gpt-4o', messages: [{ role: 'user', content }], config: {} });
+}
+
+type CompressAnswer = { before: number; after: number; messages: unknown[]; transforms: unknown[] };
+
+function compressAnswer(body: unknown): CompressAnswer | null {
+  if (typeof body !== 'object' || body === null) return null;
+  if (
+    !('tokens_before' in body) ||
+    !('tokens_after' in body) ||
+    !('messages' in body) ||
+    !('transforms_applied' in body)
+  )
+    return null;
+  const { tokens_before: before, tokens_after: after, messages, transforms_applied: transforms } = body;
+  if (
+    typeof before !== 'number' ||
+    typeof after !== 'number' ||
+    !Array.isArray(messages) ||
+    !Array.isArray(transforms)
+  )
+    return null;
+  return { before, after, messages, transforms };
+}
+
+type HeadroomEffect = { kind: 'ok' | 'fail'; detail: string } | { kind: 'skip'; reason: string };
+
+/**
+ * Compresses the §9 payload on a loopback headroom proxy. Only a readable answer can fail; anything else skips.
+ * The proxy records this call in its own request log, as it does every `/v1/compress`; it has no way to ask for an
+ * unrecorded one, so each `tersio doctor` run adds one entry to Headroom's history.
+ */
+async function headroomEffect(proxyUrl: string): Promise<HeadroomEffect> {
+  let target: URL;
+  try {
+    target = new URL('/v1/compress', proxyUrl);
+  } catch {
+    return { kind: 'skip', reason: `${proxyUrl} is not a URL` };
+  }
+  if (!Object.hasOwn(LOOPBACK_HOSTS, target.hostname))
+    return { kind: 'skip', reason: `${target.origin} is not loopback` };
+  let res: Response;
+  try {
+    res = await fetch(target, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: headroomEffectPayload(),
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    return { kind: 'skip', reason: `no answer from ${target.origin}` };
+  }
+  if (!res.ok) return { kind: 'skip', reason: `HTTP ${res.status} from ${target.pathname}` };
+  const answer = compressAnswer(await res.json().catch(() => null));
+  if (answer === null) return { kind: 'skip', reason: 'answer has no compress fields' };
+  const counts = `tokens ${answer.before}->${answer.after}`;
+  if (answer.after >= answer.before) return { kind: 'fail', detail: `${counts}, no drop` };
+  // Fewer tokens with no transform named is not compression Headroom claims to have done, so it cannot pass.
+  if (answer.transforms.length === 0) return { kind: 'fail', detail: `${counts}, no transform applied` };
+  if (!JSON.stringify(answer.messages).includes(HEADROOM_SENTINEL))
+    return { kind: 'fail', detail: `${counts}, sentinel line lost` };
+  const saved = Math.round((1 - answer.after / answer.before) * 100);
+  return { kind: 'ok', detail: `${counts} (-${saved}%), sentinel kept` };
+}
+
+/** The legacy installer hook at `<omp>/extensions/rtk.ts`, when Tersio's rtk hook is on for omp: both rewrite bash. */
+function duplicateRtkHook(ompDir: string | null, rtkOn: boolean): string | null {
+  if (ompDir === null || !rtkOn) return null;
+  const legacy = path.join(ompDir, 'extensions', 'rtk.ts');
+  return existsSync(legacy) ? legacy : null;
+}
+
 // Session defaults come from tersio's store; naming the source keeps a harness from reading as a second default.
 
 async function runDoctor(recheck = false): Promise<DoctorSummary> {
@@ -132,6 +229,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   // One source for the installed plugin path, so the doctor follows a package rename.
   const ompDir = ompAgentDir();
   const tersioPluginDir = ompDir ? ompPackageDir() : path.dirname(EXT_DIR);
+  const ompLink = ompDir ? ompPackageLink() : null;
 
   // Ponytail rides inside this tree: one vendored copy, and the fork ships index.ts while an older package holds index.js.
   const ponytailIndex =
@@ -178,9 +276,10 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     host.id === 'omp' ? path.join(tersioPluginDir, 'extensions') : hostExtensionsDir(host.id);
   // Only an install this build recognises is compared; a partial tree is debris, and the host row already names the command that clears it.
   for (const host of hosts.filter((h) => h.installed)) {
-    if (isPluginHost(host.id)) continue;
-    const treeId = host.id === 'omp' ? 'opencode' : host.id;
+    if (isPluginHost(host.id) || (host.id === 'omp' && ompLink !== null)) continue;
+    const treeId = treeIdFor(host.id);
     const base = treeBaseFor(host);
+    const owned = ownedRetiredFiles(base);
     let onDisk = new Set(hostTreeFiles(base).filter((rel) => path.extname(rel) !== '.js'));
     // The dsh bundle is the whole tersio package: only its own subpath is Tersio's to judge, so the package's other files (the OpenCode entry, the mode trees) never read as debris.
     if (treeId === 'dsh') onDisk = new Set([...onDisk].filter((rel) => rel.startsWith('dsh/')));
@@ -191,7 +290,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       const reference = treeFileText(rel);
       const at = path.join(base, ...rel.split('/'));
       // One debris definition for detection and repair, so a row can only name what a repair removes.
-      if (isObsoleteTreeFile(rel, treeId)) treeOrphan.push(`${host.id}/${rel}`);
+      if (isObsoleteTreeFile(rel, treeId, owned)) treeOrphan.push(`${host.id}/${rel}`);
       else if (!expected.has(rel)) continue;
       else if (!onDisk.has(rel)) treeMissing.push(`${host.id}/${rel}`);
       // No reference means this build dropped the entry: debris, not a mismatch.
@@ -207,12 +306,12 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const unwrittenTreeFiles = async (): Promise<string[]> => {
     const out: string[] = [];
     for (const host of hosts.filter((h) => h.installed)) {
-      if (isPluginHost(host.id)) continue;
-      const treeId = host.id === 'omp' ? 'opencode' : host.id;
+      if (isPluginHost(host.id) || (host.id === 'omp' && ompLink !== null)) continue;
+      const treeId = treeIdFor(host.id);
       const base = treeBaseFor(host);
       for (const rel of treeFilesFor(treeId)) {
         if (existsSync(path.join(base, ...rel.split('/')))) continue;
-        if (host.id === 'omp' && GENERATED_TREE_FILES[rel] !== undefined) continue;
+        if (GENERATED_TREE_FILES[rel] !== undefined) continue;
         out.push(`${host.id}/${rel}`);
       }
     }
@@ -305,20 +404,21 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
 
   // Success rows stay quiet (no path echoes); failures print the expected path or fix so they stay actionable.
   const tally = { ok: 0, missing: 0, warn: 0 };
-  let manualWarnings = 0;
+  let manualRows = 0;
   const warnings: Array<{ label: string; detail: string }> = [];
-  function check(label: string, ok: boolean, detail = ''): void {
+  function check(label: string, ok: boolean, detail = '', manual = false): void {
     if (ok) {
       tally.ok++;
       console.log(`  ✅ ${label}: ok${detail ? ` ${detail}` : ''}`);
     } else {
       tally.missing++;
+      if (manual) manualRows++;
       console.log(`  ❌ ${label}: MISSING${detail ? ` ${detail}` : ''}`);
     }
   }
   function warnLine(label: string, detail: string, manual = false): void {
     tally.warn++;
-    if (manual) manualWarnings++;
+    if (manual) manualRows++;
     warnings.push({ label, detail });
   }
   function flushWarnings(): void {
@@ -464,10 +564,23 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const rtkUrl = process.env.TERSIO_RTK_URL || RTK_RELEASE_API;
   const rtkGap = await latestGap(rtkUrl, normalizeRtkVersion(rtkVersion ?? undefined), 'tag_name');
   if (rtkGap) console.log(`  —  RTK version: ${rtkGap} · update it with rtk's own installer`);
-  // Headroom is the user's own opt-in install, so only its binary is reported here.
+  // Tersio's rtk hook and the legacy installer hook both rewrite bash for omp.
+  const legacyRtk = duplicateRtkHook(ompDir, readRtkDefault('omp'));
+  if (legacyRtk !== null)
+    warnLine(
+      'rtk-duplicate-hook',
+      `${legacyRtk}: Tersio's rtk hook already rewrites bash — run: tersio doctor --fix rtk (or remove the file)`,
+      true,
+    );
+  // Headroom is the user's own opt-in install; its binary and compression are checked here.
   const headroomVersion = headroomVersionRaw?.match(/version\s+(\S+)/)?.[1] ?? headroomVersionRaw ?? '';
-  if (headroomBin !== null) check('Headroom binary', true, headroomVersion);
-  else console.log('  —  Headroom: not installed · optional: pip install "headroom-ai[all]", then /headroom on');
+  if (headroomBin !== null) {
+    check('Headroom binary', true, headroomVersion);
+    // No fixer changes a compression result: a failure here is manual, not repairable.
+    const effect = await headroomEffect(headroomProxyUrl());
+    if (effect.kind === 'skip') console.log(`  —  headroom-effect: skipped: ${effect.reason}`);
+    else check('headroom-effect', effect.kind === 'ok', effect.detail, true);
+  } else console.log('  —  Headroom: not installed · optional: pip install "headroom-ai[all]", then /headroom on');
   // Who compresses a litellm model. Native models are never part of this decision.
   const litellmPolicy = effectiveLitellmCompression();
   // The probe phase already read config.yml, and it guards the profile the same way.
@@ -483,7 +596,11 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       'LiteLLM compression',
       true,
       `policy ${litellmPolicy} · litellm roles: ${
-        litellmRoles === null ? 'unknown (no readable scalar role)' : litellmRoles.length ? litellmRoles.join(', ') : 'none'
+        litellmRoles === null
+          ? 'unknown (no readable scalar role)'
+          : litellmRoles.length
+            ? litellmRoles.join(', ')
+            : 'none'
       }`,
     );
   // A policy this file cannot verify is the state a boolean would hide.
@@ -510,7 +627,11 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     const stackState = `${stack.gatewayUp ? 'up' : 'down'} proxy / ${stack.compressorUp ? 'up' : 'down'} compressor`;
     if (gatewaySettings.enabled) {
       if (!gatewayConfigured) {
-        check('LiteLLM gateway', false, `enabled, but the config is missing at ${gatewaySettings.configFile} — run: tersio litellm init`);
+        check(
+          'LiteLLM gateway',
+          false,
+          `enabled, but the config is missing at ${gatewaySettings.configFile} — run: tersio litellm init`,
+        );
       } else if (stackUp) {
         check('LiteLLM gateway', true, stackState);
       } else if (litellmPolicy !== 'gateway') {
@@ -524,17 +645,30 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         );
       } else {
         // `start` refuses a half-up stack until the leftover process is gone, so name that first.
-        check('LiteLLM gateway', false, `${stackState} — stop it, then start: tersio litellm stop && tersio litellm start`);
+        check(
+          'LiteLLM gateway',
+          false,
+          `${stackState} — stop it, then start: tersio litellm stop && tersio litellm start`,
+        );
       }
     } else if (!stack.gatewayUp && !stack.compressorUp) {
       // Only both down is "nothing listening": one answering half is a partial stack, reported below.
       // Under the gateway policy this is not optional: nothing answers, so those models fail.
       if (litellmGatewayWanted())
-        warnLine('LiteLLM gateway', `stopped, nothing listening (${stackState}) while the policy is gateway — litellm models fail closed; run: tersio litellm enable`, true);
-      else console.log(`  —  LiteLLM gateway: stopped, nothing listening (${stackState}) · optional: tersio litellm enable`);
+        warnLine(
+          'LiteLLM gateway',
+          `stopped, nothing listening (${stackState}) while the policy is gateway — litellm models fail closed; run: tersio litellm enable`,
+          true,
+        );
+      else
+        console.log(
+          `  —  LiteLLM gateway: stopped, nothing listening (${stackState}) · optional: tersio litellm enable`,
+        );
     } else {
       // A stack answering while disabled was started by hand; the flag is what disagrees.
-      console.log(`  —  LiteLLM gateway: disabled, but something answers (${stackState}) · tersio litellm enable, or stop it`);
+      console.log(
+        `  —  LiteLLM gateway: disabled, but something answers (${stackState}) · tersio litellm enable, or stop it`,
+      );
     }
   }
   // CodeGraph is on by default, so a missing bundle is a warning: the index it builds is the feature.
@@ -559,6 +693,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     ? `(updated ${relTime(Date.now() - ponytailMtime.mtimeMs)} · ${absDate(ponytailMtime.mtimeMs)})`
     : '';
   if (ompDir) check('Ponytail', ponytailPkgText !== null, [PONYTAIL_VERSION, ponytailAge].filter(Boolean).join(' '));
+  if (ompLink) check('OMP plugin link', true, `linked to ${ompLink} — per-host file checks skip omp`);
   if (ponytailStale.length > 0) {
     warnLine(
       'Ponytail per-host bodies',
@@ -566,11 +701,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         `${ponytailStale.length > 6 ? ` +${ponytailStale.length - 6} more` : ''} — run: tersio install --host <host>`,
     );
   }
-  // Offline-safe: the registry call is best-effort, and silence means no row rather than a stale one.
-  const ponytailUrl = process.env.TERSIO_PONYTAIL_URL || 'https://registry.npmjs.org/@dietrichgebert/ponytail/latest';
-  const ponytailVersionGap = await latestGap(ponytailUrl, PONYTAIL_VERSION, 'version');
-  if (ponytailVersionGap)
-    warnLine('Ponytail version', `${ponytailVersionGap} — run: tersio update --apply-update --yes`);
 
   // A count of pairs compared cannot show a file that is absent from disk and absent from the declaration, so assert every declared file landed.
   const unwritten = await unwrittenTreeFiles();
@@ -612,7 +742,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   console.log(`\n  Summary: ${total} checks — ✅ ${tally.ok} ok, ⚠️ ${tally.warn} warn, ❌ ${tally.missing} missing`);
 
   const scoped = !recheck && fix ? fixScope() : null;
-  const repairable = tally.missing + tally.warn - manualWarnings;
+  const repairable = tally.missing + tally.warn - manualRows;
   if (!recheck && (scoped !== null || (repairable > 0 && (fix || dryRun)))) {
     await runDoctorFix(tally, scoped);
   } else if (!recheck && repairable > 0) {
@@ -659,7 +789,7 @@ function ompBinary(): string | null {
 async function latestGap(url: string, local: string, key: 'version' | 'tag_name'): Promise<string | null> {
   if (!local) return null;
   try {
-    // Advisory, with a short budget; `TERSIO_RTK_URL` and `TERSIO_PONYTAIL_URL` point these at a stub.
+    // Advisory, with a short budget; `TERSIO_RTK_URL` points this at a stub.
     const res = await fetch(url, { signal: AbortSignal.timeout(2500), headers: { accept: 'application/json' } });
     const remote = normalizeRtkVersion(((await res.json()) as Record<string, string | undefined>)[key]);
     return remote && remote !== local ? `${local} installed, ${remote} is the latest` : null;
@@ -830,4 +960,4 @@ function statsIndexLag(): string | null {
 function section(name: string): void {
   console.log(`\n${name}`);
 }
-export { runDoctor };
+export { duplicateRtkHook, headroomEffect, runDoctor };

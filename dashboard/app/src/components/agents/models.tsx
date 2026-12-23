@@ -21,6 +21,7 @@ import { TopUsedCards, type TopUsedEntry } from "./top-hero"
 import {
   PALETTE,
   coverageNote,
+  bucketWord,
   fmt,
   fmtMs,
   fmtShort,
@@ -46,13 +47,6 @@ const OTHER_COLOR = "var(--dim)"
 /** One row identity: a model can appear under several providers, so both name the row. */
 function modelKey(row: { key: string; provider: string }): string {
   return `${row.key}\u0000${row.provider}`
-}
-
-/** The bucket reads as a word, so a chart description can name it. */
-function bucketWord(bucketMs: number): string {
-  if (bucketMs < 3_600_000) return "5 minutes"
-  if (bucketMs < 86_400_000) return "hour"
-  return "day"
 }
 
 interface ModelSeries {

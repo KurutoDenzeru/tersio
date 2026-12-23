@@ -1,6 +1,12 @@
-import { describe, expect, test } from "vitest"
-import { agentModeRows, defaultPositions, edgeLit, pipelineGraph, storedPositionsVersion } from "../src/components/agents/pipeline-model"
-import type { ModeState } from "../src/components/agents/shell"
+import {describe, expect, test} from "vitest"
+import {
+    agentModeRows,
+    defaultPositions,
+    edgeLit,
+    pipelineGraph,
+    storedPositionsVersion,
+} from "../src/components/agents/pipeline-model"
+import type {ModeState} from "../src/components/agents/shell"
 
 const modes: ModeState = {
   comboDefault: "off",
@@ -52,9 +58,14 @@ describe("Quick start graph", () => {
   })
 
   test("stored layouts older than the bands fall back to the default", () => {
-    expect(storedPositionsVersion({ layout: 1, boxes: { prompt: { x: 8, y: 8, w: 224, h: 72 } } })).toEqual({})
     expect(
-      storedPositionsVersion({ layout: 3, boxes: { prompt: { x: 8, y: 8, w: 224, h: 72 }, bad: "x" } }),
+      storedPositionsVersion({ layout: 1, boxes: { prompt: { x: 8, y: 8, w: 224, h: 72 } } }),
+    ).toEqual({})
+    expect(
+      storedPositionsVersion({
+        layout: 3,
+        boxes: { prompt: { x: 8, y: 8, w: 224, h: 72 }, bad: "x" },
+      }),
     ).toEqual({ prompt: { x: 8, y: 8, w: 224, h: 72 } })
   })
 })
@@ -65,21 +76,32 @@ test("shows the saved OMP Headroom default as a session-only gateway", () => {
     expect(omp).toMatchObject({
       label: "on; session only",
       on: true,
-      title: expect.stringContaining("Saved default: on. When enabled, a new OMP session uses a session-only transport"),
+      title: expect.stringContaining(
+        "Saved default: on. When enabled, a new OMP session uses a session-only transport",
+      ),
     })
     expect(omp?.title).toContain("existing OMP proxy routes may still send traffic")
-    expect(omp?.title).toContain("Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it")
+    expect(omp?.title).toContain(
+      "Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it",
+    )
   }
-  expect(agentModeRows("pi", configured, true).find((row) => row.key === "headroom")).toMatchObject({
-    label: "on",
-    on: true,
-  })
-  expect(agentModeRows("omp", { ...configured, hosts: { omp: { headroomDefault: "off" } } }).find((row) => row.key === "headroom"))
-    .toMatchObject({ label: "off", on: false, title: expect.stringContaining("Saved default: off") })
-  expect(agentModeRows("omp", { ...modes, hosts: { omp: { headroomDefault: "on" } } }).find((row) => row.key === "headroom"))
-    .toMatchObject({ label: "on; session only", on: true })
+  expect(agentModeRows("pi", configured, true).find((row) => row.key === "headroom")).toMatchObject(
+    {
+      label: "on",
+      on: true,
+    },
+  )
+  expect(
+    agentModeRows("omp", { ...configured, hosts: { omp: { headroomDefault: "off" } } }).find(
+      (row) => row.key === "headroom",
+    ),
+  ).toMatchObject({ label: "off", on: false, title: expect.stringContaining("Saved default: off") })
+  expect(
+    agentModeRows("omp", { ...modes, hosts: { omp: { headroomDefault: "on" } } }).find(
+      (row) => row.key === "headroom",
+    ),
+  ).toMatchObject({ label: "on; session only", on: true })
 })
-
 
 test("shows CodeGraph as unavailable only for hosts without its extension", () => {
   const modes: ModeState = {

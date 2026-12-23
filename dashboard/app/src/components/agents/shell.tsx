@@ -1,38 +1,36 @@
 // The shell: a glass topbar (brand, mode banner, range, theme) over a page-jumping rail whose footer holds Settings.
-import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from "react"
-import { cn } from "cn"
+import {Fragment, type ReactNode, useCallback, useEffect, useRef, useState} from "react"
+import {cn} from "cn"
 import {
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarGroupLabel,
-  SidebarHeader,
-  SidebarInset,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarProvider,
-  SidebarRail,
-  SidebarTrigger,
-  useSidebar,
+    Sidebar,
+    SidebarContent,
+    SidebarFooter,
+    SidebarGroup,
+    SidebarGroupContent,
+    SidebarGroupLabel,
+    SidebarHeader,
+    SidebarInset,
+    SidebarMenu,
+    SidebarMenuButton,
+    SidebarMenuItem,
+    SidebarProvider,
+    SidebarRail,
+    SidebarTrigger,
+    useSidebar,
 } from "@/components/ui/sidebar"
-import { Badge } from "@/components/ui/badge"
-import { Segmented } from "@/components/charts"
-import { Icon } from "@/components/icon"
-import { SocialLinks } from "@/components/brand"
-import { useTheme } from "@/components/theme-provider"
-import type { AgentRange } from "@/lib/data"
-import { AGENT_RANGES, isFileExport } from "@/lib/data"
-import { useDevMode } from "@/lib/dev-mode"
-import { useIsMobile } from "@/hooks/use-mobile"
-import type { SectionId } from "./nav"
-import { NAV, NAV_ITEMS } from "./nav"
-import { OMP_SESSION_ONLY_DISCLOSURE } from "./pipeline-model"
+import {Badge} from "@/components/ui/badge"
+import {Segmented} from "@/components/charts"
+import {Icon} from "@/components/icon"
+import {SocialLinks} from "@/components/brand"
+import {useTheme} from "@/components/theme-provider"
+import type {AgentRange} from "@/lib/data"
+import {AGENT_RANGES, isFileExport} from "@/lib/data"
+import {useDevMode} from "@/lib/dev-mode"
+import {useIsMobile} from "@/hooks/use-mobile"
+import type {SectionId} from "./nav"
+import {NAV, NAV_ITEMS} from "./nav"
+import {OMP_SESSION_ONLY_DISCLOSURE} from "./pipeline-model"
 import brandLogo from "@/assets/brand.webp"
-
-export const DEFAULT_RANGE: AgentRange = "24h"
 
 /** The rail's drag handle; browser storage bridges a reload, tersio settings bridge a new port. */
 const SIDEBAR_WIDTH_KEY = "tersio-sidebar-width"
@@ -202,7 +200,9 @@ export function ModeBanner({
       )}
     >
       <span className="shrink-0 text-[13px]">🧩</span>
-      <span className={cn("shrink-0", on ? "font-semibold text-ink" : "text-dim")}>DEFAULTS {label}:</span>
+      <span className={cn("shrink-0", on ? "font-semibold text-ink" : "text-dim")}>
+        DEFAULTS {label}:
+      </span>
       {/* The modes ride a marquee: shown from `sm` up, scrolling only when the row outgrows the bar.
           Reduced motion freezes the row, and the button's title still names every mode. */}
       <span
@@ -391,7 +391,7 @@ export function AppSidebar({
                 className={cn(
                   "pb-1",
                   groupIndex > 0 &&
-                  "group-data-[collapsible=icon]:mt-2 group-data-[collapsible=icon]:border-t group-data-[collapsible=icon]:border-line group-data-[collapsible=icon]:pt-2",
+                    "group-data-[collapsible=icon]:mt-2 group-data-[collapsible=icon]:border-t group-data-[collapsible=icon]:border-line group-data-[collapsible=icon]:pt-2",
                 )}
               >
                 <SidebarGroupLabel className="h-7 px-2 pt-3 pb-1 text-[11px] font-bold uppercase tracking-wider text-ink/75">
@@ -405,9 +405,7 @@ export function AppSidebar({
                         <SidebarMenuItem key={item.id}>
                           <SidebarMenuButton
                             isActive={!dimmed && section === item.id}
-                            tooltip={
-                              dimmed ? `${item.label} — waiting for agent data` : item.label
-                            }
+                            tooltip={dimmed ? `${item.label} — waiting for agent data` : item.label}
                             disabled={dimmed}
                             onClick={() => {
                               if (!dimmed) onSection(item.id)

@@ -293,10 +293,11 @@ function buildRequestColumns(money: (v: number) => string): Array<Column<AgentRe
     {
       key: "baseline",
       header: "Without cache reads",
-      title: "API-equivalent cost with cached input billed at the full input rate; output and cache writes are unchanged",
+      title:
+        "API-equivalent cost with cached input billed at the full input rate; output and cache writes are unchanged",
       align: "right",
       sort: (row) => row.unoptimizedCost ?? -1,
-      render: (row) => row.unoptimizedCost == null ? "n/a" : money(row.unoptimizedCost),
+      render: (row) => (row.unoptimizedCost == null ? "n/a" : money(row.unoptimizedCost)),
     },
     {
       key: "cost",
@@ -312,12 +313,17 @@ function buildRequestColumns(money: (v: number) => string): Array<Column<AgentRe
       title: "Cache-read savings only. Per-request Headroom savings are not recorded.",
       align: "right",
       sort: (row) => row.savedCost ?? -1,
-      render: (row) => row.savedCost == null || row.unoptimizedCost == null ? "n/a" : (
-        <span className="mono whitespace-nowrap">
-          {money(row.savedCost)}{" "}
-          <span className="text-dim">({pct(row.unoptimizedCost > 0 ? row.savedCost / row.unoptimizedCost : 0, 1)})</span>
-        </span>
-      ),
+      render: (row) =>
+        row.savedCost == null || row.unoptimizedCost == null ? (
+          "n/a"
+        ) : (
+          <span className="mono whitespace-nowrap">
+            {money(row.savedCost)}{" "}
+            <span className="text-dim">
+              ({pct(row.unoptimizedCost > 0 ? row.savedCost / row.unoptimizedCost : 0, 1)})
+            </span>
+          </span>
+        ),
     },
     {
       key: "duration",

@@ -1,17 +1,25 @@
 // Totals check back against the shared EcoLogits port.
-import { expect, test } from 'vitest';
-import { createRequire } from 'node:module';
-import { readFileSync, readdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import {expect, test} from 'vitest';
+import {createRequire} from 'node:module';
+import {readdirSync, readFileSync} from 'node:fs';
+import {homedir} from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {fileURLToPath} from 'node:url';
 
-import { carbonReportForAgents } from '../../dashboard/app/src/lib/carbon.ts';
-import { displayModel, errorRateTone, hostOfSession, relDay, snapshotGroup, vendorOf } from '../../dashboard/app/src/lib/format.ts';
-import { graphOf, graphWeeks, streaksOf, stripOf } from '../../dashboard/app/src/lib/graph.ts';
-import { requestDetailJson } from '../../dashboard/app/src/components/request-drawer.tsx';
-import type { AgentOverall, AgentRow, AgentStats, RecentRequestRow } from '../../dashboard/app/src/lib/data.ts';
-import { footprintFor } from '../../extensions/shared/carbon.ts';
+import {carbonReportForAgents} from '../../dashboard/app/src/lib/carbon.ts';
+import {
+    displayModel,
+    errorRateTone,
+    fmtElapsed,
+    fmtShort,
+    hostOfSession,
+    relDay,
+    snapshotGroup,
+    vendorOf,
+} from '../../dashboard/app/src/lib/format.ts';
+import {graphOf, graphWeeks, streaksOf, stripOf} from '../../dashboard/app/src/lib/graph.ts';
+import type {AgentOverall, AgentRow, AgentStats} from '../../dashboard/app/src/lib/data.ts';
+import {footprintFor} from '../../extensions/shared/carbon.ts';
 
 const MIX: AgentOverall = {
   input: 9000,
@@ -196,6 +204,11 @@ test('an error rate picks its tone on the omp stats thresholds', () => {
   expect(errorRateTone(0.5)).toBe('bad');
 });
 
+test('short counts and elapsed spans carry into the next unit instead of printing 1000 or 60', () => {
+  expect([999, 999.6, 1500, 999_999, 999_960_000, 1e12, -5000].map(fmtShort)).toEqual(['999', '1.0K', '1.5K', '1.0M', '1.0B', '1.0T', '-5000']);
+  expect([840, 999.6, 59_949, 59_960, 90_000, 119_700, 3_599_800, 3_660_000].map(fmtElapsed)).toEqual(['840ms', '1.0s', '59.9s', '1m', '1m 30s', '2m', '1h', '1h 1m']);
+});
+
 // The host mark reads the agent from the transcript path; a wrong omp path drew the pi logo on every OMP row.
 const root = path.join(homedir(), '.omp', 'agent', 'sessions');
 
@@ -288,39 +301,6 @@ test('the icon registry lists every lucide name the app asks for', () => {
     .filter(({ name }) => toPascal(name) in icons && !registry.has(toPascal(name)))
     .map(({ file, name }) => `${file}: "${name}" -> ${toPascal(name)} missing from the registry`);
   expect(missing, missing.join('\n')).toEqual([]);
-});
-
-const ROW: RecentRequestRow = {
-  m: 'opencode/github-copilot/claude-haiku-4.5',
-  i: 2575,
-  o: 140,
-  t: 1790849074029,
-  d: 3238,
-  h: 'opencode',
-  cr: 128,
-  est: 0,
-  st: 'completed',
-  id: 'msg_be5f66639001FzeXG2XfsYp946',
-};
-
-test('request detail carries the recorded fields and nothing invented', () => {
-  const detail = requestDetailJson(ROW);
-  expect(detail).toMatchObject({
-    id: 'msg_be5f66639001FzeXG2XfsYp946',
-    model: 'Anthropic - Claude - Haiku-4.5',
-    modelKey: 'opencode/github-copilot/claude-haiku-4.5',
-    vendor: 'Anthropic',
-    agent: 'opencode',
-    status: 'completed',
-    inputTokens: 2575,
-    outputTokens: 140,
-    cacheReadTokens: 128,
-    cacheWriteTokens: 0,
-    elapsedMs: 3238,
-  });
-  expect(detail).not.toHaveProperty('requestID');
-  expect(detail).not.toHaveProperty('headers');
-  expect(typeof detail.time).toBe('string');
 });
 
 // The share grid spans the whole range window: from the Sunday on or before its start to the day the server ran.
@@ -550,11 +530,7 @@ const dayMs = 86_400_000;
 const daysAgo = (days: number): number => Date.now() - days * dayMs;
 
 test('a snapshot age reads as days, weeks, months, then years', () => {
-  expect([relDay(daysAgo(0)), relDay(daysAgo(1)), relDay(daysAgo(4))]).toEqual([
-    'today',
-    'yesterday',
-    '4 days ago',
-  ]);
+  expect([relDay(daysAgo(0)), relDay(daysAgo(1)), relDay(daysAgo(4))]).toEqual(['today', 'yesterday', '4 days ago']);
   // 13 days rounds to two weeks; a fortnight reading "a week ago" would be worse than either.
   expect([relDay(daysAgo(7)), relDay(daysAgo(13)), relDay(daysAgo(29))]).toEqual([
     'a week ago',
@@ -580,10 +556,7 @@ test('a snapshot age lands in one bucket, and a year bucket names its year', () 
     'Yesterday',
     'This week',
   ]);
-  expect([snapshotGroup(daysAgo(10)), snapshotGroup(daysAgo(100))]).toEqual([
-    'This month',
-    'This year',
-  ]);
+  expect([snapshotGroup(daysAgo(10)), snapshotGroup(daysAgo(100))]).toEqual(['This month', 'This year']);
   // Past a year the bucket is the year itself, so two old years never share a heading.
   expect(snapshotGroup(daysAgo(800))).toBe(String(new Date(daysAgo(800)).getFullYear()));
 });

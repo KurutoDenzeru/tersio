@@ -1,47 +1,54 @@
-import { existsSync, promises as fs } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import os from 'node:os';
+import {existsSync, promises as fs} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import path from 'node:path';
 import {
-  dryRun,
-  getOmpAgentDir,
-  getOmpPluginsDir,
-  HOME,
-  NPM_BIN,
-  PACKAGE_NAME,
-  PACKAGE_VERSION,
-  readPluginsPackage,
-  removeExtensionFromConfig,
-  shimCommand,
-  verbose,
+    dryRun,
+    getOmpAgentDir,
+    getOmpPluginsDir,
+    HOME,
+    NPM_BIN,
+    PACKAGE_NAME,
+    PACKAGE_VERSION,
+    readPluginsPackage,
+    removeExtensionFromConfig,
+    shortError,
+    verbose,
 } from './common.ts';
-import { execNetwork, sayTagged } from './interactive.ts';
-import { wireRtk } from './rtk-wiring.ts';
-import { ensureHeadroomRuntime } from '../extensions/shared/headroom-runtime.ts';
-import { HEADROOM_INSTALL_HINT } from '../extensions/headroom/index.ts';
+import {execNetwork, sayTagged} from './interactive.ts';
+import {wireRtk} from './rtk-wiring.ts';
+import {ensureHeadroomRuntime} from '../extensions/shared/headroom-runtime.ts';
+import {routedHeadroomUpstreams} from '../extensions/shared/headroom-routes.ts';
+import {HEADROOM_INSTALL_HINT} from '../extensions/headroom/index.ts';
 import {
-  readTextIfExists,
-  ompAgentDir,
-  resolveHeadroomBinary,
-  resolveHostBinary,
-  resolveRtkBinary,
-  RTK_INSTALL_DOCS,
+    ompAgentDir,
+    readTextIfExists,
+    resolveHeadroomBinary,
+    resolveHostBinary,
+    resolveRtkBinary,
+    RTK_INSTALL_DOCS,
+    shimCommand,
 } from '../extensions/shared/utils.ts';
-import { headroomProxyUrl } from '../extensions/shared/headroom-proxy.ts';
-import { runLatestUpdate } from './update.ts';
+import {headroomProxyUrl, hostHasStaticProxyRoutes} from '../extensions/shared/headroom-proxy.ts';
+import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
+import {runLatestUpdate} from './update.ts';
 import {
-  isObsoleteTreeFile,
-  OPENCODE_ENTRY,
-  PONYTAIL_PKG,
-  syncPluginManifest,
-  syncTreeFiles,
-  TREE_FILES,
-  treeFilesFor,
+    dropEmptyDirs,
+    isObsoleteTreeFile,
+    OPENCODE_ENTRY,
+    dropSeparatePonytail,
+    ownedRetiredFiles,
+    PONYTAIL_PKG,
+    syncPluginManifest,
+    syncTreeFiles,
+    TREE_FILES,
+    treeFilesFor,
 } from './manifest.ts';
-import { detectHosts, hostExtensionsDir } from './hosts.ts';
-import { opencodeConfigDir } from '../extensions/shared/host-caps.ts';
-import { editOpencodePlugins } from './opencode-config.ts';
-import { repointTersioMcp, tersioMcpHosts, tersioMcpStale } from '../extensions/shared/mcp-config.ts';
+import {detectHosts, hostExtensionsDir, ompPackageLink} from './hosts.ts';
+import {opencodeConfigDir} from '../extensions/shared/host-caps.ts';
+import {planOpencodeEntry} from './opencode-config.ts';
+import {setClaudeRtkHook} from '../extensions/shared/claude-state.ts';
+import {readRtkDefault} from '../extensions/shared/plugin-settings.ts';
+import {repointTersioMcp, tersioMcpHosts, tersioMcpStale} from '../extensions/shared/mcp-config.ts';
 
 type FixTarget = 'extensions' | 'registrations' | 'rtk' | 'ponytail' | 'cli' | 'service' | 'headroom' | 'mcp';
 type FixRequest = FixTarget | 'all';
@@ -103,6 +110,7 @@ export function serviceRunning(status: string): boolean {
 /** Every obsolete file under `dest`, or an empty list. `treeFilesFor` is what the install writes. */
 async function obsoleteFiles(dest: string, id: 'omp' | 'pi' | 'opencode' | 'pig'): Promise<string[]> {
   const keep = new Set(treeFilesFor(id));
+  const owned = ownedRetiredFiles(dest);
   const out: string[] = [];
   const walk = async (dir: string, rel: string): Promise<void> => {
     let entries;
@@ -120,7 +128,7 @@ async function obsoleteFiles(dest: string, id: 'omp' | 'pi' | 'opencode' | 'pig'
         continue;
       }
       if (keep.has(child)) continue;
-      if (isObsoleteTreeFile(child, id)) out.push(child);
+      if (isObsoleteTreeFile(child, id, owned)) out.push(child);
     }
   };
   await walk(dest, '');
@@ -147,15 +155,17 @@ async function obsoleteDirs(dest: string, id: 'omp' | 'pi' | 'opencode' | 'pig')
 const forHost = (id: string): readonly string[] => treeFilesFor(id as 'omp' | 'pi' | 'opencode' | 'pig');
 // Older trees nested the entry; a repair under the old filter may have left it at the root, so remove both strays.
 const scrubOpencodeEntry = async (dest: string): Promise<void> => {
-  for (const target of [path.join(dest, OPENCODE_ENTRY), path.join(dest, 'opencode')]) {
-    if (!existsSync(target)) continue;
+  const foreign = [...ownedRetiredFiles(dest)].filter((rel) => rel === OPENCODE_ENTRY || rel.startsWith('opencode/'));
+  for (const rel of foreign) {
+    const target = path.join(dest, rel);
     if (dryRun) {
       sayTagged(`  [dry-run] would remove foreign ${target}`);
       continue;
     }
-    await fs.rm(target, { recursive: true, force: true });
+    await fs.rm(target, { force: true });
     sayTagged(`  [rm] foreign ${target}`);
   }
+  if (!dryRun) await dropEmptyDirs(dest, foreign);
 };
 const ruleFile = (f: string): boolean => /^caveman\/rule.*\.md$/.test(f);
 
@@ -186,6 +196,7 @@ async function fixExtensionTrees(): Promise<void> {
       await fs.rm(at, { force: true });
       sayTagged(`  [rm] debris ${at}`);
     }
+    if (!dryRun) await dropEmptyDirs(dest, debris);
     for (const rel of await obsoleteDirs(dest, host.id as 'omp' | 'pi' | 'opencode' | 'pig')) {
       const at = path.join(dest, ...rel.split('/'));
       if (dryRun) {
@@ -204,25 +215,15 @@ async function fixExtensionTrees(): Promise<void> {
 async function fixOpencodeEntry(): Promise<void> {
   const configDir = opencodeConfigDir();
   const dir = path.join(configDir, 'plugins', 'tersio');
-  const json = path.join(configDir, 'opencode.json');
-  const jsonc = path.join(configDir, 'opencode.jsonc');
-  if (existsSync(json) && existsSync(jsonc)) throw new Error('Both OpenCode config files exist; repair them manually');
-  const configPath = existsSync(jsonc) ? jsonc : json;
-  const raw = await fs.readFile(configPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return '{}\n';
-    throw error;
-  });
-  let next: string;
-  try {
-    next = editOpencodePlugins(raw, (entry) =>
-      typeof entry === 'string' && /[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(entry), dir);
-  } catch (error) {
-    throw new Error(`Invalid or uneditable OpenCode config: ${configPath}: ${(error as Error).message}`, { cause: error });
-  }
+  const { file: configPath, raw, next } = await planOpencodeEntry(configDir, dir);
   // The loader resolves <pluginDir>/server.ts: an entry at the extensions root leaves a shim to a nested copy.
   const nested = path.join(dir, 'opencode');
   const staleNested = (await readTextIfExists(path.join(nested, 'server.ts'))) !== null;
-  const missing = await syncTreeFiles(dir, TREE_FILES.filter((file) => !file.includes('/')), { dryRun, verbose });
+  const missing = await syncTreeFiles(
+    dir,
+    TREE_FILES.filter((file) => !file.includes('/')),
+    { dryRun, verbose },
+  );
   if (missing.length) throw new Error(`OpenCode plugin source missing: ${missing.join(', ')}`);
   if (dryRun) {
     sayTagged(`  [dry-run] would register tersio in ${configPath} and remove the redundant rtk plugin entry`);
@@ -246,6 +247,11 @@ async function fixExtensions(): Promise<void> {
   }
   const pluginsDir = getOmpPluginsDir();
   console.log('  Doctor --fix: restoring plugin extension files');
+  const link = ompPackageLink();
+  if (link) {
+    sayTagged(`  [skip] the omp plugin is linked to ${link}; doctor writes nothing into a linked checkout`);
+    return;
+  }
   const pluginExtDir = path.join(pluginsDir, 'node_modules', '@krtclcdy', 'tersio', 'extensions');
   await fs.mkdir(pluginExtDir, { recursive: true });
 
@@ -269,6 +275,7 @@ async function fixExtensions(): Promise<void> {
     await fs.rm(at, { force: true });
     sayTagged(`  [rm] debris ${at}`);
   }
+  if (!dryRun) await dropEmptyDirs(pluginExtDir, debris);
   for (const rel of await obsoleteDirs(pluginExtDir, 'opencode')) {
     const at = path.join(pluginExtDir, ...rel.split('/'));
     if (dryRun) {
@@ -328,8 +335,8 @@ async function fixRegistrations(agentDir: string, pluginsDir: string): Promise<v
   );
   const pkgPath = path.join(pluginsDir, 'package.json');
   const pkg = await readPluginsPackage(pkgPath);
-  // The exact version: a range lets npm install a release this CLI never wrote.
-  if (pkg.dependencies[PACKAGE_NAME] !== PACKAGE_VERSION) {
+  // The exact version: a range lets npm install a release this CLI never wrote. A linked checkout takes no pin.
+  if (!ompPackageLink() && pkg.dependencies[PACKAGE_NAME] !== PACKAGE_VERSION) {
     pkg.dependencies[PACKAGE_NAME] = PACKAGE_VERSION;
     if (dryRun) sayTagged(`  [dry-run] would register ${PACKAGE_NAME} in ${pkgPath}`);
     else {
@@ -344,42 +351,44 @@ async function fixRtk(): Promise<void> {
   const bin = resolveRtkBinary();
   if (!bin) throw new Error(`rtk is not installed — get it from ${RTK_INSTALL_DOCS}, then re-run`);
   console.log('  Doctor --fix: re-wiring RTK into the installed hosts');
-  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
-  const targets: Array<'omp' | 'pi' | 'pig' | 'opencode' | 'claude'> = ['omp'];
-  if (existsSync(path.join(home, '.config', 'opencode', 'plugins', 'tersio'))) targets.push('opencode');
-  if (existsSync(path.join(home, '.pi', 'agent', 'extensions'))) targets.push('pi');
-  if (existsSync(path.join(home, '.pig', 'agent', 'extensions'))) targets.push('pig');
-  if (existsSync(path.join(home, '.claude', 'settings.json'))) targets.push('claude');
+  const installed = new Set(detectHosts().filter((host) => host.installed).map((host) => host.id));
+  // OMP always runs: its step only drops the hook an old rtk init generated.
+  const targets = (['omp', 'opencode', 'pi', 'pig', 'claude'] as const).filter(
+    (id) => id === 'omp' || installed.has(id),
+  );
   // Fail-open: a missing host wire must not fail the repair.
   for (const host of targets) await wireRtk(bin, host, { dryRun, verbose });
+  // rtk init always writes Claude's hook; the stored preference decides whether it stays.
+  if (!dryRun && targets.includes('claude') && !setClaudeRtkHook(readRtkDefault('claude')))
+    sayTagged('  [warn] could not apply the rtk preference to Claude Code settings');
 }
 
 async function fixPonytail(pluginsDir: string): Promise<void> {
-  // Ponytail rides inside tersio now. The old dependency made a host list it as a second plugin, so the repair drops the entry, the override, and the sibling copy the host still discovers.
+  // Ponytail rides inside tersio: drop the separate package an older install added, then reinstall tersio so its bundled copy is whole.
   console.log('  Doctor --fix: drop the separate Ponytail package');
-  await fs.mkdir(pluginsDir, { recursive: true });
-  const pkgPath = path.join(pluginsDir, 'package.json');
-  const pkg = await readPluginsPackage(pkgPath);
-  pkg.dependencies[PACKAGE_NAME] = PACKAGE_VERSION;
-  const hadEntry = PONYTAIL_PKG in pkg.dependencies;
-  delete pkg.dependencies[PONYTAIL_PKG];
-  if (typeof pkg.overrides === 'object' && pkg.overrides !== null) {
-    const overrides = { ...(pkg.overrides as Record<string, string>) };
-    delete overrides[PONYTAIL_PKG];
-    if (Object.keys(overrides).length === 0) delete pkg.overrides;
-    else pkg.overrides = overrides;
-  }
-  const sibling = path.join(pluginsDir, 'node_modules', '@dietrichgebert', 'ponytail');
+  const link = ompPackageLink();
+  const linkedSkip = `  [skip] the omp plugin is linked to ${link}; its bundled Ponytail is the checkout's own`;
   if (dryRun) {
-    if (hadEntry) sayTagged(`  [dry-run] would drop ${PONYTAIL_PKG} from ${pkgPath}, and ${sibling} when present`);
-    console.log(
+    if (await dropSeparatePonytail(pluginsDir, true))
+      sayTagged(`  [dry-run] would drop ${PONYTAIL_PKG} and its separate copy`);
+    if (link) sayTagged(linkedSkip);
+    else console.log(
       '  [dry-run] would write the plugin manifest, then run: npm install --no-audit --no-fund (in plugins dir)',
     );
     return;
   }
-  if (hadEntry) console.log(`  [migrate] dropped ${PONYTAIL_PKG} (now bundled in tersio)`);
+  await fs.mkdir(pluginsDir, { recursive: true });
+  if (await dropSeparatePonytail(pluginsDir, false))
+    console.log(`  [migrate] dropped ${PONYTAIL_PKG} (now bundled in tersio)`);
+  if (link) {
+    sayTagged(linkedSkip);
+    return;
+  }
+  // The exact version: npm prunes a package the manifest does not list.
+  const pkgPath = path.join(pluginsDir, 'package.json');
+  const pkg = await readPluginsPackage(pkgPath);
+  pkg.dependencies[PACKAGE_NAME] = PACKAGE_VERSION;
   await fs.writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
-  await fs.rm(sibling, { recursive: true, force: true }).catch(() => undefined);
   await execNetwork('Restoring bundled Ponytail', NPM_BIN, ['install', '--no-audit', '--no-fund'], {
     cwd: pluginsDir,
     timeout: 180000,
@@ -388,14 +397,9 @@ async function fixPonytail(pluginsDir: string): Promise<void> {
   });
 }
 
-/** The decisive line of a failed command, so one [warn] line carries the reason. */
-function shortError(e: unknown): string {
-  return ((e as Error & { stderr?: string }).stderr || (e as Error).message || '').trim().slice(0, 200);
-}
-
 async function fixCli(): Promise<void> {
   console.log('  Doctor --fix: updating CLI + add-ons');
-  await runLatestUpdate();
+  if (!(await runLatestUpdate())) throw new Error('the update did not complete — see the lines above');
 }
 
 /** OpenCode's manager can lose its daemonized serve process, so `stop` and `restart` cannot reach it: kill the orphan by pid, then start the service again. */
@@ -430,15 +434,39 @@ async function fixOpencodeService(): Promise<void> {
   });
 }
 
+/** True when some agent's config points at the durable proxy; OMP's session transport needs none. A config that exists but cannot be read counts as routed. */
+function durableProxyWanted(): boolean {
+  return detectHosts().some((host) => {
+    try {
+      const route = readHeadroomRoute(host.id);
+      return route.routed || route.unreadable === true || hostHasStaticProxyRoutes(host.id);
+    } catch {
+      return true;
+    }
+  });
+}
+
 /** Reuse a healthy proxy or start one without interrupting other users. */
 async function fixHeadroomProxies(): Promise<void> {
   const bin = resolveHeadroomBinary();
   if (!bin) throw new Error(`headroom is not installed — get it from ${HEADROOM_INSTALL_HINT}`);
   if (dryRun) {
-    sayTagged(`  [dry-run] would reuse a healthy proxy or start one on ${headroomProxyUrl()} without stopping existing proxies`);
+    sayTagged(
+      `  [dry-run] would reuse a healthy proxy or start one on ${headroomProxyUrl()} without stopping existing proxies`,
+    );
     return;
   }
-  const result = await ensureHeadroomRuntime(bin);
+  if (!durableProxyWanted()) {
+    sayTagged(`  [ok] no agent routes through the shared Headroom proxy (${headroomProxyUrl()}); OMP sessions compress in their own Headroom child`);
+    return;
+  }
+  const needs = routedHeadroomUpstreams();
+  if (needs.conflict) throw new Error(needs.conflict);
+  if (needs.unknown.length > 0)
+    sayTagged(
+      `  [warn] no original endpoint recorded for ${needs.unknown.join(', ')}; the proxy uses its saved or public upstream. If that agent used a custom URL, turn Headroom off, set the URL again, then turn it on`,
+    );
+  const result = await ensureHeadroomRuntime(bin, needs.upstreams);
   if (!result.ok) throw new Error(result.detail);
   sayTagged(`  [ok] ${result.detail}`);
 }
@@ -477,7 +505,8 @@ async function runDoctorRepairs(targets: FixRequest[]): Promise<string[]> {
     }
   };
   if (want('extensions')) await attempt('extensions', fixExtensions);
-  if (want('registrations')) await attempt('registrations', () => fixRegistrations(getOmpAgentDir(), getOmpPluginsDir()));
+  if (want('registrations'))
+    await attempt('registrations', () => fixRegistrations(getOmpAgentDir(), getOmpPluginsDir()));
   if (want('rtk')) await attempt('rtk', () => fixRtk());
   if (want('ponytail')) await attempt('ponytail', () => fixPonytail(getOmpPluginsDir()));
   if (want('cli')) await attempt('cli', fixCli);

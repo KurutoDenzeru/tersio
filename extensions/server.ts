@@ -18,10 +18,12 @@ import rtkFilterExtension, {
 import comboToggleExtension from './combo/index.ts';
 import tersioCommandsExtension from './commands/index.ts';
 import codegraphSessionExtension from './codegraph/index.ts';
+import trim2Extension, {trimToolResult} from './trim2/index.ts';
+import {readTrim2Default} from './shared/plugin-settings.ts';
 import { onToolFinished } from './codegraph/client.ts';
-import { getSharedComboState } from './shared/session-state.ts';
+import { getSharedComboState, reconcileSharedComboEntries } from './shared/session-state.ts';
 import { formatStatus } from './shared/status.ts';
-import { resolveRtkBinary, shimCommand } from './shared/utils.ts';
+import { resolveRtkBinary, shimCommand, withResolvers } from './shared/utils.ts';
 import { appendUsage } from './shared/usage-ledger.ts';
 import type { ExtensionApi, ExtensionCtx, InputEvent, SessionEntry, SystemPromptEvent } from './shared/types.ts';
 
@@ -55,6 +57,8 @@ const plugin: Plugin.Plugin = {
     // Entries are scoped per session; an unseen ID restores on its first hook.
     const sessions = new Map<string, SessionEntry[]>();
     const started = new Map<string, Promise<void>>();
+    // Trim-2's query is the last user ask; the stub session holds no messages, so the prompt hook keeps it.
+    const lastPrompts = new Map<string, string>();
     let activeSid: string | undefined;
     const loadEntries = async (sid: string): Promise<SessionEntry[]> => {
       const own = ((await ctx.storage.get(`entries:${sid}`)) as SessionEntry[] | undefined) ?? [];
@@ -87,6 +91,18 @@ const plugin: Plugin.Plugin = {
               getEntries: () => sessionEntriesOf(sid),
             },
     });
+    // Modes live in process-wide state, so load this session's own right before each synchronous read.
+    // Only the synchronous part of `work` is scoped: another session may run at its first await.
+    const inSession = <T>(sid: string | undefined, work: () => T): T => {
+      const previous = activeSid;
+      activeSid = sid;
+      if (sid !== undefined) reconcileSharedComboEntries(sessionEntriesOf(sid));
+      try {
+        return work();
+      } finally {
+        activeSid = previous;
+      }
+    };
     // Starts are chained so appends land in the calling session.
     let startQueue = Promise.resolve();
     const runSessionStart = (sid: string): void => {
@@ -95,12 +111,11 @@ const plugin: Plugin.Plugin = {
       const run = startQueue
         .then(async () => {
           for (const row of await loadEntries(sid)) sessionEntriesOf(sid).push(row);
-          activeSid = sid;
           try {
-            for (const handler of lifecycle.get('session_start') ?? []) await handler({}, stubCtx(sid));
+            for (const handler of lifecycle.get('session_start') ?? [])
+              await inSession(sid, () => handler({}, stubCtx(sid)));
           } finally {
             persist(sid);
-            activeSid = undefined;
           }
         })
         .catch(() => {});
@@ -134,8 +149,9 @@ const plugin: Plugin.Plugin = {
       exec: (cmd, args, opts) =>
         new Promise((resolve) => {
           execFile(cmd, args, { signal: opts?.signal, cwd: opts?.cwd }, (error, stdout, stderr) => {
-            const code =
-              error && typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : 0;
+            const raw = (error as { code?: unknown } | null)?.code;
+            // A non-numeric code is a spawn failure (ENOENT, EACCES, abort, maxBuffer) and must not read as success.
+            const code = typeof raw === 'number' ? raw : error ? 1 : 0;
             resolve({
               stdout: stdout ?? '',
               stderr: stderr ?? '',
@@ -169,6 +185,7 @@ const plugin: Plugin.Plugin = {
       comboToggleExtension,
       tersioCommandsExtension,
       codegraphSessionExtension,
+      trim2Extension,
     ])
       extension(host);
     await ctx.command.transform((editor) => {
@@ -192,14 +209,13 @@ const plugin: Plugin.Plugin = {
                 },
               },
             };
-            const prev = activeSid;
-            activeSid = sid;
-            try {
-              await config.handler(args, cmdCtx);
-            } finally {
-              activeSid = prev;
-            }
-            const reply = notes.length ? notes.join('\n') : formatStatus(getSharedComboState());
+            let state = getSharedComboState();
+            await inSession(sid, () => {
+              const run = config.handler(args, cmdCtx);
+              state = getSharedComboState();
+              return run;
+            });
+            const reply = notes.length ? notes.join('\n') : formatStatus(state);
             await ctx.session.prompt({ sessionID: input.sessionID, text: reply });
           },
         });
@@ -212,10 +228,16 @@ const plugin: Plugin.Plugin = {
           name: tool.name,
           description: tool.description,
           input: tool.parameters as { type: 'object'; properties: Record<string, unknown>; required?: string[] },
-          execute: async (input) => {
+          execute: async (input, context) => {
             const params = input !== null && typeof input === 'object' ? (input as Record<string, unknown>) : {};
             const args = Array.isArray(params.args) ? (params.args as string[]) : [];
-            const result = await tool.execute('t', { ...params, args }, undefined, undefined, stubCtx());
+            const sid = sidOf(
+              context && typeof context === 'object' && 'sessionID' in context ? context.sessionID : undefined,
+            );
+            if (sid) await ensureSession(sid);
+            const result = await inSession(sid, () =>
+              tool.execute('t', { ...params, args }, undefined, undefined, stubCtx(sid)),
+            );
             return { content: result.content.map((part) => part.text).join('\n') };
           },
         });
@@ -236,7 +258,9 @@ const plugin: Plugin.Plugin = {
       if (sid) await ensureSession(sid);
       const systemParts = event.system.map((part) => (part.type === 'text' ? part.text : '')).filter(Boolean);
       for (const handler of beforeStart) {
-        const result = await handler({ systemPrompt: [...systemParts] } as SystemPromptEvent, stubCtx(sid));
+        const result = await inSession(sid, () =>
+          handler({ systemPrompt: [...systemParts] } as SystemPromptEvent, stubCtx(sid)),
+        );
         if (!result || typeof result !== 'object' || !('systemPrompt' in result)) continue;
         const parts =
           typeof (result as { systemPrompt: unknown }).systemPrompt === 'string'
@@ -253,7 +277,9 @@ const plugin: Plugin.Plugin = {
     await ctx.session.hook('prompt', async (event) => {
       const sid = sidOf((event as { sessionID?: unknown }).sessionID);
       if (sid) await ensureSession(sid);
-      for (const handler of inputHandlers) void handler({ text: event.prompt.text, source: 'interactive' });
+      if (typeof event.prompt?.text === 'string' && event.prompt.text) lastPrompts.set(sid ?? '', event.prompt.text);
+      for (const handler of inputHandlers)
+        await inSession(sid, () => handler({ text: event.prompt.text, source: 'interactive' }));
     });
 
     // rtk has its own OpenCode plugin; doing this here keeps one entry in the plugin list.
@@ -263,12 +289,13 @@ const plugin: Plugin.Plugin = {
       const input = event.input as { command?: unknown } | null | undefined;
       if (typeof input?.command !== 'string' || !input.command) return;
       // /rtk off must stop the rewrite too, or the mode switch only silences the prompt block.
-      const sid =
-        typeof (event as { sessionID?: unknown }).sessionID === 'string'
-          ? (event as { sessionID: string }).sessionID
-          : activeSid;
-      if (sid !== undefined) await ensureSession(sid);
-      if (!rtkActive(sid === undefined ? undefined : sessionEntriesOf(sid))) return;
+      const sid = sidOf('sessionID' in event ? event.sessionID : undefined);
+      if (sid) await ensureSession(sid);
+      // No await may sit between this gate and the rewrite: the mode listener also sets RTK_DISABLED for rtk.
+      const rtkOn = sid
+        ? inSession(sid, () => getSharedComboState().rtk === 'on')
+        : rtkActive(undefined, 'opencode');
+      if (!rtkOn) return;
       // The session's directory is where OpenCode's own rules live, so the hook judges the rewrite there.
       const cwd = existsSync(ctx.location.directory) ? ctx.location.directory : undefined;
       const rewritten = await rewriteCommand(input.command, cwd);
@@ -285,8 +312,8 @@ const plugin: Plugin.Plugin = {
         const hook = event as { tool?: unknown; status?: unknown; sessionID?: unknown; result?: { content?: unknown } };
         if (hook.status !== 'completed') return;
         const toolName = String(hook.tool ?? '').toLowerCase();
-        const sid = typeof hook.sessionID === 'string' ? hook.sessionID : activeSid;
-        if (sid !== undefined) await ensureSession(sid);
+        const sid = sidOf(hook.sessionID);
+        if (sid) await ensureSession(sid);
         // A completed call did not fail, so the codegraph gating only has to read the tool name and settings.
         onToolFinished(toolName, false, ctx.location.directory, 'opencode');
         const filter = FILTER_BY_TOOL.get(toolName);
@@ -294,7 +321,10 @@ const plugin: Plugin.Plugin = {
         const text = filterableText(hook.result.content);
         if (text === null || text.length < MIN_FILTER_BYTES) return;
         // Read the mode from the payload's own session, not the last one to run a start hook.
-        if (!rtkActive(sid === undefined ? undefined : sessionEntriesOf(sid))) return;
+        const rtkOn = sid
+          ? inSession(sid, () => getSharedComboState().rtk === 'on')
+          : rtkActive(undefined, 'opencode');
+        if (!rtkOn) return;
         const bin = resolveRtkBinary();
         if (!bin) return;
         const filtered = await filterThroughRtk(execRtk, { bin, filter, text });
@@ -302,6 +332,24 @@ const plugin: Plugin.Plugin = {
       });
     } catch {
       // Hosts without the after-hook keep the unfiltered result.
+    }
+
+    // Trim-2 trims whatever survives the filter above; the tool itself is registered by trim2Extension.
+    try {
+      await ctx.tool.hook('execute.after', async (event) => {
+        const hook = event as { tool?: unknown; status?: unknown; sessionID?: unknown; result?: { content?: unknown } };
+        if (hook.status !== 'completed' || !hook.result) return;
+        const toolName = String(hook.tool ?? '').toLowerCase();
+        if (toolName === 'trim2_retrieve') return;
+        if (!(process.env.TERSIO_TRIM2 === '1' || readTrim2Default('opencode'))) return;
+        const text = filterableText(hook.result.content);
+        if (text === null) return;
+        const sid = sidOf(hook.sessionID);
+        const trimmed = await trimToolResult('opencode', text, lastPrompts.get(sid ?? '') ?? '', null, toolName, []);
+        if (trimmed !== null) hook.result.content = [{ type: 'text', text: trimmed }];
+      });
+    } catch {
+      // Hosts without the after-hook keep the untrimmed result.
     }
   },
 };
@@ -312,7 +360,7 @@ function execRtk(
   args: string[],
   opts?: { signal?: AbortSignal; timeout?: number },
 ): Promise<{ stdout: string; code: number }> {
-  const { promise, resolve } = Promise.withResolvers<{ stdout: string; code: number }>();
+  const { promise, resolve } = withResolvers<{ stdout: string; code: number }>();
   // cmd.exe parses its own quoting, so the command string must reach it verbatim: Node's default escaping turns the inner quotes into `\"` and the redirect then fails.
   const shim = shimCommand(cmd, args);
   execFile(
@@ -387,7 +435,7 @@ function bundledSkills(): ReturnType<typeof parseSkillFile>[] {
 function rewriteCommand(command: string, cwd?: string): Promise<string | null> {
   const bin = resolveRtkBinary();
   if (!bin) return Promise.resolve(null);
-  const { promise, resolve } = Promise.withResolvers<string | null>();
+  const { promise, resolve } = withResolvers<string | null>();
   // A `.cmd` shim cannot be spawned directly on Windows, so it runs through the shell.
   const shim = shimCommand(bin, ['hook', 'opencode', command]);
   execFile(shim.cmd, shim.args, { timeout: 5000, cwd }, (error, stdout) => {
@@ -412,7 +460,7 @@ function rewriteCommand(command: string, cwd?: string): Promise<string | null> {
 
 /** The plain rewrite, for an rtk that predates the OpenCode hook. The exit code is the contract. */
 function plainRewrite(bin: string, command: string, cwd?: string): Promise<string | null> {
-  const { promise, resolve } = Promise.withResolvers<string | null>();
+  const { promise, resolve } = withResolvers<string | null>();
   const shim = shimCommand(bin, ['rewrite', command]);
   execFile(shim.cmd, shim.args, { timeout: 5000, cwd }, (error, stdout) => {
     const err = error as { killed?: boolean; signal?: unknown; code?: unknown } | null;

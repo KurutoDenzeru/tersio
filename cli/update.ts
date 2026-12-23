@@ -1,5 +1,5 @@
 // cli/update.ts — update check, per-add-on plan, latest-installer run.
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
@@ -21,6 +21,7 @@ import {
   CAVEMAN_BODY_PATHS,
   CAVEMAN_RAW,
   cavemanRelease,
+  findPackageRoot,
   HEADROOM_RELEASE_API,
   httpsGet,
   normalizeRtkVersion,
@@ -40,6 +41,17 @@ import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion, linkCodeGraphCli } fro
 import { disableCodeGraphTelemetry, installCodeGraphBundle } from '../extensions/codegraph/install.ts';
 import { readCodegraphDefault } from '../extensions/shared/plugin-settings.ts';
 import { CAVEMAN_PIN } from './upstream.ts';
+
+/** The entry when this CLI runs from a source checkout, linked or not: only a source tree holds `tersio.ts`. `TERSIO_UPDATE_AS_INSTALLED=1` lets the suite drive the npm path from a checkout. */
+export function linkedCheckoutEntry(self = process.argv[1] ?? ''): string | null {
+  if (!self || process.env.TERSIO_UPDATE_AS_INSTALLED === '1') return null;
+  try {
+    const real = realpathSync(self);
+    return existsSync(path.join(findPackageRoot(path.dirname(real)), 'tersio.ts')) ? real : null;
+  } catch {
+    return null;
+  }
+}
 
 const UPDATE_CHECK_TTL_MS = 6 * 60 * 60 * 1000;
 /** How long one source gets before the check gives up on it. */
@@ -368,7 +380,7 @@ function planLines(plan: UpdatePlan): { stale: string[]; status: string[] } {
   return { stale, status };
 }
 
-async function runLatestUpdate(hostOverride?: string | string[] | null): Promise<void> {
+async function runLatestUpdate(hostOverride?: string | string[] | null): Promise<boolean> {
   const forwardedArgs = ['--yes'];
   if (dryRun) forwardedArgs.push('--dry-run');
   if (verbose) forwardedArgs.push('--verbose');
@@ -380,7 +392,7 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
   } catch (e) {
     console.error(`[fail] ${(e as Error).message}`);
     process.exitCode = 1;
-    return;
+    return false;
   }
   const targets = requested.length > 0 ? requested : fromArgs;
   const applyArgs = (host: string): string[] => [...forwardedArgs, '--host', host];
@@ -413,34 +425,44 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     process.env.PI_OFFLINE !== '1' &&
     !process.env.CODEGRAPH_LIB_PATH &&
     (!graphCurrent || (graphVersion !== undefined && newerThan(graphVersion, graphCurrent)));
-  const updateCodegraph = async (): Promise<void> => {
+  /** False when the CodeGraph runtime update failed, so the run does not report success. */
+  const updateCodegraph = async (): Promise<boolean> => {
     if (graphEnabled) await disableCodeGraphTelemetry();
-    if (!graphUpdate) return;
+    if (!graphUpdate) return true;
     try {
       const installed = await installCodeGraphBundle(graphVersion);
       console.log(`CodeGraph runtime ${installed} installed`);
       // A new bundle means a new bin path, so the ~/.local/bin link follows it.
       await linkCodeGraphCli();
+      return true;
     } catch (error) {
       console.error(`[fail] CodeGraph runtime: ${(error as Error).message}`);
       process.exitCode = 1;
+      return false;
     }
   };
   if (dryRun) {
     console.log(`tersio update (dry-run):\n  ${status.join('\n  ')}`);
     if (graphUpdate) sayTagged(`  [dry-run] would install CodeGraph runtime ${graphVersion ?? 'latest'}`);
-    sayTagged(`  [dry-run] would run: ${manager.label} install -g ${PACKAGE_NAME}${target}`);
+    const linkedEntry = linkedCheckoutEntry();
+    sayTagged(
+      linkedEntry
+        ? '  [dry-run] the CLI is linked to a checkout: no global install'
+        : `  [dry-run] would run: ${manager.label} install -g ${PACKAGE_NAME}${target}`,
+    );
     if (targets.length > 0) {
       for (const host of targets)
         sayTagged(
-          `  [dry-run] would delegate: npm exec --yes --prefer-online --package=${PACKAGE_NAME}${target} -- tersio --apply-update ${applyArgs(host).join(' ')}`,
+          linkedEntry
+            ? `  [dry-run] would run: ${process.execPath} ${linkedEntry} --apply-update ${applyArgs(host).join(' ')}`
+            : `  [dry-run] would delegate: npm exec --yes --prefer-online --package=${PACKAGE_NAME}${target} -- tersio --apply-update ${applyArgs(host).join(' ')}`,
         );
     } else {
       sayTagged(
         '  [dry-run] the CLI is the target; extensions and add-ons refresh per agent: tersio update --host <agent>',
       );
     }
-    return;
+    return true;
   }
   // Bodies already match the newest release, so only the recorded tag lags: advance it, as the in-session updater does.
   if (plan.ruleLocal && plan.rule && plan.ruleLocal === plan.rule.hashes) {
@@ -449,34 +471,35 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
   }
   console.log(status.join('\n'));
   if (targets.length === 0 && !cliStale) {
-    await updateCodegraph();
+    const graphOk = await updateCodegraph();
     if (addonStale.length > 0)
       console.log('The CLI is up to date; extensions and add-ons refresh per agent: tersio update --host <agent>.');
-    return;
+    return graphOk;
   }
-  if (targets.length === 0) console.log('Updating Tersio');
-
-  // A checkout runs its own entry: the published CLI cannot carry unshipped changes, and the global install would replace the tree this copy lives in.
-  const sourceEntry = process.argv[1]?.endsWith('.ts') ? process.argv[1] : null;
+  // The published CLI cannot carry unshipped changes, and a global install would replace the link.
+  const sourceEntry = linkedCheckoutEntry();
   if (sourceEntry) {
+    const checkout = findPackageRoot(path.dirname(sourceEntry));
     try {
       for (const host of targets)
         await execInherit(process.execPath, [sourceEntry, '--apply-update', ...applyArgs(host)]);
-      await updateCodegraph();
-      console.log(
-        targets.length > 0
-          ? `Done — tersio ${PACKAGE_VERSION} and add-ons updated for ${targets.length} agent${targets.length === 1 ? '' : 's'}.`
-          : `Done — tersio ${PACKAGE_VERSION} updated.`,
-      );
-      await refreshPrices().catch(() => {
-        /* pricing is best-effort; update already succeeded */
-      });
     } catch (e) {
       console.error(`[fail] Could not run ${sourceEntry}: ${(e as Error).message}`);
       process.exitCode = 1;
+      return false;
     }
-    return;
+    const graphOk = await updateCodegraph();
+    console.log(
+      targets.length > 0
+        ? `Done — add-ons updated from the checkout at ${checkout} for ${targets.length} agent${targets.length === 1 ? '' : 's'}.`
+        : `This CLI runs from the checkout at ${checkout}, so nothing was installed. Update it there: git pull, then bun run build.`,
+    );
+    await refreshPrices().catch(() => {
+      /* pricing is best-effort */
+    });
+    return graphOk;
   }
+  if (targets.length === 0) console.log('Updating Tersio');
 
   // Broken payloads (v2.20.0) crash on boot — smoke-check the target before touching anything installed.
   const smokeArgs = IS_WINDOWS
@@ -512,7 +535,7 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
       `[hint] Retry once released fixed; manual: npm install -g ${PACKAGE_NAME}@latest --no-audit --no-fund --prefer-online`,
     );
     process.exitCode = 1;
-    return;
+    return false;
   }
 
   // The npx delegation below only refreshes the host-side files; the global CLI keeps its old version until this runs.
@@ -531,10 +554,13 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     // The package manager echoes its own added/changed summary; only failures surface here.
     if (globalResult.stderr) process.stderr.write(globalResult.stderr);
   } catch (e) {
-    sayTagged(`  [warn] Global CLI update skipped: ${(e as Error).message}`);
+    // The agents must not move ahead of a CLI that stayed old, so the run stops here.
+    sayTagged(`  [fail] Global CLI update failed: ${(e as Error).message}`);
     sayTagged(`  [hint] Manual: ${manager.label} install -g ${PACKAGE_NAME}${target}`);
+    process.exitCode = 1;
+    return false;
   }
-  await updateCodegraph();
+  const graphOk = await updateCodegraph();
 
   // No host: the global install above is the whole run, and the add-ons stay as they are.
   if (targets.length === 0) {
@@ -544,9 +570,9 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     try {
       await refreshPrices();
     } catch {
-      /* pricing is best-effort; update already succeeded */
+        /* pricing is best-effort; update already succeeded */
     }
-    return;
+    return graphOk;
   }
 
   // Inherited stdio, no outer spinner; the quiet installer runs, so this parent owns the plan line and closing summary.
@@ -579,6 +605,8 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
     const err = e as Error;
     console.error(`[fail] Could not run ${PACKAGE_NAME}${target}: ${err.message}`);
     process.exitCode = 1;
+    return false;
   }
+  return graphOk;
 }
 export { checkForUpdate, newerThan, runLatestUpdate };

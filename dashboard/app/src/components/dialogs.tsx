@@ -1,72 +1,42 @@
 // Settings dialog: theme, accent, currency, doctor.
-import { useCallback, useEffect, useState, type ReactNode } from "react"
+import {type ReactNode, useCallback, useEffect, useState} from "react"
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Spinner } from "@/components/ui/spinner"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Switch } from "@/components/ui/switch"
-import { setDevMode, useDevMode } from "@/lib/dev-mode"
-import {
-  Table,
-  TableBody,
-  TableCaption,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
-import { Input } from "@/components/ui/input"
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion"
-import { ScrollArea } from "@/components/ui/scroll-area"
-import {
-  Pagination,
-  PaginationContent,
-  PaginationItem,
-} from "@/components/ui/pagination"
-import { useTheme, useResolvedTheme } from "@/components/theme-provider"
-import { AgentLogo } from "@/components/agent-logos"
-import { ACCENTS, ACCENT_IDS, accentSwatch, type AccentId } from "@/lib/accent"
-import { FLAGS, FX_SNAPSHOT, relAge, relDay, snapshotGroup } from "@/lib/format"
-import {
-  fetchDoctor,
-  isFileExport,
-  postDoctorFix,
-  requestReload,
-  snapshotVersion,
-} from "@/lib/data"
-import type { DoctorReport, UpdateSchedule } from "@/lib/data"
-import type { UpdateFeed } from "@/lib/update-watch"
-import { useToast } from "./toaster"
-import { cn } from "cn"
-import { HoverTip, usePager } from "./common"
-import { SocialLinks } from "./brand"
-import { Icon } from "./icon"
-import { Card } from "./charts/stats"
+import {Button} from "@/components/ui/button"
+import {Badge} from "@/components/ui/badge"
+import {Skeleton} from "@/components/ui/skeleton"
+import {Spinner} from "@/components/ui/spinner"
+import {Dialog, DialogContent, DialogTitle} from "@/components/ui/dialog"
+import {Tabs, TabsList, TabsTrigger} from "@/components/ui/tabs"
+import {Switch} from "@/components/ui/switch"
+import {setDevMode, useDevMode} from "@/lib/dev-mode"
+import {Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow,} from "@/components/ui/table"
+import {Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue,} from "@/components/ui/select"
+import {Input} from "@/components/ui/input"
+import {Accordion, AccordionContent, AccordionItem, AccordionTrigger,} from "@/components/ui/accordion"
+import {ScrollArea} from "@/components/ui/scroll-area"
+import {Pagination, PaginationContent, PaginationItem} from "@/components/ui/pagination"
+import {useResolvedTheme, useTheme} from "@/components/theme-provider"
+import {AgentLogo} from "@/components/agent-logos"
+import {ACCENT_IDS, type AccentId, ACCENTS, accentSwatch} from "@/lib/accent"
+import {FLAGS, FX_SNAPSHOT, fmtStamp, relAge, relDay, snapshotGroup} from "@/lib/format"
+import type {DoctorReport, UpdateSchedule} from "@/lib/data"
+import {fetchDoctor, isFileExport, postDoctorFix, requestReload, snapshotVersion,} from "@/lib/data"
+import type {UpdateFeed} from "@/lib/update-watch"
+import {useToast} from "./toaster"
+import {cn} from "cn"
+import {HoverTip, usePager} from "./common"
+import {SocialLinks} from "./brand"
+import {Icon} from "./icon"
+import {Card} from "./charts/stats"
 
 type Pane = "general" | "data" | "diagnosis" | "about"
 
@@ -113,18 +83,6 @@ function dataSize(bytes: number): string {
   if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)}M`
   if (bytes >= 1e3) return `${(bytes / 1e3).toFixed(0)}K`
   return `${bytes}B`
-}
-
-/** The snapshot label in words, not the directory's machine stamp; the hover tip keeps the raw name. */
-function dataStamp(mtime: number): string {
-  const d = new Date(mtime)
-  const date = d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })
-  const clock = d.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-  })
-  return `${date} - ${clock}`
 }
 
 /** The restore snapshots and their schedule; the list never restores alone, so a stray click cannot overwrite. */
@@ -847,7 +805,10 @@ function DataPane() {
   // One page of snapshots, so a long history pages instead of scrolling inside the card.
   const total = backups?.length ?? 0
   const { pages, page: current, range } = usePager(total, SNAPSHOTS_PER_PAGE, page)
-  const pageRows = (backups ?? []).slice((current - 1) * SNAPSHOTS_PER_PAGE, current * SNAPSHOTS_PER_PAGE)
+  const pageRows = (backups ?? []).slice(
+    (current - 1) * SNAPSHOTS_PER_PAGE,
+    current * SNAPSHOTS_PER_PAGE,
+  )
   const pageNums: Array<number | "…"> = []
   for (let p = 1; p <= pages; p += 1) {
     if (p === 1 || p === pages || Math.abs(p - current) <= 1) pageNums.push(p)
@@ -944,7 +905,7 @@ function DataPane() {
               {selected.length > 1
                 ? `${selected.length} selected`
                 : chosen
-                  ? `${dataStamp(chosen.mtime)} · ${dataSize(chosen.bytes)}`
+                  ? `${fmtStamp(chosen.mtime)} · ${dataSize(chosen.bytes)}`
                   : "Select one to restore, or several to delete."}
             </span>
             <Button
@@ -1008,7 +969,7 @@ function DataPane() {
                       <input
                         type="checkbox"
                         className="size-3.5 shrink-0 accent-accent"
-                        aria-label={`Select ${dataStamp(b.mtime)}`}
+                        aria-label={`Select ${fmtStamp(b.mtime)}`}
                         checked={checked}
                         onChange={() => toggleSelected(b.name)}
                       />
@@ -1026,7 +987,7 @@ function DataPane() {
                             content={`${b.name} — ${b.members.map((f) => f.label).join(", ")}`}
                           >
                             <p className="mono m-0 truncate text-xs text-ink">
-                              {dataStamp(b.mtime)}
+                              {fmtStamp(b.mtime)}
                             </p>
                           </HoverTip>
                           <p className="mono mt-0.5 mb-0 text-[11px] text-dim">
@@ -1152,7 +1113,7 @@ function DataPane() {
             <AlertDialogTitle>Restore this snapshot?</AlertDialogTitle>
             <AlertDialogDescription>
               {target
-                ? `Everything in ${dataStamp(target.mtime)} is copied over the live data: ${target.members.map((f) => f.label).join(", ")}. A file the snapshot lacks is left alone, and the dashboard needs a reload afterwards.`
+                ? `Everything in ${fmtStamp(target.mtime)} is copied over the live data: ${target.members.map((f) => f.label).join(", ")}. A file the snapshot lacks is left alone, and the dashboard needs a reload afterwards.`
                 : "That snapshot is no longer in the list."}
             </AlertDialogDescription>
           </AlertDialogHeader>

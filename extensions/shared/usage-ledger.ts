@@ -3,21 +3,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as zlib from 'node:zlib';
 import {
-  homeDir,
-  isPiProcess,
-  isPigProcess,
-  pigAgentDir,
-  piAgentDir,
-  resolveRtkBinary,
-  tersioDataPath,
+    homeDir,
+    isPigProcess,
+    isPiProcess,
+    piAgentDir,
+    pigAgentDir,
+    resolveRtkBinary,
+    tersioDataPath,
 } from './utils.ts';
-import { tersioStateFile } from './state.ts';
-import { eligibleHeads } from './rtk-eligible.ts';
-import { sqliteRead } from './sqlite.ts';
-import { patchState, readState, takeLegacy } from './state.ts';
-import { codexModelIdentity, looksLikeCodexTranscript, parseCodexTranscript } from './codex-transcript.ts';
-import { codexHome } from './codex-state.ts';
-import { claudeHome } from './claude-state.ts';
+import {eligibleHeads} from './rtk-eligible.ts';
+import {sqliteRead} from './sqlite.ts';
+import {codexHome} from './codex-state.ts';
+import {claudeHome} from './claude-state.ts';
+import type {ModelPrice} from './pricing.ts';
+// Pricing lives in ./pricing.ts (live LiteLLM cache + fallback table).
+import {
+    canonicalPriceId,
+    DEFAULT_PRICE,
+    PRICE_TIERS_FIRM,
+    priceFor,
+    type PriceHit,
+    pricesOverridePath,
+    type PriceTier,
+    refreshPricesIfStale,
+} from './pricing.ts';
+import {co2GramsFor, energyWhFor} from './carbon.ts';
 
 export type UsageKind = 'command' | 'toggle' | 'install' | 'update' | 'rtk-audit' | 'trim2-audit';
 
@@ -27,58 +37,93 @@ export interface UsageRow {
   detail: string;
 }
 
+export type Trim2Host = 'pi' | 'pig' | 'omp' | 'opencode' | 'dsh';
+type Trim2Stats = Record<Trim2Host, { bytesSaved: number; calls: number; retrievals: number }>;
+function emptyTrim2Stats(): Trim2Stats {
+  return {
+    pi: { bytesSaved: 0, calls: 0, retrievals: 0 },
+    pig: { bytesSaved: 0, calls: 0, retrievals: 0 },
+    omp: { bytesSaved: 0, calls: 0, retrievals: 0 },
+    opencode: { bytesSaved: 0, calls: 0, retrievals: 0 },
+    dsh: { bytesSaved: 0, calls: 0, retrievals: 0 },
+  };
+}
+
+export function appendTrim2Stat(host: Trim2Host, value: number | 'retrieval'): void {
+  const file = `${ledgerPath()}.trim2`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${host} ${value}\n`, 'utf8');
+  } catch {
+    /* Metrics are best-effort and must not break tool results. */
+  }
+}
+
+let trim2Cache: {
+  file: string;
+  dev: number;
+  ino: number;
+  offset: number;
+  remainder: string;
+  hosts: Trim2Stats;
+} | null = null;
+
+export function clearTrim2StatsCache(): void {
+  trim2Cache = null;
+}
+
+export function readTrim2Stats(): Trim2Stats | null {
+  const file = `${ledgerPath()}.trim2`;
+
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, 'r');
+    const stat = fs.fstatSync(fd);
+    if (
+      !trim2Cache ||
+      trim2Cache.file !== file ||
+      trim2Cache.dev !== stat.dev ||
+      trim2Cache.ino !== stat.ino ||
+      stat.size < trim2Cache.offset
+    )
+      trim2Cache = { file, dev: stat.dev, ino: stat.ino, offset: 0, remainder: '', hosts: emptyTrim2Stats() };
+    const cache = trim2Cache;
+    if (cache.offset < stat.size) {
+      const buffer = Buffer.allocUnsafe(16384);
+      while (cache.offset < stat.size) {
+        const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, stat.size - cache.offset), cache.offset);
+        if (!count) break;
+        cache.offset += count;
+        const lines = (cache.remainder + buffer.toString('utf8', 0, count)).split('\n');
+        cache.remainder = lines.pop() ?? '';
+        for (const line of lines) {
+          const match = /^(pi|pig|omp|opencode|dsh) (retrieval|[1-9]\d*)$/.exec(line);
+          if (!match) continue;
+          const stats = cache.hosts[match[1] as Trim2Host];
+          if (match[2] === 'retrieval') stats.retrievals++;
+          else {
+            const bytes = Number(match[2]);
+            if (!Number.isSafeInteger(bytes)) continue;
+            stats.calls++;
+            stats.bytesSaved += bytes;
+          }
+        }
+      }
+    }
+    return cache.hosts;
+  } catch (error) {
+    trim2Cache = null;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyTrim2Stats();
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 export function ledgerPath(): string {
   const override = process.env.TERSIO_USAGE_FILE;
   if (override) return override;
   return tersioDataPath('usage.jsonl', 'tersio-usage.jsonl');
-}
-
-// Reset watermark: views filter rows older than it, so nothing else is deleted. The env override still names a file.
-export function resetMarkerPath(): string {
-  const override = process.env.TERSIO_RESET_FILE;
-  if (override) return override;
-  return tersioStateFile();
-}
-
-export function readResetWatermark(): number {
-  const override = process.env.TERSIO_RESET_FILE;
-  if (!override) {
-    const value = readState().reset;
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
-    const legacy = takeLegacy(tersioDataPath('reset.json', 'tersio-reset.json'), (raw) => {
-      try {
-        const ts = (JSON.parse(raw) as { ts?: unknown }).ts;
-        return typeof ts === 'number' && Number.isFinite(ts) && ts > 0 ? ts : null;
-      } catch {
-        return null; // takeLegacy already guards, but the parse owns its own boundary
-      }
-    });
-    if (legacy !== null) {
-      patchState({ reset: legacy });
-      return legacy;
-    }
-    return 0;
-  }
-  try {
-    const raw = JSON.parse(fs.readFileSync(override, 'utf8')) as { ts?: unknown };
-    return typeof raw.ts === 'number' && Number.isFinite(raw.ts) && raw.ts > 0 ? raw.ts : 0;
-  } catch {
-    return 0;
-  }
-}
-
-export function markReset(now = Date.now()): number {
-  if (process.env.TERSIO_RESET_FILE) {
-    try {
-      fs.mkdirSync(path.dirname(resetMarkerPath()), { recursive: true });
-      fs.writeFileSync(resetMarkerPath(), JSON.stringify({ ts: now }) + '\n', 'utf8');
-    } catch {
-      /* best-effort */
-    }
-    return now;
-  }
-  patchState({ reset: now });
-  return now;
 }
 
 export function appendUsage(kind: UsageKind, detail: string): void {
@@ -102,48 +147,6 @@ export interface TokenBreakdown {
 // `toolUse` is an ordinary turn that handed off to tools, so it reads completed.
 export type RunStatus = 'completed' | 'aborted' | 'error';
 
-export interface RecentRequest {
-  m: string;
-  i: number;
-  o: number;
-  t: number;
-  d?: number;
-  /** First-token latency, when the host recorded one. */
-  tf?: number;
-  /** Which agent wrote the session: pi, omp, or codex. */
-  h?: string;
-  cr?: number;
-  cw?: number;
-  // Undefined when the host recorded no cost; never backfilled.
-  usd?: number;
-  st: RunStatus;
-  code?: number;
-  note?: string;
-  /** Message id when the host provides one (transcript row id, opencode msg file). */
-  id?: string;
-}
-
-export interface SessionTokens {
-  messages: number;
-  totals: TokenBreakdown;
-  byModel: Record<string, TokenBreakdown>;
-  byDay: Record<string, TokenBreakdown>;
-  byDayModel: Record<string, Record<string, number>>;
-  byTool: Record<string, number>;
-  byModelMessages: Record<string, number>;
-  byHost: Record<string, Record<string, TokenBreakdown>>;
-  /** Model -> agent kind (`main`, `subagent`), so a subagent's work reads apart from its root's. */
-  byAgent: Record<string, Record<string, TokenBreakdown>>;
-  /** Model -> agent kind -> message count, so a share can read requests beside the tokens. */
-  byAgentMessages: Record<string, Record<string, number>>;
-  /** Model -> cost the host reported, over the messages that carried one. */
-  byModelMeasured: Record<string, number>;
-  /** Model -> messages that carried a cost. Compare to `byModelMessages` before trusting the sum. */
-  byModelCostMessages: Record<string, number>;
-  costMeasured: number;
-  recent: RecentRequest[];
-}
-
 export interface RtkHostAdoption {
   bashCalls: number;
   eligibleCalls: number;
@@ -163,9 +166,6 @@ export interface RtkAdoption {
   byHost: Record<string, RtkHostAdoption>;
 }
 
-function zeroBreakdown(): TokenBreakdown {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-}
 function stampMs(ts: string | number | undefined): number {
   return ts === undefined ? NaN : typeof ts === 'number' ? ts : Date.parse(ts);
 }
@@ -205,16 +205,6 @@ export function statusOf(msg: {
   return { st: 'completed', note };
 }
 
-function addInto(
-  into: TokenBreakdown,
-  u: { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown },
-): void {
-  for (const k of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) {
-    const v = u[k];
-    if (typeof v === 'number' && Number.isFinite(v) && v > 0) into[k] += Math.floor(v);
-  }
-}
-
 export function sessionsDirs(): string[] {
   const override = process.env.TERSIO_SESSIONS_DIR;
   if (override) return [override];
@@ -245,9 +235,9 @@ export function sessionsDirs(): string[] {
 }
 
 /** DeepSeek Harness keeps one zstd-compressed JSONL per session, under a workspace/session tree. */
-export function dshSessionFiles(cap = 2000): string[] {
+export function dshSessionFiles(): string[] {
   const out: string[] = [];
-  walkJsonl(path.join(homeDir(), '.dsh', 'sessions'), out, cap, '.zstd');
+  walkJsonl(path.join(homeDir(), '.dsh', 'sessions'), out, '.zstd');
   return out;
 }
 
@@ -389,18 +379,6 @@ export function readOpencodeDbRows(db: string, sinceMs: number): OpencodeDbRow[]
   }
 }
 
-/** Zero-padded two-digit number, for the day keys. */
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
-export function dayKey(ts: string | number): string | null {
-  const ms = typeof ts === 'number' ? ts : Date.parse(ts);
-  if (!Number.isFinite(ms)) return null;
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-}
-
 // OpenCode tool parts carry the command in the message blob; sqliteRead is line-based, so newlines are flattened in SQL.
 const OC_BASH_CMD = "replace(replace(json_extract(j.value,'$.state.input.command'), char(10), ' '), char(13), ' ')";
 const OC_BASH_TOOL =
@@ -460,7 +438,7 @@ function opencodeFileBash(file: string): { commands: string[]; sessionId: string
     return { commands: [], sessionId: '' };
   }
 }
-export function walkJsonl(dir: string, out: string[], cap: number, ext = '.jsonl'): void {
+export function walkJsonl(dir: string, out: string[], ext = '.jsonl'): void {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -468,148 +446,18 @@ export function walkJsonl(dir: string, out: string[], cap: number, ext = '.jsonl
     return;
   }
   for (const e of entries) {
-    if (out.length >= cap) return;
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) walkJsonl(full, out, cap, ext);
+    if (e.isDirectory()) walkJsonl(full, out, ext);
     else if (e.isFile() && e.name.endsWith(ext)) out.push(full);
   }
 }
-// Recent rows are a newest-first window over lifetime history; aggregates keep everything.
-export const RECENT_LIMIT = 2000;
+/** Session transcripts across every host folder. */
+export function sessionJsonlFiles(): string[] {
+  const files: string[] = [];
+  for (const dir of sessionsDirs()) walkJsonl(dir, files);
+  return files;
+}
 const FREE_SUFFIX = /(?::free|-free)$/i;
-// Parse buffer shared by live reads and usage.db syncs, so the store is a cache and never a fork.
-export interface SessionAccum {
-  byModel: Record<string, TokenBreakdown>;
-  byDay: Record<string, TokenBreakdown>;
-  byDayModel: Record<string, Record<string, number>>;
-  byTool: Record<string, number>;
-  byModelMessages: Record<string, number>;
-  byHost: Record<string, Record<string, TokenBreakdown>>;
-  /** Model -> agent kind (`main`, `subagent`), so a subagent's work reads apart from its root's. */
-  byAgent: Record<string, Record<string, TokenBreakdown>>;
-  /** Model -> agent kind -> message count. */
-  byAgentMessages: Record<string, Record<string, number>>;
-  /** Model -> cost the host itself reported, summed over the messages that carried one. */
-  byModelMeasured: Record<string, number>;
-  /** Model -> messages that carried a cost. Compare to `byModelMessages` before trusting the sum. */
-  byModelCostMessages: Record<string, number>;
-  totals: TokenBreakdown;
-  messages: number;
-  costMeasured: number;
-  recent: RecentRequest[];
-  /** Oldest timestamp held in `recent`, so the list stays bounded instead of growing with the store. */
-  recentFloor: number;
-}
-export function newSessionAccum(): SessionAccum {
-  return {
-    byModel: {},
-    byDay: {},
-    byDayModel: {},
-    byTool: {},
-    byModelMessages: {},
-    byHost: {},
-    byAgent: {},
-    byAgentMessages: {},
-    byModelMeasured: {},
-    byModelCostMessages: {},
-    totals: zeroBreakdown(),
-    messages: 0,
-    costMeasured: 0,
-    recent: [],
-    recentFloor: Number.POSITIVE_INFINITY,
-  };
-}
-/** Positive numbers floor to an int; anything else counts as 0. */
-function positiveInt(v: unknown): number {
-  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
-}
-
-export function ingestSessionRow(
-  accum: SessionAccum,
-  model: string,
-  usage: Record<string, unknown>,
-  ts: string | number | undefined,
-  durMs?: unknown,
-  run?: { st: RunStatus; code?: number; note?: string },
-  toolNames?: string[],
-  host?: string,
-  id?: string,
-  agent?: string,
-  ttftMs?: unknown,
-): boolean {
-  const watermark = readResetWatermark();
-  const ms = ts === undefined ? NaN : typeof ts === 'number' ? ts : Date.parse(ts);
-  if (watermark > 0 && (!Number.isFinite(ms) || ms < watermark)) return false;
-  addInto(accum.totals, usage);
-  const key = model.replace(FREE_SUFFIX, '').toLowerCase();
-  accum.byModel[key] ??= zeroBreakdown();
-  addInto(accum.byModel[key], usage);
-  accum.byModelMessages[key] = (accum.byModelMessages[key] ?? 0) + 1;
-  if (host) {
-    const hs = (accum.byHost[key] ??= {});
-    hs[host] ??= zeroBreakdown();
-    addInto(hs[host], usage);
-  }
-  if (agent) {
-    const as = (accum.byAgent[key] ??= {});
-    as[agent] ??= zeroBreakdown();
-    addInto(as[agent], usage);
-    const am = (accum.byAgentMessages[key] ??= {});
-    am[agent] = (am[agent] ?? 0) + 1;
-  }
-  if (Number.isFinite(ms)) {
-    const outcome = run ?? { st: 'completed' as RunStatus };
-    // Only the newest rows are read: skip below the floor, and a 50k-row store costs 2000 rows of memory.
-    if (accum.recent.length < RECENT_LIMIT || ms >= accum.recentFloor) {
-      accum.recent.push({
-        m: key,
-        i: positiveInt(usage.input),
-        o: positiveInt(usage.output),
-        t: ms,
-        d: durOf(durMs),
-        tf: durOf(ttftMs),
-        h: host,
-        cr: positiveInt(usage.cacheRead),
-        cw: positiveInt(usage.cacheWrite),
-        usd: costOf(usage),
-        st: outcome.st,
-        code: outcome.code,
-        note: outcome.note,
-        id,
-      });
-      if (accum.recent.length > RECENT_LIMIT) {
-        let drop = 0;
-        for (let k = 1; k < accum.recent.length; k += 1) if (accum.recent[k].t < accum.recent[drop].t) drop = k;
-        accum.recent.splice(drop, 1);
-        accum.recentFloor = accum.recent.reduce((lo, r) => Math.min(lo, r.t), Number.POSITIVE_INFINITY);
-      } else if (ms < accum.recentFloor) {
-        accum.recentFloor = ms;
-      }
-    }
-  }
-  const day = ts !== undefined ? dayKey(ts) : null;
-  if (day) {
-    accum.byDay[day] ??= zeroBreakdown();
-    addInto(accum.byDay[day], usage);
-    const sum = ['input', 'output', 'cacheRead', 'cacheWrite'].reduce(
-      (a, k) => a + (typeof usage[k] === 'number' && Number.isFinite(usage[k]) ? Math.floor(usage[k] as number) : 0),
-      0,
-    );
-    if (sum > 0) {
-      accum.byDayModel[day] ??= {};
-      accum.byDayModel[day][key] = (accum.byDayModel[day][key] ?? 0) + sum;
-    }
-  }
-  accum.messages += 1;
-  const measured = costOf(usage);
-  if (measured !== undefined) {
-    accum.costMeasured += measured;
-    accum.byModelMeasured[key] = (accum.byModelMeasured[key] ?? 0) + measured;
-    accum.byModelCostMessages[key] = (accum.byModelCostMessages[key] ?? 0) + 1;
-  }
-  for (const name of toolNames ?? []) accum.byTool[name] = (accum.byTool[name] ?? 0) + 1;
-  return true;
-}
 export type SessionLineKind = 'codex_provider' | 'codex_model' | 'dsh_model' | 'token_row' | 'assistant_row' | 'skip';
 
 /** One tool call with the facts the Tools page reads: name, argument bytes, result bytes, error flag. */
@@ -719,6 +567,8 @@ export interface SessionLine {
   ms?: number;
   /** The host's own message id, when the transcript carries one. */
   id?: string;
+  /** Claude Code's response id: every content block of one response repeats it, with the same usage. */
+  responseId?: string;
 }
 
 /** What a DeepSeek Harness transcript reveals across lines: the active model and each step's start. */
@@ -887,6 +737,7 @@ export function classifySessionLine(
     toolFacts,
     // Claude names the turn on the row and the response on the message; either is a stable entry id.
     id: typeof row.uuid === 'string' && row.uuid ? row.uuid : typeof msg.id === 'string' && msg.id ? msg.id : undefined,
+    responseId: row.type === 'assistant' && typeof msg.id === 'string' && msg.id ? msg.id : undefined,
   };
 }
 /**
@@ -1000,51 +851,6 @@ export function classifyOpencodeMessage(obj: OpencodeMessage | null | undefined)
   };
 }
 
-export function processOpencodeFile(accum: SessionAccum, text: string, file?: string): void {
-  let obj: unknown;
-  try {
-    obj = JSON.parse(text);
-  } catch {
-    return;
-  }
-  const message = obj as OpencodeMessage;
-  const parsed = classifyOpencodeMessage(message);
-  if (!parsed) return;
-  const id = file ? path.basename(file).replace(/\.[^.]+$/, '') || undefined : undefined;
-  ingestSessionRow(
-    accum,
-    parsed.model,
-    parsed.usage,
-    parsed.ms,
-    parsed.durMs,
-    { st: 'completed' as RunStatus },
-    opencodeToolNames(message),
-    'opencode',
-    id,
-    'main',
-    parsed.ttftMs,
-  );
-}
-
-// One v2 message row into the shared accum. The msg id is the row primary key.
-export function ingestOpencodeDbRow(accum: SessionAccum, row: OpencodeDbRow): void {
-  const parsed = classifyOpencodeMessage(row.row);
-  if (!parsed) return;
-  ingestSessionRow(
-    accum,
-    parsed.model,
-    parsed.usage,
-    parsed.ms,
-    parsed.durMs,
-    { st: 'completed' as RunStatus },
-    opencodeToolNames(row.row, row.tools),
-    'opencode',
-    row.id,
-    'main',
-    parsed.ttftMs,
-  );
-}
-
 // Fold `:free`/`-free` suffixes and case variants into one chart key.
 export function canonicalModelId(model: string): string {
   return canonicalPriceId(model.replace(FREE_SUFFIX, ''));
@@ -1053,158 +859,6 @@ export function canonicalModelId(model: string): string {
 export function messageRowId(row: unknown): string | undefined {
   const id = (row as { id?: unknown }).id;
   return typeof id === 'string' && id ? id : undefined;
-}
-
-// Vendor names mirror the dashboard map; family first, so gateway segments shadow it (minimaxai holds xai).
-const VENDOR_RES: Array<[RegExp, string]> = [
-  [/inclusionai|ling-/i, 'InclusionAI'],
-  [/minimax/i, 'MiniMax'],
-  [/grok|xai/i, 'xAI'],
-  [/stealth|space-bunny/i, 'Stealth'],
-  [/^beam$/i, 'Beam'],
-  [/openai|codex|gpt-|o1/i, 'OpenAI'],
-  [/muse|llama/i, 'Meta'],
-  [/deepseek/i, 'DeepSeek'],
-  [/qwen|qwq/i, 'Alibaba'],
-  [/glm|z-ai|zhipu/i, 'Z.ai'],
-  [/mimo/i, 'Xiaomi'],
-  [/kimi|moonshot/i, 'Moonshot'],
-  [/mistral/i, 'Mistral'],
-  [/claude|anthropic/i, 'Anthropic'],
-  [/gemini|google|gemma/i, 'Google'],
-  [/nemotron|nvidia/i, 'NVIDIA'],
-  [/devin|cognition|^swe[-/]/i, 'Cognition'],
-];
-
-function modelVendor(model: string): string {
-  // Tail first: gateway prefixes ("codex/openai/...") must not shadow the model author, so a DeepSeek or GLM run through Codex still reads as DeepSeek or Z.ai.
-  const segs = String(model).split('/').filter(Boolean);
-  for (let i = segs.length - 1; i >= 0; i--) {
-    for (const [re, name] of VENDOR_RES) {
-      if (re.test(segs[i])) return name;
-    }
-  }
-  // A pattern may span segments ("typesafe/jev"), so the whole string still gets one pass.
-  for (const [re, name] of VENDOR_RES) {
-    if (re.test(String(model))) return name;
-  }
-  return 'Other';
-}
-
-// Gateway variants of one model share a row under the display label.
-export function foldModelsByLabel(
-  byModel: Record<string, TokenBreakdown>,
-  byModelMessages: Record<string, number>,
-): { byModel: Record<string, TokenBreakdown>; byModelMessages: Record<string, number> } {
-  const folded: Record<string, TokenBreakdown> = {};
-  const messages: Record<string, number> = {};
-  for (const [model, t] of Object.entries(byModel)) {
-    const label = displayModelId(model);
-    folded[label] ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-    const into = folded[label];
-    into.input += t.input;
-    into.output += t.output;
-    into.cacheRead += t.cacheRead;
-    into.cacheWrite += t.cacheWrite;
-    messages[label] = (messages[label] ?? 0) + (byModelMessages[model] ?? 0);
-  }
-  return { byModel: folded, byModelMessages: messages };
-}
-/** Capitalize one word the way each vendor spells itself: GPT, SWE, AI, d4-style codes. */
-function capWord(s: string): string {
-  const low = s.toLowerCase();
-  if (low === 'openai') return 'OpenAI';
-  if (low === 'gpt') return 'GPT';
-  if (low === 'swe') return 'SWE';
-  if (low === 'ai') return 'AI';
-  if (/^\d+[a-z]+$/.test(low)) return low.toUpperCase();
-  if (s.length <= 2) return s.toUpperCase();
-  return s[0].toUpperCase() + s.slice(1).toLowerCase();
-}
-
-function seg(s: string): string {
-  return s.split('.').map(capWord).join('.');
-}
-
-function words(s: string): string {
-  return s
-    .split(/[-_:]+/)
-    .filter(Boolean)
-    .map(seg)
-    .join('-');
-}
-
-// Vendor-first labels, same fold as the dashboard: "Anthropic - Claude - Haiku-4.5".
-export function displayModelId(model: string): string {
-  const bare = model.replace(FREE_SUFFIX, '');
-  // The report already folds keys; folding again would lowercase the caps.
-  if (bare.includes(' - ')) return bare;
-  const segs = bare.split('/').filter(Boolean);
-  const tail = segs[segs.length - 1] ?? bare;
-  // One free model under two spellings; fold the alpha variant onto it.
-  const pretty = /^space-bunny(-alpha)?$/i.test(tail) ? 'Space-Bunny' : words(tail);
-  const vendor = modelVendor(bare);
-  if (vendor === 'Other') return segs.length > 1 ? `${words(segs[segs.length - 2])} - ${pretty}` : pretty;
-  const claude = pretty.match(/^claude[-_](.+)$/i);
-  if (vendor === 'Anthropic' && claude) return `Anthropic - Claude - ${claude[1]}`;
-  // GLM is always uppercase, and the vendor names Z.ai, so the label folds the same way.
-  const glm = pretty.match(/^glm[-_](.+)$/i);
-  if (vendor === 'Z.ai' && glm) return `Z.ai - GLM - ${glm[1]}`;
-  if (pretty.toLowerCase().startsWith(vendor.toLowerCase())) return pretty;
-  return `${vendor} - ${pretty}`;
-}
-
-export function importSessionTokens(): SessionTokens {
-  const accum = newSessionAccum();
-  const files: string[] = [];
-  for (const dir of sessionsDirs()) walkJsonl(dir, files, 2000);
-  // OpenCode message bodies are single JSON documents, not JSONL.
-  const ocFiles: string[] = [];
-  if (process.env.TERSIO_SESSIONS_DIR === undefined || process.env.TERSIO_OPENCODE_DIR !== undefined) {
-    walkJsonl(opencodeSessionsDir(), ocFiles, 5000, '.json');
-  }
-  for (const file of ocFiles) {
-    let text: string;
-    try {
-      text = fs.readFileSync(file, 'utf8');
-    } catch {
-      continue;
-    }
-    processOpencodeFile(accum, text, file);
-  }
-  // v2 hosts write sqlite, not the JSON tree above.
-  if (process.env.TERSIO_SESSIONS_DIR === undefined || process.env.TERSIO_OPENCODE_DB !== undefined) {
-    for (const row of readOpencodeDbRows(opencodeDbPath(), 0)) ingestOpencodeDbRow(accum, row);
-  }
-  const dshFiles = process.env.TERSIO_SESSIONS_DIR === undefined ? dshSessionFiles() : [];
-  for (const file of [...files, ...dshFiles]) {
-    const text = readSessionText(file);
-    if (text === null) continue;
-    processSessionText(
-      accum,
-      { codexProvider: null, codexModel: null, dshModel: null },
-      text,
-      hostOfSessionFile(file),
-      agentOfSessionText(text),
-    );
-  }
-  accum.recent.sort((a, b) => b.t - a.t);
-  return {
-    messages: accum.messages,
-    totals: accum.totals,
-    byModel: accum.byModel,
-    byDay: accum.byDay,
-    byDayModel: accum.byDayModel,
-    byTool: accum.byTool,
-    byModelMessages: accum.byModelMessages,
-    byHost: accum.byHost,
-    byAgent: accum.byAgent,
-    byAgentMessages: accum.byAgentMessages,
-    byModelMeasured: accum.byModelMeasured,
-    byModelCostMessages: accum.byModelCostMessages,
-    costMeasured: accum.costMeasured,
-    recent: accum.recent.slice(0, RECENT_LIMIT),
-  };
 }
 
 // Which agent wrote a session file, from the directory it sits in.
@@ -1361,8 +1015,7 @@ export function readRtkAdoption(): RtkAdoption {
   const eligible = eligibleHeads(resolveRtkBinary());
   // A cached count is only valid for the head set that produced it.
   const headsKey = [...eligible].toSorted().join(',');
-  const files: string[] = [];
-  for (const dir of sessionsDirs()) walkJsonl(dir, files, 2000);
+  const files = sessionJsonlFiles();
   const live = new Set(files);
   for (const file of adoptionFileCache.keys()) {
     if (!live.has(file)) adoptionFileCache.delete(file);
@@ -1411,8 +1064,8 @@ export function readRtkAdoption(): RtkAdoption {
   }
   const ocFiles: string[] = [];
   if (process.env.TERSIO_SESSIONS_DIR === undefined || process.env.TERSIO_OPENCODE_DIR !== undefined) {
-    walkJsonl(opencodeSessionsDir(), ocFiles, 5000, '.json');
-    for (const file of ocFiles) {
+    walkJsonl(opencodeSessionsDir(), ocFiles, '.json');
+    for (const file of ocFiles.slice(0, 5000)) {
       const parsed = opencodeFileBash(file);
       countBashCommands(parsed.commands, eligible, opencode);
       if (parsed.sessionId) opencodeSessions.add(parsed.sessionId);
@@ -1446,100 +1099,6 @@ export function readRtkAdoption(): RtkAdoption {
     byHost: Object.fromEntries(Object.entries(byHost).map(([name, counts]) => [name, host(counts)])),
   };
 }
-export function processSessionText(
-  accum: SessionAccum,
-  state: { codexProvider: string | null; codexModel?: string | null; dshModel?: string | null },
-  text: string,
-  host?: string,
-  agent?: string,
-): void {
-  if (looksLikeCodexTranscript(text)) {
-    const parsed = parseCodexTranscript(text);
-    for (const request of parsed.requests) {
-      const { model } = codexModelIdentity(request.model, request.provider);
-      ingestSessionRow(
-        accum,
-        model,
-        request.usage as unknown as Record<string, unknown>,
-        request.endTs,
-        request.durationMs,
-        { st: request.status, code: request.code, note: request.note },
-        request.tools,
-        host ?? 'codex',
-        request.id,
-        agent,
-        request.ttftMs,
-      );
-    }
-    return;
-  }
-  // A call's result arrives on a later line, so the whole file is scanned for results first.
-  const results = collectToolResults(text);
-  // Per file: a transcript's model and step starts must not leak into the next file.
-  const dsh: DshParseState = { steps: new Map() };
-  const claude: ClaudeParseState = { requests: new Map() };
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const row = JSON.parse(line) as SessionLineRow;
-      const parsed = classifySessionLine(row, results, dsh, claude);
-      const rid = parsed.id ?? messageRowId(row);
-      if (parsed.kind === 'codex_provider') {
-        if (parsed.provider) state.codexProvider = parsed.provider;
-        continue;
-      }
-      if (parsed.kind === 'codex_model') {
-        if (parsed.model) state.codexModel = parsed.model;
-        continue;
-      }
-      if (parsed.kind === 'dsh_model') {
-        if (parsed.model) state.dshModel = parsed.model;
-        continue;
-      }
-      if (parsed.kind === 'token_row') {
-        const base = parsed.provider
-          ? `codex/${parsed.provider}`
-          : state.codexProvider
-            ? `codex/${state.codexProvider}`
-            : 'codex';
-        // The provider alone told you nothing about which model ran.
-        const model = state.codexModel ? `${base}/${state.codexModel}` : base;
-        ingestSessionRow(
-          accum,
-          model,
-          parsed.usage ?? {},
-          row.timestamp,
-          parsed.durMs,
-          { st: 'completed' as RunStatus },
-          undefined,
-          host ?? 'codex',
-          rid,
-          agent,
-        );
-        continue;
-      }
-      // A DeepSeek Harness row names no model itself; the session's last model/selection does.
-      const model = parsed.model ?? (row.type === 'assistant/message' ? (state.dshModel ?? undefined) : undefined);
-      if (parsed.kind !== 'assistant_row' || !model || !parsed.usage) continue;
-      ingestSessionRow(
-        accum,
-        model,
-        parsed.usage,
-        row.timestamp ?? row.time,
-        parsed.durMs,
-        parsed.run,
-        parsed.tools,
-        host,
-        rid,
-        agent,
-        parsed.ttftMs,
-      );
-    } catch {
-      /* skip corrupt lines */
-    }
-  }
-}
-
 // Lead binary of a shell string: first segment past `cd` chains and VAR=x assignments. Falls back to `bash`.
 const SKIP_HEADS = ['cd', 'echo', 'export', 'true', 'false'];
 export function leadBinary(command: unknown): string {
@@ -1557,20 +1116,6 @@ export function leadBinary(command: unknown): string {
   }
   return 'bash';
 }
-
-// Pricing lives in ./pricing.ts (live LiteLLM cache + fallback table).
-import {
-  DEFAULT_PRICE,
-  PRICE_TIERS_FIRM,
-  canonicalPriceId,
-  priceFor,
-  pricesOverridePath,
-  refreshPricesIfStale,
-  type PriceHit,
-  type PriceTier,
-} from './pricing.ts';
-import { co2GramsFor, energyWhFor } from './carbon.ts';
-import type { ModelPrice } from './pricing.ts';
 
 export { DEFAULT_PRICE, PRICE_TIERS_FIRM, priceFor, pricesOverridePath, refreshPricesIfStale };
 export { co2GramsFor, energyWhFor };
@@ -1640,13 +1185,19 @@ export function readUsage(): UsageRow[] {
   return rows;
 }
 
-// Delete the ledger file and return the rows cleared. Tersio-owned data only: transcripts and the RTK database stay.
+// Delete usage and Trim-2 ledgers; transcripts and the RTK database stay.
 export function clearUsageLedger(): number {
   const rows = readUsage().length;
+  try {
+    fs.unlinkSync(`${ledgerPath()}.trim2`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   try {
     fs.unlinkSync(ledgerPath());
   } catch {
     /* already absent */
   }
+  clearTrim2StatsCache();
   return rows;
 }

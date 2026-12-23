@@ -1,49 +1,49 @@
 // Upstream scorecard: how faithfully Tersio's five sources track their upstreams, and how current they are.
-import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { existsSync, promises as fs, readdirSync } from 'node:fs';
+import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {existsSync, promises as fs, readdirSync} from 'node:fs';
 import path from 'node:path';
-import { inflateRawSync } from 'node:zlib';
-import { isDeepStrictEqual } from 'node:util';
-import { PACKAGE_VERSION, args, flagValue, parseJsonObject } from './common.ts';
-import { newerThan } from './update.ts';
-import { checkBinarySource } from './upstream-binaries.ts';
-import { readState } from '../extensions/shared/state.ts';
-import { detectHosts, hostExtensionsDir } from './hosts.ts';
-import { CODEX_PLUGIN_FILES, codexPackagedPluginDir } from '../extensions/shared/codex-plugin.ts';
-import { CLAUDE_PLUGIN_FILES, claudePackagedPluginDir } from '../extensions/shared/claude-state.ts';
-import { cacheDelete, cacheGet, cacheKeys, cachePut, cacheStamp } from '../extensions/shared/cache-store.ts';
-import { readRetentionDays } from '../extensions/shared/plugin-settings.ts';
+import {inflateRawSync} from 'node:zlib';
+import {isDeepStrictEqual} from 'node:util';
+import {args, flagValue, PACKAGE_VERSION, parseJsonObject, textTable} from './common.ts';
+import {newerThan} from './update.ts';
+import {checkBinarySource} from './upstream-binaries.ts';
+import {readState} from '../extensions/shared/state.ts';
+import {detectHosts, hostExtensionsDir} from './hosts.ts';
+import {CODEX_PLUGIN_FILES, codexPackagedPluginDir} from '../extensions/shared/codex-plugin.ts';
+import {CLAUDE_PLUGIN_FILES, claudePackagedPluginDir} from '../extensions/shared/claude-state.ts';
+import {cacheDelete, cacheGet, cacheKeys, cachePut, cacheStamp} from '../extensions/shared/cache-store.ts';
+import {readRetentionDays} from '../extensions/shared/plugin-settings.ts';
 import {
-  EXT_DIR,
-  PI_PONYTAIL_FILES,
-  PONYTAIL_BUNDLE_FILES,
-  PONYTAIL_DIR,
-  PONYTAIL_PKG,
-  PONYTAIL_VERSION,
-  shippedOmpManifest,
-  sourcePath,
-  treeFileText,
-  treeFilesFor,
+    EXT_DIR,
+    PI_PONYTAIL_FILES,
+    PONYTAIL_BUNDLE_FILES,
+    PONYTAIL_DIR,
+    PONYTAIL_PKG,
+    PONYTAIL_VERSION,
+    shippedOmpManifest,
+    sourcePath,
+    treeFilesFor,
+    treeFileText,
+    treeIdFor,
 } from './manifest.ts';
-import { textTable } from './common.ts';
-import { adaptCavemanFull } from '../extensions/shared/updater.ts';
-import { CODEGRAPH_NPM_LATEST, installedCodegraphVersion } from './codegraph-bundle.ts';
+import {adaptCavemanFull} from '../extensions/shared/updater.ts';
+import {CODEGRAPH_NPM_LATEST, installedCodegraphVersion} from './codegraph-bundle.ts';
 import {
-  RTK_RELEASE_API,
-  RTK_REPO,
-  HEADROOM_RELEASE_API,
-  HEADROOM_REPO,
-  fetchJson,
-  httpsGet,
-  httpsGetBuffer,
-  normalizeRtkVersion,
-  piAgentDir,
-  pigAgentDir,
-  readTextIfExists,
-  resolveHeadroomBinary,
-  resolveRtkBinary,
-  tersioHome,
+    fetchJson,
+    HEADROOM_RELEASE_API,
+    HEADROOM_REPO,
+    httpsGet,
+    httpsGetBuffer,
+    normalizeRtkVersion,
+    piAgentDir,
+    pigAgentDir,
+    readTextIfExists,
+    resolveHeadroomBinary,
+    resolveRtkBinary,
+    RTK_RELEASE_API,
+    RTK_REPO,
+    tersioHome,
 } from '../extensions/shared/utils.ts';
 
 const GH = 'https://api.github.com';
@@ -76,6 +76,7 @@ const PSTACK_PATH = 'pstack/skills/poteto-mode/';
 
 /** Pins are deliberate: bump one only after reviewing the upstream diff it names. */
 export const CAVEMAN_PIN = 'v5.1.0';
+// Keep TRIM2_PIN and its release asset digests in extensions/shared/trim2-sidecar.ts in step.
 // c742dd6 is the newest commit that touched a body we track; every tracked pstack body was re-ported to it.
 export const PSTACK_PIN = 'c742dd61706fbacc1b95f1a20b7b988cf096ce6c';
 
@@ -415,7 +416,7 @@ function classifyFetch(e: unknown, ref: string): FetchFailure {
   return { status: 'error', reason: msg.slice(0, 80) };
 }
 
-interface TreeResult {
+export interface TreeResult {
   entries: Map<string, string> | null;
   failure: FetchFailure | null;
 }
@@ -1093,6 +1094,21 @@ export function codexRuntimeFileMatches(rel: string, expected: string, installed
   return false;
 }
 
+/** An installed Claude `.mcp.json` is usable when it names a `tersio` server with a launch command; the command itself is per machine. */
+function mcpEntryUsable(text: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== 'object' || parsed === null || !('mcpServers' in parsed)) return false;
+    const servers = parsed.mcpServers;
+    if (typeof servers !== 'object' || servers === null || !('tersio' in servers)) return false;
+    const entry = servers.tersio;
+    if (typeof entry !== 'object' || entry === null || !('command' in entry) || !('args' in entry)) return false;
+    return typeof entry.command === 'string' && entry.command !== '' && Array.isArray(entry.args);
+  } catch {
+    return false;
+  }
+}
+
 /** Per host: does the tree each agent loads carry this build's bytes, and does its manifest load every entry? */
 async function checkHosts(): Promise<HostRow[]> {
   const rows: HostRow[] = [];
@@ -1159,6 +1175,15 @@ async function checkHosts(): Promise<HostRow[]> {
       const staleFiles: string[] = [];
       const missingFiles: string[] = [];
       for (const rel of CLAUDE_PLUGIN_FILES) {
+        // The installer resolves the MCP launch command per machine, so no packaged copy can match it:
+        // the installed entry is checked for shape instead of text.
+        if (rel === '.mcp.json') {
+          const theirs = await readTextIfExists(path.join(host.dir, ...rel.split('/')));
+          if (theirs === null) missingFiles.push(rel);
+          else if (mcpEntryUsable(theirs)) matched++;
+          else staleFiles.push(rel);
+          continue;
+        }
         const expected = await readTextIfExists(path.join(claudePackagedPluginDir(), ...rel.split('/')));
         if (expected === null) continue;
         const theirs = await readTextIfExists(path.join(host.dir, ...rel.split('/')));
@@ -1180,7 +1205,7 @@ async function checkHosts(): Promise<HostRow[]> {
       });
       continue;
     }
-    const treeId = host.id === 'omp' ? 'opencode' : host.id;
+    const treeId = treeIdFor(host.id);
     const base = host.id === 'omp' ? (host.dir ? path.join(host.dir, 'extensions') : null) : hostExtensionsDir(host.id);
     if (!host.installed || !base) {
       rows.push({
@@ -1575,6 +1600,12 @@ function printScorecard(card: Scorecard, cached: boolean, strict: boolean): void
   }
 }
 
+/** Write the markdown report; rejects when the target cannot be written. */
+export async function writeScorecardReport(card: Scorecard, file: string): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, scorecardMarkdown(card), 'utf8');
+}
+
 /** The scorecard command: read, cache, print, and gate. */
 export async function runUpstream(): Promise<void> {
   await migrateLayout();
@@ -1605,9 +1636,13 @@ export async function runUpstream(): Promise<void> {
     // The report prints above. `--md <file>` is the only way it touches the disk, and only where asked.
     const mdFile = flagValue('--md');
     if (mdFile) {
-      await fs.mkdir(path.dirname(mdFile), { recursive: true }).catch(() => {});
-      await fs.writeFile(mdFile, scorecardMarkdown(card), 'utf8').catch(() => {});
+      try {
+        await writeScorecardReport(card, mdFile);
       console.log(`  Report: ${mdFile}`);
+      } catch (e) {
+        console.error(`[fail] Could not write ${mdFile}: ${(e as Error).message}`);
+        process.exitCode = 1;
+      }
     }
   }
   // A plain run only reports; --check, or --strict, turns a gap of ours, or drift past the ceiling, into a failure.

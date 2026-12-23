@@ -1,11 +1,13 @@
-import { isDeepStrictEqual } from 'node:util';
-import { findTopLevelKey, spliceTopLevelKey } from '../extensions/shared/jsonc-edit.ts';
+import {existsSync, promises as fs} from 'node:fs';
+import path from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
+import {findTopLevelKey, spliceTopLevelKey} from '../extensions/shared/jsonc-edit.ts';
 
 /** Edit plugin entries without rewriting other JSONC values or comments. */
 function parseConfig(text: string): Record<string, unknown> {
-  const stripped = text.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (part) =>
-    part.startsWith('"') ? part : ' ',
-  ).replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g, (part) => part.startsWith('"') ? part : '');
+  const stripped = text
+    .replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (part) => (part.startsWith('"') ? part : ' '))
+    .replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g, (part) => (part.startsWith('"') ? part : ''));
   let value: unknown;
   try {
     value = JSON.parse(stripped.trim() || '{}');
@@ -14,6 +16,32 @@ function parseConfig(text: string): Record<string, unknown> {
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a config object');
   return value as Record<string, unknown>;
+}
+
+/** The edit that registers `pluginDir` and drops the redundant rtk entry. Throws before anything is written. */
+export async function planOpencodeEntry(
+  configDir: string,
+  pluginDir: string,
+): Promise<{ file: string; raw: string; next: string }> {
+  const json = path.join(configDir, 'opencode.json');
+  const jsonc = path.join(configDir, 'opencode.jsonc');
+  if (existsSync(json) && existsSync(jsonc))
+    throw new Error(`Both OpenCode config files exist; merge them into one, then re-run: ${json}, ${jsonc}`);
+  const file = existsSync(jsonc) ? jsonc : json;
+  const raw = await fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return '{}\n';
+    throw error;
+  });
+  try {
+    const next = editOpencodePlugins(
+      raw,
+      (entry) => typeof entry === 'string' && /[\\/]opencode[\\/]plugins[\\/]rtk\.ts$/.test(entry),
+      pluginDir,
+    );
+    return { file, raw, next };
+  } catch (error) {
+    throw new Error(`Invalid or uneditable OpenCode config: ${file}: ${(error as Error).message}`, { cause: error });
+  }
 }
 
 export function editOpencodePlugins(raw: string, remove: (entry: unknown) => boolean, add?: string): string {
@@ -27,7 +55,8 @@ export function editOpencodePlugins(raw: string, remove: (entry: unknown) => boo
     if (!append) return raw;
     const text = raw.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, '').trim() ? raw : `${raw}\n{}`;
     const next = spliceTopLevelKey(text, 'plugins', kept);
-    if (!next || !isDeepStrictEqual(parseConfig(next), { ...config, plugins: kept })) throw new Error('Cannot safely edit OpenCode config');
+    if (!next || !isDeepStrictEqual(parseConfig(next), { ...config, plugins: kept }))
+      throw new Error('Cannot safely edit OpenCode config');
     return next;
   }
   if (kept.length === plugins.length && !append) return raw;
@@ -41,19 +70,31 @@ export function editOpencodePlugins(raw: string, remove: (entry: unknown) => boo
   let start = -1;
   let closed = false;
   while (pos < raw.length) {
-    if (/\s/.test(raw[pos]!)) { pos++; continue; }
+    if (/\s/.test(raw[pos]!)) {
+      pos++;
+      continue;
+    }
     tokens.lastIndex = pos;
     const token = tokens.exec(raw);
     if (!token) break;
     pos = tokens.lastIndex;
     const value = token[0];
     if (value.startsWith('//') || value.startsWith('/*')) continue;
-    if (depth === 0 && value === ']') { closed = true; break; }
-    if (depth === 0 && value === ',') { commas.push(token.index); continue; }
+    if (depth === 0 && value === ']') {
+      closed = true;
+      break;
+    }
+    if (depth === 0 && value === ',') {
+      commas.push(token.index);
+      continue;
+    }
     if (start < 0) start = token.index;
     if (value === '{' || value === '[') depth++;
     else if (value === '}' || value === ']') depth--;
-    if (depth === 0) { entries.push({ start, end: pos }); start = -1; }
+    if (depth === 0) {
+      entries.push({ start, end: pos });
+      start = -1;
+    }
   }
   if (!closed || entries.length !== plugins.length) throw new Error('Cannot edit OpenCode plugins');
   const edits: { start: number; end: number; text: string }[] = [];
@@ -72,7 +113,9 @@ export function editOpencodePlugins(raw: string, remove: (entry: unknown) => boo
     edits.push({ start: at, end: at, text: `${last ? ', ' : ''}${JSON.stringify(add)}` });
   }
   let next = raw;
-  for (const edit of edits.toSorted((a, b) => b.start - a.start)) next = next.slice(0, edit.start) + edit.text + next.slice(edit.end);
-  if (!isDeepStrictEqual(parseConfig(next), { ...config, plugins: kept })) throw new Error('Cannot safely edit OpenCode config');
+  for (const edit of edits.toSorted((a, b) => b.start - a.start))
+    next = next.slice(0, edit.start) + edit.text + next.slice(edit.end);
+  if (!isDeepStrictEqual(parseConfig(next), { ...config, plugins: kept }))
+    throw new Error('Cannot safely edit OpenCode config');
   return next;
 }

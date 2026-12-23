@@ -169,7 +169,13 @@ export async function runModes(argv: string[]): Promise<void> {
     );
   }
 
-  if (host) await saveHostDefaults(host, fields, next, { quiet: true });
-  else await writePluginSettings(next, { quiet: true });
+  try {
+    if (host) await saveHostDefaults(host, fields, next, { quiet: true });
+    else await writePluginSettings(next, mode === 'codegraph-sync' ? ['codegraphSync'] : fields, { quiet: true });
+  } catch (error) {
+    console.error(`[fail] ${(error as Error).message}`);
+    process.exitCode = 1;
+    return;
+  }
   console.log(`Session defaults${host ? ` for ${host}` : ''} saved: ${formatModesProfile(next, host)}`);
 }

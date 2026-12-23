@@ -17,6 +17,8 @@ export interface ToastSpec {
   desc: string
   icon?: string
   actions?: ToastAction[]
+  /** Runs when the X closes the toast, not when an action does. */
+  onDismiss?: () => void
 }
 
 interface Item extends ToastSpec {
@@ -100,7 +102,10 @@ export function ToasterProvider({ children }: { children: React.ReactNode }) {
                           type="button"
                           className="-mt-0.5 -mr-0.5 grid size-5 shrink-0 place-items-center rounded-md text-dim hover:bg-track hover:text-ink"
                           aria-label={`Dismiss ${t.title}`}
-                          onClick={() => dismiss(t.id)}
+                          onClick={() => {
+                            dismiss(t.id)
+                            t.onDismiss?.()
+                          }}
                         >
                           <Icon name="x" className="size-3" />
                         </button>

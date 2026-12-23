@@ -41,7 +41,7 @@ import { headroomProxyPort } from './headroom-proxy.ts';
 import { describeHeadroomRoute, readHeadroomRoute } from './headroom-routing.ts';
 import type { RtkAdoption } from './usage-ledger.ts';
 import { hostOfSessionFile, readRtkAdoption, readSessionText, usdCost } from './usage-ledger.ts';
-import { codexModelIdentity, looksLikeCodexTranscript, parseCodexTranscript } from './codex-transcript.ts';
+import { codexModelIdentity, codexTotalKey, looksLikeCodexTranscript, parseCodexTranscript } from './codex-transcript.ts';
 
 export const RANGES: readonly RangeKey[] = ['1h', '24h', '7d', '30d', '90d', 'all'];
 
@@ -388,6 +388,12 @@ function readBlocks(db: string, queries: Array<[name: string, sql: string]>): Ma
   return map;
 }
 
+/** The reset watermark `clearUsageDb` writes, or 0 before any reset. */
+function resetAt(db: string): number {
+  const at = Number(readBlocks(db, [['reset', `SELECT v FROM meta WHERE k = 'reset_at'`]]).get('reset')?.[0]?.[0]);
+  return Number.isFinite(at) && at > 0 ? at : 0;
+}
+
 function tableColumns(db: string, table: string): Set<string> {
   try {
     const out = sqliteScript(db, `SELECT name FROM pragma_table_info('${table}');\n`);
@@ -633,6 +639,7 @@ function readStatsDb(
   parts: Set<string>,
   offset = 0,
   folder = COL.folder,
+  resetFloor = 0,
 ): Partial<AgentStats> {
   const where = rangeWhere(cutoff, COL.timestamp);
   const errorWhere = `WHERE ${COL.stopReason} = 'error'${cutoff > 0 ? ` AND ${COL.timestamp} >= ${Math.floor(cutoff)}` : ''}`;
@@ -684,9 +691,9 @@ function readStatsDb(
       .map(([name, sql]) => [name, sql] as [string, string]),
   );
 
-  // Models and tools are keyed by root, so a child outside the window still folds into its session.
-  const traceModels = readTraceModels(db);
-  const traceTools = readTraceToolCounts(db);
+  // Models and tools are keyed by root, so a child outside the window still folds into its session; only a reset cuts them.
+  const traceModels = readTraceModels(db, resetFloor);
+  const traceTools = readTraceToolCounts(db, resetFloor);
   const traces = foldTraces(
     (out.get('traces') ?? []).map((r) => {
       // Both readers are keyed by root, so every file of a session reads the session's totals.
@@ -936,14 +943,14 @@ function readToolSeries(db: string, cutoff: number, bucketMs: number): Partial<A
   };
 }
 
-/** Tool calls per root session, with every child transcript folded in. */
-function readTraceToolCounts(db: string): Map<string, number> {
+/** Tool calls per root session, with every child transcript folded in. Rows before the reset watermark stay out. */
+function readTraceToolCounts(db: string, resetFloor: number): Map<string, number> {
   const counts = new Map<string, number>();
   try {
     const names = `CASE WHEN m.tools LIKE '[%' THEN m.tools ELSE '[]' END`;
     const out = sqliteScript(
       db,
-      `SELECT ${COL.session}, COUNT(*) FROM ${SOURCE}, json_each(${names}) te GROUP BY 1;\n`,
+      `SELECT ${COL.session}, COUNT(*) FROM ${SOURCE}, json_each(${names}) te ${rangeWhere(resetFloor, COL.timestamp)} GROUP BY 1;\n`,
     );
     for (const line of out.split('\n')) {
       if (!line.trim()) continue;
@@ -958,11 +965,14 @@ function readTraceToolCounts(db: string): Map<string, number> {
   return counts;
 }
 
-/** Distinct models per root session, with every child transcript folded in. */
-function readTraceModels(db: string): Map<string, string[]> {
+/** Distinct models per root session, with every child transcript folded in. Rows before the reset watermark stay out. */
+function readTraceModels(db: string, resetFloor: number): Map<string, string[]> {
   const models = new Map<string, Set<string>>();
   try {
-    const out = sqliteScript(db, `SELECT ${COL.session}, ${COL.model} FROM ${SOURCE} GROUP BY 1, 2;\n`);
+    const out = sqliteScript(
+      db,
+      `SELECT ${COL.session}, ${COL.model} FROM ${SOURCE} ${rangeWhere(resetFloor, COL.timestamp)} GROUP BY 1, 2;\n`,
+    );
     for (const line of out.split('\n')) {
       if (!line.trim()) continue;
       const [file, model] = line.split('\t');
@@ -2033,6 +2043,7 @@ function codexRequestEntry(
   let direct: Record<string, unknown> | null = null;
   let directPriority = -1;
   let model = '';
+  let lastTotal = '';
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let row: Record<string, unknown>;
@@ -2071,7 +2082,10 @@ function codexRequestEntry(
       if (String(completedItem.type) === 'AgentMessage' && Number.isFinite(ts))
         assistants.push({ ts, message: completedItem });
     }
-    if ((type === 'token_usage_record' || payloadType === 'token_count') && Number.isFinite(ts)) {
+    const total = payloadType === 'token_count' ? codexTotalKey(payload) : '';
+    const repeated = total !== '' && total === lastTotal;
+    if (total !== '') lastTotal = total;
+    if (!repeated && (type === 'token_usage_record' || payloadType === 'token_count') && Number.isFinite(ts)) {
       tokens.push({ ts, id: String(payload.response_id ?? ''), row });
     }
   }
@@ -2221,27 +2235,30 @@ export function readAgentStats(
     return stats;
   }
 
+  // A reset hides the rows before it from every usage figure. Quota windows and rtk are their own stores and keep the range.
+  const reset = resetAt(db);
+  const since = Math.max(cutoff, reset);
   // The bucket width depends on the span, so the bounds come first.
   const bounds = readBlocks(db, [
     [
       'bounds',
-      `SELECT MIN(${COL.timestamp}), MAX(${COL.timestamp}) FROM ${SOURCE} ${rangeWhere(cutoff, COL.timestamp)}`,
+      `SELECT MIN(${COL.timestamp}), MAX(${COL.timestamp}) FROM ${SOURCE} ${rangeWhere(since, COL.timestamp)}`,
     ],
   ]);
   const [firstTs, lastTs] = bounds.get('bounds')?.[0] ?? [];
   stats.bucketMs = bucketSize(range, numOrNull(firstTs), numOrNull(lastTs));
 
-  Object.assign(stats, readStatsDb(db, cutoff, stats.bucketMs, parts, offset, folderExpr(cols.has('cwd'))));
-  if (parts.has('seriesByProvider')) stats.seriesByProvider = readProviderSeries(db, cutoff, stats.bucketMs);
-  if (parts.has('modelSeries')) stats.modelSeries = readModelSeries(db, cutoff, stats.bucketMs);
-  if (parts.has('modelPerformance')) stats.modelPerformance = readModelPerformance(db, cutoff, stats.bucketMs);
+  Object.assign(stats, readStatsDb(db, since, stats.bucketMs, parts, offset, folderExpr(cols.has('cwd')), reset));
+  if (parts.has('seriesByProvider')) stats.seriesByProvider = readProviderSeries(db, since, stats.bucketMs);
+  if (parts.has('modelSeries')) stats.modelSeries = readModelSeries(db, since, stats.bucketMs);
+  if (parts.has('modelPerformance')) stats.modelPerformance = readModelPerformance(db, since, stats.bucketMs);
   if (parts.has('tools')) {
-    Object.assign(stats, readToolSeries(db, cutoff, stats.bucketMs));
+    Object.assign(stats, readToolSeries(db, since, stats.bucketMs));
     // rtk's own database is second, so a Tools page never fails on it.
     stats.rtk = readRtk(cutoff);
   }
   if (stats.byModel.length > 0) stats.topModels = stats.byModel.slice(0, 12);
-  if (parts.has('providerHourly')) stats.providerHourly = readProviderHourly(db, cutoff);
+  if (parts.has('providerHourly')) stats.providerHourly = readProviderHourly(db, since);
   if (parts.has('recent')) stats.requestStats = computeRequestStats(stats.recent, stats.overall);
   if (parts.has('windows')) {
     Object.assign(stats, computeWindows(readWindowSamples(cutoff), readProviderTokens(db, cutoff)));

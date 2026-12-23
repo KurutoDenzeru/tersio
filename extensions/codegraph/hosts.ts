@@ -3,18 +3,20 @@
 // surface (Codex, Claude Code, DeepSeek Harness) reach the same engine through tersio_codegraph.
 
 import {
-  ensureInitializedAndWatching,
-  exploreSymbol,
-  getCodeGraphStatus,
-  indexCodeGraph,
-  onToolFinished,
-  stopWatching,
-  syncCodeGraph,
+    ensureInitializedAndWatching,
+    exploreSymbol,
+    getCodeGraphStatus,
+    indexCodeGraph,
+    onToolFinished,
+    releaseWatching,
+    stopWatching,
+    syncCodeGraph,
 } from './client.ts';
-import { findRepoRoot, formatExplore, resolveCodeGraphLibrary } from './shared.ts';
-import { readCodegraphDefault } from '../shared/plugin-settings.ts';
-import { hostIdOf } from '../shared/host.ts';
-import type { ExtensionApi, ExtensionCtx, ToolResultEvent } from '../shared/types.ts';
+import {findRepoRoot, formatExplore, resolveCodeGraphLibrary} from './shared.ts';
+import {readCodegraphDefault} from '../shared/plugin-settings.ts';
+import {hostIdOf, injectPromptText} from '../shared/host.ts';
+import {systemPromptIncludes} from '../shared/session-state.ts';
+import type {ExtensionApi, ExtensionCtx, SystemPromptEvent, ToolResultEvent} from '../shared/types.ts';
 
 interface ZodChain {
   describe(text: string): ZodChain;
@@ -49,20 +51,29 @@ function toolResult(
   );
 }
 
+const CODEGRAPH_SEARCH_GUIDANCE =
+  'Search exact symbols or paths first; read matching lines and widen as needed. Prefer CodeGraph for callers and dependencies when available.';
+
 export default function codegraphExtension(pi: ExtensionApi): void {
   let bootstrapNotice = false;
   let unavailableNotice = false;
   // Roots whose watcher this session already started, so a prompt does not retry a failed build every turn.
   const started = new Set<string>();
+  // This load's identity among the sessions sharing a watcher.
+  const holder = {};
   const host = hostIdOf(pi);
 
   // Session hooks start the index and watcher only where CodeGraph is on. Tools and the command stay registered either way.
-  const startSession = async (ctx: ExtensionCtx | undefined, perPrompt: boolean) => {
+  const startSession = async (
+    ctx: ExtensionCtx | undefined,
+    perPrompt: boolean,
+    enabled = readCodegraphDefault(host) === 'on',
+  ) => {
     const cwd = ctx?.cwd ?? pi.cwd ?? process.cwd();
-    if (readCodegraphDefault(host) !== 'on') {
+    if (!enabled) {
       // Switched off mid-session: the worker and its sync timer must not keep running.
       const root = findRepoRoot(cwd);
-      if (root && started.delete(root)) await stopWatching(cwd).catch(() => undefined);
+      if (root && started.delete(root)) await stopWatching(cwd, holder).catch(() => undefined);
       return;
     }
     const root = findRepoRoot(cwd);
@@ -70,10 +81,14 @@ export default function codegraphExtension(pi: ExtensionApi): void {
     if (perPrompt && started.has(root)) return;
     try {
       const missing = !resolveCodeGraphLibrary();
-      const accepted = await ensureInitializedAndWatching(cwd, (message) => {
-        bootstrapNotice = false;
-        ctx?.ui?.notify?.(`CodeGraph installation failed: ${message}`, 'warning');
-      });
+      const accepted = await ensureInitializedAndWatching(
+        cwd,
+        (message) => {
+          bootstrapNotice = false;
+          ctx?.ui?.notify?.(`CodeGraph installation failed: ${message}`, 'warning');
+        },
+        holder,
+      );
       if (accepted) {
         started.add(root);
         unavailableNotice = false;
@@ -95,17 +110,30 @@ export default function codegraphExtension(pi: ExtensionApi): void {
       );
     }
   };
-  pi.on?.('before_agent_start', (_event: unknown, ctx?: ExtensionCtx) => startSession(ctx, true));
+  pi.on?.<SystemPromptEvent | undefined>('before_agent_start', async (event, ctx) => {
+    const enabled = readCodegraphDefault(host) === 'on';
+    await startSession(ctx, true, enabled);
+    if (!event) return;
+    if (!enabled) {
+      const sections = event.systemPromptOptions?.sections;
+      if (sections && Object.hasOwn(sections, 'codegraph-search')) delete sections['codegraph-search'];
+      return;
+    }
+    if (
+      systemPromptIncludes(event.systemPrompt, CODEGRAPH_SEARCH_GUIDANCE) ||
+      event.systemPromptOptions?.appendSystemPrompt?.includes(CODEGRAPH_SEARCH_GUIDANCE)
+    )
+      return;
+    return injectPromptText(pi, event, { text: CODEGRAPH_SEARCH_GUIDANCE, sectionTag: 'codegraph-search' });
+  });
   pi.on?.('session_start', (_event: unknown, ctx?: ExtensionCtx) => startSession(ctx, false));
   for (const eventName of ['session_tree', 'session_switch', 'session_branch']) {
     pi.on?.(eventName, (_event: unknown, ctx?: ExtensionCtx) => startSession(ctx, false));
   }
   if (host !== 'opencode') {
-    pi.on?.('session_shutdown', async (_event: unknown, ctx?: ExtensionCtx) => {
-      const cwd = ctx?.cwd ?? pi.cwd ?? process.cwd();
-      const root = findRepoRoot(cwd);
-      if (root) started.delete(root);
-      await stopWatching(cwd);
+    pi.on?.('session_shutdown', async () => {
+      started.clear();
+      await releaseWatching(holder);
     });
   }
 
@@ -130,7 +158,8 @@ export default function codegraphExtension(pi: ExtensionApi): void {
         const list = Array.isArray(params?.args) ? params.args : [];
         const raw = list.length > 0 ? list[0] : (params as { query?: unknown })?.query;
         const query = typeof raw === 'string' ? raw.trim() : '';
-        if (!query) return { text: 'Error: missing query argument for codegraph_explore.', details: { error: 'missing_query' } };
+        if (!query)
+          return { text: 'Error: missing query argument for codegraph_explore.', details: { error: 'missing_query' } };
         const result = await exploreSymbol(query, ctx?.cwd ?? process.cwd());
         return { text: formatExplore(result), details: { found: result.symbols.length } };
       });

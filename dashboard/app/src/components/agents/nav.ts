@@ -109,10 +109,6 @@ export const NAV_ITEMS: readonly NavItem[] = NAV.flatMap((group) => group.items)
 /** Page ids, in screen order: the router validates against these. */
 export const SECTIONS: readonly SectionId[] = NAV_ITEMS.map((item) => item.id)
 
-export function isSectionId(v: unknown): v is SectionId {
-  return typeof v === "string" && (SECTIONS as readonly string[]).includes(v)
-}
-
 /** The rail entry for a section, for the page title. */
 export function navItem(section: SectionId): NavItem {
   return NAV_ITEMS.find((item) => item.id === section) ?? NAV_ITEMS[0]

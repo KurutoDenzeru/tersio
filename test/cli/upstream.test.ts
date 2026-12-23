@@ -1,7 +1,7 @@
 // The scorecard's pure parts: a git blob id must match git's, every shipped pstack body must map to the upstream path it came from, and accuracy must count a fork that is present as a match.
 import { expect, test } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +22,7 @@ import {
   skillRoot,
   uncarriedOf,
   vendoredVerdict,
+  writeScorecardReport,
   zipEntries,
 } from '../../cli/upstream.ts';
 import { codexLocalPluginFiles } from '../../extensions/shared/codex-plugin.ts';
@@ -95,6 +96,9 @@ function row(overrides: Partial<SourceRow> = {}): SourceRow {
     note: '',
     uncarried: 0,
     uncarriedMoved: 0,
+    pinnedAt: null,
+    candidate: null,
+    preview: [],
     ...overrides,
   };
 }
@@ -187,6 +191,18 @@ function makeCard(sources: SourceRow[], hosts: HostRow[]): Scorecard {
 
 const clean: SourceRow = row();
 const host: HostRow = hostRow();
+
+// The --md write must reject, not swallow the error, when its target sits under a file.
+test('a scorecard report under a file rejects instead of pretending it was written', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-md-'));
+  try {
+    const blocker = path.join(dir, 'blocker');
+    writeFileSync(blocker, 'not a directory\n', 'utf8');
+    await expect(writeScorecardReport(makeCard([clean], [host]), path.join(blocker, 'report.md'))).rejects.toThrow(/EEXIST|ENOTDIR/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 /** A zip archive with deflated entries, built the way a release asset is built. */
 function zipFixture(files: Record<string, string>): Buffer {

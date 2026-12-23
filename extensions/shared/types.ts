@@ -76,6 +76,7 @@ export type PromptInjection = { systemPrompt: string[] } | { systemPrompt: strin
 /** A finished tool call, before its result reaches the model. pi and OMP provide it. */
 export interface ToolResultEvent {
   toolName?: string;
+  input?: Record<string, unknown>;
   content?: Array<{ type?: string; text?: string }>;
   isError?: boolean;
 }
@@ -127,7 +128,7 @@ export interface ExtensionApi {
   }>;
   cwd?: string;
   zod?: { z: unknown };
-  hostId?: 'pi' | 'omp' | 'opencode';
+  hostId?: 'pi' | 'omp' | 'opencode' | 'pig';
   setModel?: (model: AgentModel) => Promise<boolean>;
   getThinkingLevel?: () => string | undefined;
   setThinkingLevel?: (level: string) => Promise<void> | void;

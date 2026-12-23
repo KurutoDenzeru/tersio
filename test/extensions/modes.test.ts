@@ -1,27 +1,27 @@
-import { afterAll, afterEach, expect, test } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {afterAll, afterEach, expect, test} from 'vitest';
+import {spawnSync} from 'node:child_process';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {fileURLToPath} from 'node:url';
 import cavemanSessionExtension from '../../extensions/caveman/index.ts';
-import comboToggleExtension, { ponytailFallback } from '../../extensions/combo/index.ts';
+import comboToggleExtension, {ponytailFallback} from '../../extensions/combo/index.ts';
 import pstackSessionExtension from '../../extensions/pstack/index.ts';
 import ponytailExtension from '../../extensions/ponytail/pi-extension/index.ts';
 import {
-  deriveLevel,
-  getSharedComboState,
-  isComboPresetActive,
-  normalizeComboLevel,
-  OMP_SUBAGENT_MARKER,
-  resetSharedComboState,
-  setSharedComboLevel,
-  setSharedComboMode,
+    deriveLevel,
+    getSharedComboState,
+    isComboPresetActive,
+    normalizeComboLevel,
+    OMP_SUBAGENT_MARKER,
+    resetSharedComboState,
+    setSharedComboLevel,
+    setSharedComboMode,
 } from '../../extensions/shared/session-state.ts';
-import type { ExtensionApi, ExtensionCtx, SessionEntry } from '../../extensions/shared/types.ts';
-import { readCavemanDefault } from '../../extensions/shared/plugin-settings.ts';
-import { ruleBodyProblem, ruleDir } from '../../extensions/shared/utils.ts';
-import { cliEnv, withHome } from '../helpers/env.ts';
+import type {ExtensionApi, ExtensionCtx, SessionEntry} from '../../extensions/shared/types.ts';
+import {readCavemanDefault} from '../../extensions/shared/plugin-settings.ts';
+import {ruleBodyProblem, ruleDir} from '../../extensions/shared/utils.ts';
+import {cliEnv, withHome} from '../helpers/env.ts';
 
 // A fresh home per run: mode setters persist defaults, so a shared fixture would leak one test into the next.
 const TEST_HOME = mkdtempSync(path.join(os.tmpdir(), 'tersio-modes-'));
@@ -53,11 +53,11 @@ function piHarness(entries: SessionEntry[] = []): { pi: TestPi; ctx: TestCtx } {
   const notifications: string[] = [];
   const statuses = new Map<string, string>();
   cavemanSessionExtension({
-    setLabel() { },
+    setLabel() {},
     registerCommand(name: string, config: { handler: CommandHandler }) {
       commands.set(name, config.handler);
     },
-    registerTool() { },
+    registerTool() {},
     appendEntry(customType: string, data: Record<string, unknown>) {
       entries.push({ type: 'custom', customType, data });
     },
@@ -94,11 +94,11 @@ function harness(entries: SessionEntry[] = []): { pi: TestPi; ctx: TestCtx } {
   cavemanSessionExtension({
     // The injected zod is how the extensions recognise an OMP host.
     zod: { z: {} },
-    setLabel() { },
+    setLabel() {},
     registerCommand(name: string, config: { handler: CommandHandler }) {
       commands.set(name, config.handler);
     },
-    registerTool() { },
+    registerTool() {},
     appendEntry(customType: string, data: Record<string, unknown>) {
       entries.push({ type: 'custom', customType, data });
     },
@@ -524,10 +524,10 @@ function injectHandler(): ponytailEventHandler {
   comboToggleExtension({
     // The injected zod is how the extensions recognise an OMP host.
     zod: { z: {} },
-    setLabel() { },
-    registerCommand() { },
-    registerTool() { },
-    appendEntry() { },
+    setLabel() {},
+    registerCommand() {},
+    registerTool() {},
+    appendEntry() {},
     on(event: string, h: ponytailEventHandler) {
       if (event === 'before_agent_start') handler = h;
     },
@@ -686,9 +686,9 @@ test('Pi Ponytail follows mode changes written to the current session', async ()
   const entries: SessionEntry[] = [{ type: 'custom', customType: 'ponytail-mode', data: { mode: 'full' } }];
   const handlers = new Map<string, Parameters<Parameters<typeof ponytailExtension>[0]['on']>[1]>();
   ponytailExtension({
-    appendEntry() { },
-    sendUserMessage() { },
-    registerCommand() { },
+    appendEntry() {},
+    sendUserMessage() {},
+    registerCommand() {},
     on(event, handler) {
       handlers.set(event, handler);
     },
@@ -733,7 +733,7 @@ function instantiate(factory: (pi: ExtensionApi) => void, entries: SessionEntry[
     handlers,
     // Present `zod` marks this as the OMP host, so the adapter treats `systemPrompt` as an array.
     zod: { z: { object: (shape: unknown) => shape } },
-    setLabel() { },
+    setLabel() {},
     registerCommand(name, config) {
       commands.set(name, config.handler);
     },
@@ -822,9 +822,10 @@ test('a worker inherits pstack once and stops after the parent turns it off', as
     const workerCtx = { ...context(workerEntries).ctx, hasUI: false };
     await worker.handlers.get('session_start')!({} as never, workerCtx);
     const prompt = [OMP_SUBAGENT_MARKER];
-    const injected = (await worker.handlers.get('before_agent_start')!({ systemPrompt: prompt } as never, workerCtx)) as
-      | { systemPrompt: string[] }
-      | undefined;
+    const injected = (await worker.handlers.get('before_agent_start')!(
+      { systemPrompt: prompt } as never,
+      workerCtx,
+    )) as { systemPrompt: string[] } | undefined;
 
     expect(injected?.systemPrompt[0]).toBe(OMP_SUBAGENT_MARKER);
     expect(injected?.systemPrompt.join('\n').match(/pstack mode active for this session\./g)).toHaveLength(1);
@@ -834,7 +835,9 @@ test('a worker inherits pstack once and stops after the parent turns it off', as
     ).toBeUndefined();
 
     await parent.commands.get('pstack')!('off', parentCtx);
-    expect(await worker.handlers.get('before_agent_start')!({ systemPrompt: prompt } as never, workerCtx)).toBeUndefined();
+    expect(
+      await worker.handlers.get('before_agent_start')!({ systemPrompt: prompt } as never, workerCtx),
+    ).toBeUndefined();
   });
 });
 
@@ -955,10 +958,10 @@ test('a host section feeds the combo defaults this host starts from', async () =
     const statuses = new Map<string, string>();
     comboToggleExtension({
       zod: { z: {} },
-      setLabel() { },
-      registerCommand() { },
-      registerTool() { },
-      appendEntry() { },
+      setLabel() {},
+      registerCommand() {},
+      registerTool() {},
+      appendEntry() {},
       on(event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) {
         handlers.set(event, handler);
       },
@@ -975,7 +978,7 @@ test('a host section feeds the combo defaults this host starts from', async () =
             if (name === 'tersio') notifications.push(v);
           }
         },
-        notify() { },
+        notify() {},
       },
     };
     await handlers.get('session_start')!({}, ctx);
@@ -998,7 +1001,7 @@ test('a host-scoped mode override restores without shared per-mode defaults', as
     const combo = instantiate(comboToggleExtension, entries);
     const { statuses, ctx } = context(entries);
 
-    await combo.handlers.get('session_start')!({}, ctx);
+    await combo.handlers.get('session_start')!({} as never, ctx);
 
     expect(statuses.at(-1)).toContain('caveman:LITE');
     expect(entries).toContainEqual({

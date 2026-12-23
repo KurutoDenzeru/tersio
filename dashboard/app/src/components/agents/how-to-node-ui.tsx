@@ -1,53 +1,54 @@
 // Node option surfaces: shadcn dialogs for the mode levels, side drawers for hosts and the wrap center. Every control that used to live in the fold panel or the Modes tab lands here.
-import { useCallback, useEffect, useRef, useState } from "react"
-import { AgentLogo } from "@/components/agent-logos"
-import { Icon } from "@/components/icon"
-import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, } from "@/components/ui/dialog"
-import { Progress } from "@/components/ui/progress"
+import {useCallback, useEffect, useRef, useState} from "react"
+import {AgentLogo} from "@/components/agent-logos"
+import {Icon} from "@/components/icon"
+import {Button} from "@/components/ui/button"
+import {Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,} from "@/components/ui/dialog"
+import {Progress} from "@/components/ui/progress"
 import {
-  Drawer,
-  DrawerContent,
-  DrawerDescription,
-  DrawerFooter,
-  DrawerHeader,
-  DrawerTitle,
+    Drawer,
+    DrawerContent,
+    DrawerDescription,
+    DrawerFooter,
+    DrawerHeader,
+    DrawerTitle,
 } from "@/components/ui/drawer"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue, } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
-import { Spinner } from "@/components/ui/spinner"
-import { Skeleton } from "@/components/ui/skeleton"
-import { useToast } from "../toaster"
-import { cn } from "cn"
+import {Alert, AlertDescription, AlertTitle} from "@/components/ui/alert"
+import {Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue,} from "@/components/ui/select"
+import {Switch} from "@/components/ui/switch"
+import {Spinner} from "@/components/ui/spinner"
+import {Skeleton} from "@/components/ui/skeleton"
+import {useToast} from "../toaster"
+import {cn} from "cn"
 import {
-  checkVendor,
-  fetchHealth,
-  fetchRoutes,
-  type HeadroomRouteTarget,
-  type HealthReport,
-  type LitellmCompressionState,
-  postRoute,
-  postVendorAction,
-  type VendorRow,
+    checkVendor,
+    fetchHealth,
+    fetchRoutes,
+    type HeadroomRouteTarget,
+    type HealthReport,
+    type LitellmCompressionState,
+    postRoute,
+    postVendorAction,
+    type VendorRow,
 } from "@/lib/data"
-import type { DefaultsPayload, HostAction, HostState, NodeId } from "./pipeline-model"
+import type {DefaultsPayload, HostAction, HostState, NodeId} from "./pipeline-model"
 import {
-  ABOUT,
-  CODEGRAPH_SYNC_OPTIONS,
-  DEFAULT_ROWS_UI,
-  HOSTS,
-  MODES,
-  NO_EXTENSION_HOSTS,
-  nodeGlyph,
-  nodeTitle,
-  nodeValue,
-  OFF_DEFAULTS,
-  OMP_SESSION_ONLY_DISCLOSURE,
-  PICKER,
-  versionOf,
+    ABOUT,
+    CODEGRAPH_SYNC_OPTIONS,
+    DEFAULT_ROWS_UI,
+    HOSTS,
+    MODES,
+    NO_EXTENSION_HOSTS,
+    nodeGlyph,
+    nodeTitle,
+    nodeValue,
+    OFF_DEFAULTS,
+    OMP_SESSION_ONLY_DISCLOSURE,
+    PICKER,
+    TRIM2_HOSTS,
+    versionOf,
 } from "./pipeline-model"
-import type { ModeState } from "./shell"
+import type {ModeState} from "./shell"
 
 type HostId = "omp" | "pi" | "pig" | "opencode" | "dsh" | "codex" | "claude"
 
@@ -176,6 +177,12 @@ function SurfaceHeader({ node, version }: { node: NodeId; version?: string | nul
 export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => void }) {
   const toast = useToast()
   const [current, setCurrent] = useState<DefaultsPayload>(OFF_DEFAULTS)
+  const [trim2Stats, setTrim2Stats] = useState<{
+    bytesSaved: number
+    calls: number
+    retrievals: number
+  } | null>(null)
+  const supportsTrim2 = TRIM2_HOSTS[host] === true
   const [loaded, setLoaded] = useState(false)
   const revisions = useRef<Partial<Record<keyof DefaultsPayload, number>>>({})
   const confirmed = useRef<DefaultsPayload>(OFF_DEFAULTS)
@@ -191,8 +198,8 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
         (
           d:
             | (Partial<DefaultsPayload> & {
-              hosts?: Record<string, Partial<Record<string, string | boolean>>>
-            })
+                hosts?: Record<string, Partial<Record<string, string | boolean>>>
+              })
             | null,
         ) => {
           if (!d || pending.current || started !== generation.current) return
@@ -203,6 +210,7 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
             comboDefault: String(pick("comboDefault", "off")),
             comboLevel: "custom",
             cavemanDefault: String(pick("cavemanDefault", "off")),
+            trim2Default: section.trim2Default === true,
             rtkDefault:
               typeof pick("rtkDefault", false) === "boolean"
                 ? Boolean(pick("rtkDefault", false))
@@ -225,8 +233,36 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
   useEffect(() => {
     load()
   }, [load])
+  useEffect(() => {
+    setTrim2Stats(null)
+    if (!supportsTrim2) return
+    let active = true
+    fetch("/api/trim2")
+      .then((response) => {
+        if (!response.ok) throw new Error("Statistics unavailable")
+        return response.json()
+      })
+      .then(
+        (data: {
+          hosts?: Record<string, { bytesSaved: number; calls: number; retrievals: number }>
+        }) => {
+          if (active) setTrim2Stats(data.hosts?.[host] ?? null)
+        },
+      )
+      .catch(() => {
+        if (active) setTrim2Stats(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [host, supportsTrim2])
 
-  const saveValue = (field: keyof DefaultsPayload, value: string | boolean, label: string, shared: boolean): void => {
+  const saveValue = (
+    field: keyof DefaultsPayload,
+    value: string | boolean,
+    label: string,
+    shared: boolean,
+  ): void => {
     const revision = (revisions.current[field] ?? 0) + 1
     revisions.current[field] = revision
     generation.current++
@@ -240,15 +276,25 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
           body: JSON.stringify(shared ? { [field]: value } : { [field]: value, host }),
         })
         const data: { ok?: boolean; error?: string } = await response.json()
-        if (!data?.ok) throw new Error(data?.error ?? (shared ? "Unknown sync mode" : "Unknown level"))
+        if (!data?.ok)
+          throw new Error(data?.error ?? (shared ? "Unknown sync mode" : "Unknown level"))
         confirmed.current = { ...confirmed.current, [field]: value }
         onSaved()
-        toast(`${label} saved`, shared ? "Applies to every agent" : `Applies to new ${host} sessions`, "check")
+        toast(
+          `${label} saved`,
+          shared ? "Applies to every agent" : `Applies to new ${host} sessions`,
+          "check",
+        )
       } catch (error) {
-        setCurrent((c) => revisions.current[field] === revision ? { ...c, [field]: confirmed.current[field] } : c)
-        const message = error instanceof TypeError || error instanceof SyntaxError
-          ? "The dashboard server did not answer."
-          : error instanceof Error ? error.message : "The dashboard server did not answer."
+        setCurrent((c) =>
+          revisions.current[field] === revision ? { ...c, [field]: confirmed.current[field] } : c,
+        )
+        const message =
+          error instanceof TypeError || error instanceof SyntaxError
+            ? "The dashboard server did not answer."
+            : error instanceof Error
+              ? error.message
+              : "The dashboard server did not answer."
         toast("Could not save", message, "circle-exclamation-point")
       } finally {
         pending.current--
@@ -258,7 +304,12 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
   }
 
   const save = (row: (typeof DEFAULT_ROWS_UI)[number], id: string): void => {
-    saveValue(row.field, row.field === "rtkDefault" ? id === "on" : id, row.label, false)
+    saveValue(
+      row.field,
+      row.field === "rtkDefault" || row.field === "trim2Default" ? id === "on" : id,
+      row.label,
+      false,
+    )
   }
 
   // The sync interval is one schedule for every agent, so it is saved without a host.
@@ -268,10 +319,11 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
     <div className="grid gap-5">
       {DEFAULT_ROWS_UI.map((row) => {
         if (row.field === "codegraphDefault" && NO_EXTENSION_HOSTS[host]) return null
+        if (row.field === "trim2Default" && !supportsTrim2) return null
         const raw = current[row.field]
-        const isRtk = row.field === "rtkDefault"
-        // Headroom stores "on"/"off" strings, rtk a boolean; both render as one switch.
-        const isToggle = isRtk || row.field === "headroomDefault"
+        const isBoolean = row.field === "rtkDefault" || row.field === "trim2Default"
+        // Headroom stores "on"/"off" strings; boolean defaults use the same switch.
+        const isToggle = isBoolean || row.field === "headroomDefault"
         const value = String(raw ?? "off")
         const locked = !loaded
         if (isToggle) {
@@ -285,10 +337,19 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
                   {row.label}
                 </p>
                 <p className="mt-0.5 mb-0 text-xs text-dim">{row.hint}</p>
+                {row.field === "trim2Default" && (
+                  <p className="mt-0.5 mb-0 text-xs text-dim">
+                    {trim2Stats
+                      ? `${trim2Stats.bytesSaved.toLocaleString()} bytes saved · ${trim2Stats.calls.toLocaleString()} compressed results · ${trim2Stats.retrievals.toLocaleString()} successful retrievals`
+                      : "Statistics unavailable"}{" "}
+                    · Best-effort; collection starts with this version. Data → Reset clears these
+                    totals.
+                  </p>
+                )}
               </div>
               <Switch
                 size="sm"
-                checked={isRtk ? Boolean(raw) : value === "on"}
+                checked={isBoolean ? Boolean(raw) : value === "on"}
                 onCheckedChange={(on: boolean) => save(row, on ? "on" : "off")}
                 disabled={locked}
                 aria-label={`${row.label} default for ${host}`}
@@ -340,12 +401,23 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
             </span>
             CodeGraph sync
           </p>
-          <p className="mt-0.5 mb-0 text-xs text-dim">How the index follows file changes. Shared by every agent.</p>
+          <p className="mt-0.5 mb-0 text-xs text-dim">
+            How the index follows file changes. Shared by every agent.
+          </p>
         </div>
-        <Select value={current.codegraphSync} onValueChange={(v) => saveSync(v ?? "live")} disabled={!loaded}>
-          <SelectTrigger size="sm" className="w-[132px] shrink-0" aria-label="CodeGraph sync for every agent">
+        <Select
+          value={current.codegraphSync}
+          onValueChange={(v) => saveSync(v ?? "live")}
+          disabled={!loaded}
+        >
+          <SelectTrigger
+            size="sm"
+            className="w-[132px] shrink-0"
+            aria-label="CodeGraph sync for every agent"
+          >
             <SelectValue placeholder="Live (watcher)">
-              {CODEGRAPH_SYNC_OPTIONS.find((o) => o.id === current.codegraphSync)?.label ?? "Live (watcher)"}
+              {CODEGRAPH_SYNC_OPTIONS.find((o) => o.id === current.codegraphSync)?.label ??
+                "Live (watcher)"}
             </SelectValue>
           </SelectTrigger>
           <SelectContent>
@@ -361,6 +433,7 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
       </div>
       <p className="mono m-0 text-[10px] text-dim">
         Rows left off inherit the shared default — only what you set here belongs to {host}.
+        {supportsTrim2 && " Trim-2 has no shared default and is specific to this host."}
       </p>
     </div>
   )
@@ -384,7 +457,8 @@ export function ModeDrawer({
   const key = (MODES.find((m) => m.key === node)?.key ?? "headroom") as keyof typeof PICKER
   const picker = PICKER[key]
   const installed = HOSTS.filter(
-    (h) => hostState.installed[h.id] !== false && (node !== "codegraph" || !NO_EXTENSION_HOSTS[h.id]),
+    (h) =>
+      hostState.installed[h.id] !== false && (node !== "codegraph" || !NO_EXTENSION_HOSTS[h.id]),
   ).map((h) => h.id as HostId)
   const [scope, setScope] = useState<HostId | "all">("all")
   useEffect(() => {
@@ -542,13 +616,13 @@ export function HostDrawer({
               <Icon name="circle-exclamation-point" className="size-4" />
               <AlertTitle>Headroom for OMP is session-only</AlertTitle>
               <AlertDescription>
-                Turn on the shared Headroom default and a new OMP session uses a session-only transport to
-                compress supported OpenAI Completions and Responses, Anthropic, Google and Codex payloads
-                without replacing providers. Custom providers without payload events, Vertex, unsupported APIs,
-                judgment and discovery or prewarm requests may bypass compression; response-dependent streaming
-                features are limited. Permanent OMP routes stay disabled; any existing OMP
-                proxy route remains configured and may send prompts and credentials to the wrong upstream, so
-                restore its original endpoint.
+                Turn on the shared Headroom default and a new OMP session uses a session-only
+                transport to compress supported OpenAI Completions and Responses, Anthropic, Google
+                and Codex payloads without replacing providers. Custom providers without payload
+                events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may
+                bypass compression; response-dependent streaming features are limited. Permanent OMP
+                routes stay disabled; any existing OMP proxy route remains configured and may send
+                prompts and credentials to the wrong upstream, so restore its original endpoint.
               </AlertDescription>
             </Alert>
           )}
@@ -964,12 +1038,14 @@ export function HeadroomDrawer({
     // OMP never takes a durable route (its upstream cannot be verified before sending), so the
     // row states what actually compresses it: the session gateway the shared default starts.
     const sessionOnly =
-      target.name === "omp" && !on && headroomInstalled && nodeValue("headroom", "omp", modes) === "on"
+      target.name === "omp" &&
+      !on &&
+      headroomInstalled &&
+      nodeValue("headroom", "omp", modes) === "on"
     // The badge reads OMP's own section, which can disagree with the shared switch below; every
     // string names the section that decided, so it never points at a control that changes nothing.
     // `inherit` is a stored value the shared switch owns, so it is not an OMP override.
-    const storedOverride =
-      target.name === "omp" ? modes?.hosts?.omp?.headroomDefault : undefined
+    const storedOverride = target.name === "omp" ? modes?.hosts?.omp?.headroomDefault : undefined
     const ompOverride = storedOverride === "inherit" ? undefined : storedOverride
     const ompSource = ompOverride === undefined ? "The shared session default" : "OMP's own default"
     const ompFix = !headroomInstalled
@@ -1127,7 +1203,8 @@ export function HeadroomDrawer({
                       : "compressed in-session by Tersio"}
                 {litellm.enabled ? (
                   <span className="mono">
-                    {" "}&middot; gateway {litellm.gatewayUp ? "up" : "down"}, compressor{" "}
+                    {" "}
+                    &middot; gateway {litellm.gatewayUp ? "up" : "down"}, compressor{" "}
                     {litellm.compressorUp ? "up" : "down"}
                   </span>
                 ) : null}

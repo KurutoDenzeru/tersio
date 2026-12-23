@@ -56,7 +56,7 @@ Then run the CLI. Bare `tersio` opens a menu and asks which host to install into
 | [Claude Code](https://code.claude.com) | `tersio install --host claude` | `/plugin marketplace add KurutoDenzeru/tersio`<br>then `/plugin install tersio@tersio` |
 | [OpenCode](https://opencode.ai) | `tersio install --host opencode` | `opencode plugin add @krtclcdy/tersio` |
 | [Oh My Pi](https://github.com/can1357/oh-my-pi) | `tersio install --host omp` | `omp plugin install @krtclcdy/tersio` |
-| [pi](https://github.com/earendil-works/pi) | `tersio install --host pi` | `pi install npm:@krtclcdy/tersio` |
+| [Pi](https://github.com/earendil-works/pi) | `tersio install --host pi` | `pi install npm:@krtclcdy/tersio` |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | `tersio install --host dsh` | `dsh plugin --profile web add npm:@krtclcdy/tersio` |
 | [Pi-in-Go (PiG)](https://pi-in-go.dev) | `tersio install --host pig` | `pig install npm:@krtclcdy/tersio` |
 
@@ -70,7 +70,7 @@ npm exec --yes --prefer-online --package=@krtclcdy/tersio@latest -- tersio insta
 
 | Need | Detail |
 |---|---|
-| Host | [OMP](https://github.com/can1357/oh-my-pi), [pi](https://github.com/earendil-works/pi), [OpenCode](https://opencode.ai), [PiG](https://pi-in-go.dev), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), Codex, or [Claude Code](https://code.claude.com) — `tersio install --host <omp\|pi\|opencode\|pig\|dsh\|codex\|claude>` |
+| Host | [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://github.com/earendil-works/pi), [OpenCode](https://opencode.ai), [PiG](https://pi-in-go.dev), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), Codex, or [Claude Code](https://code.claude.com) — `tersio install --host <omp\|pi\|opencode\|pig\|dsh\|codex\|claude>` |
 | Node.js | 20.12+ with npm. The installed bin starts with `#!/usr/bin/env node`, so the CLI needs Node.js even when Bun runs it |
 | Bun | Optional. Preferred when on PATH, npm otherwise; also supplies SQLite in process |
 | SQLite | Bun, Node 22.5+ `node:sqlite`, or the `sqlite3` binary on PATH |
@@ -193,9 +193,9 @@ It is display-only — it never enters the model context, so it costs the sessio
 | `/ponytail off\|lite\|full\|ultra\|status` | [Ponytail](https://github.com/DietrichGebert/ponytail) code levels. |
 | `/pstack on\|off\|status` | [pstack](https://github.com/cursor/plugins/tree/main/pstack) rigor mode. Opt-in; `normal mode` clears it. |
 | `/headroom on\|off\|status` | [Headroom](https://github.com/headroomlabs-ai/headroom) compression. Opt-in; for OMP it compresses supported request payloads without replacing provider extensions. Tersio reads its savings and never installs it silently. |
-| `/codegraph on\|off\|status` | [CodeGraph](https://github.com/colbymchenry/codegraph) code search. Opt-in; the sync interval is shared across agents. |
+| `/codegraph on\|off\|status` | [CodeGraph](https://github.com/colbymchenry/codegraph) code search. On by default on OMP, pi, PiG, and OpenCode; the sync interval is shared across agents. |
 | `/tersio status [on\|off\|toggle]` | Active modes and combo level. `on`, `off`, or `toggle` shows or hides the footer status line and saves the choice for this agent. |
-| `/tersio update <ponytail\|rtk\|caveman\|all> [--dry-run]` | Update add-ons. |
+| `/tersio update <rtk\|caveman\|all> [--dry-run]` | Update add-ons. |
 | `/tersio dashboard` | Open the dashboard. |
 | `/tersio help` | This table. |
 
@@ -216,7 +216,7 @@ Shared, and identical for every host:
 
 The installer writes `<file>.bak` before it replaces a source. `tersio doctor --fix extensions` restores a damaged tree, and `doctor --fix registrations` drops retired or duplicate `config.yml` entries.
 
-Settings → **Data** holds snapshots, the backup schedule, retention (7 days to Forever; older usage rows drop on the next sync; transcripts stay), and Reset behind Advanced. Restore saves the current state first, then copies the snapshot over the live files; delete never touches live data. Both ask first, name what they change, and leave files outside the snapshot untouched. Reset confirms, clears the ledger and its RTK rows, hides the summary, and keeps transcripts, rtk history, and prices.
+Settings → **Data** holds snapshots, the backup schedule, retention (7 days to Forever; older usage rows drop on the next sync; transcripts stay), and Reset behind Advanced. Restore saves the current state first, then copies the snapshot over the live files; delete never touches live data. Snapshots leave out omp's login database, and a restore never touches it. Both ask first, name what they change, and leave files outside the snapshot untouched. Reset confirms, clears the usage ledger, Trim-2 metrics, and RTK rows, hides the summary, and keeps transcripts, RTK history, and prices.
 
 Active modes reassert after Ponytail's prompt block on every top-level turn, including after history compaction.
 
@@ -224,15 +224,15 @@ Active modes reassert after Ponytail's prompt block on every top-level turn, inc
 
 **Ponytail or Combo command missing on OMP:** confirm `~/.omp/plugins/package.json` lists `@krtclcdy/tersio`, then run `tersio install`, restart OMP, and check `tersio doctor`. A damaged tree is repaired by `tersio doctor --fix extensions`.
 
-**RTK missing:** rtk is part of Tersio, so `tersio install` runs rtk's own quick install for you — `curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/master/install.sh | sh` on macOS/Linux, `winget install rtk-ai.rtk` on Windows — then binds it, reading `~/.local/bin` even before your shell picks it up. If that install cannot run, it prints rtk's install page — [rtk-ai.app/docs/getting-started/installation](https://www.rtk-ai.app/docs/getting-started/installation/) — and finishes everything else.
+**RTK missing:** rtk is part of Tersio, so `tersio install` installs it when no binary is found — rtk's own install script from a pinned rtk release on macOS/Linux, `winget` on Windows — then binds it, reading `~/.local/bin` even before your shell picks it up. If that install cannot run, it prints rtk's install page — [rtk-ai.app/docs/getting-started/installation](https://www.rtk-ai.app/docs/getting-started/installation/) — and finishes everything else.
 
 **Headroom installed somewhere unusual:** point Tersio at the binary with `TERSIO_HEADROOM_BIN=/path/to/headroom`; the install and the routing both read it.
 
-**Headroom dashboard port taken:** the durable proxy owns `8787`. When an OMP session starts beside another agent, its dashboard moves to `TERSIO_OMP_HEADROOM_DASHBOARD_PORT` (default `8790`) and the warning names the URL. A proxy started outside Tersio cannot claim the port, so stop it or set `TERSIO_HEADROOM_PROXY_URL` to a free port for the agents you start.
+**Headroom dashboard port taken:** the durable proxy owns `8787`. An OMP session's Headroom dashboard never binds it: it always listens on `TERSIO_OMP_HEADROOM_DASHBOARD_PORT` (default `8790`). When that port is taken, the session runs without its own dashboard and compression is unaffected; it warns only when the holder is another program, not a sibling Tersio session.
 
 **RTK savings and adoption:** the Gain numbers read rtk's own `history.db` (`%LOCALAPPDATA%\rtk` on Windows), so pi and OpenCode runs are already in them. The adoption row counts executed Bash calls from the omp and pi transcripts and OpenCode's v2 sqlite or pre-v2 JSON tree. The eligible list comes from `rtk rewrite`, cached per binary version. Native tool calls (`read`/`edit`/`eval`) and exact bytes bypass RTK.
 
-**RTK update available:** `tersio update`, `tersio doctor`, and the dashboard report the version rtk upstream ships. Tersio never installs it; update rtk with its own installer.
+**RTK update available:** `tersio update`, `tersio doctor`, and the dashboard report the version rtk upstream ships. Tersio installs rtk only when it is missing and never updates it; update rtk with its own installer.
 
 ## 🤝🏻 Contributing
 

@@ -1,10 +1,10 @@
 // Headroom's savings read through its own CLI: measured=false plus a failure, never a zero that reads as data, and a memo so a poll does not shell out each render.
 
-import { execFile, execFileSync } from 'node:child_process';
-import { promisify } from 'node:util';
-import { headroomProxyUrl } from './headroom-proxy.ts';
-import { resolveHeadroomBinary, shimCommand } from './utils.ts';
-import type { HeadroomClientRow, HeadroomProxyStats } from './agent-types.ts';
+import {execFile, execFileSync} from 'node:child_process';
+import {promisify} from 'node:util';
+import {headroomProxyUrl} from './headroom-proxy.ts';
+import {resolveHeadroomBinary, shimCommand} from './utils.ts';
+import type {HeadroomClientRow, HeadroomProxyStats} from './agent-types.ts';
 
 const execFileP = promisify(execFile);
 
@@ -232,7 +232,6 @@ async function runProbeAsync<T>(
     return blank(err.killed ? `${label} timed out` : err.stderr?.trim() || err.message || `${label} failed`);
   }
 }
-
 
 export function readHeadroomSavings(options: HeadroomGainOptions = {}): HeadroomGain {
   const binary = options.binary !== undefined ? options.binary : resolveHeadroomBinary();

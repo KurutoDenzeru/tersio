@@ -1,128 +1,134 @@
 import {
-  CODEGRAPH_SYNC_MODES,
-  codegraphReachable,
-  type CodegraphSyncMode,
-  tersioSettingsFile,
+    CODEGRAPH_SYNC_MODES,
+    CODEGRAPH_HOSTS,
+    codegraphReachable,
+    readCodegraphDefault,
+    readCodegraphSync,
+    type CodegraphSyncMode,
+    tersioSettingsFile,
 } from '../extensions/shared/plugin-settings.ts';
 // Dashboard server + usage APIs. Binds 127.0.0.1; --export writes a file. No Promise.withResolvers (Node 20.12).
-import { type ChildProcess, execFileSync, fork, spawn } from 'node:child_process';
-import { readActivity, recordActivity } from './activity.ts';
-import { cacheGet, cachePut } from '../extensions/shared/cache-store.ts';
-import { existsSync, promises as fs, readFileSync, rmSync, statSync, watch } from 'node:fs';
+import {type ChildProcess, execFileSync, fork, spawn} from 'node:child_process';
+import {readActivity, recordActivity} from './activity.ts';
+import {cacheGet, cachePut} from '../extensions/shared/cache-store.ts';
+import {existsSync, promises as fs, readFileSync, realpathSync, rmSync, statSync, watch} from 'node:fs';
 import http from 'node:http';
-import type { Socket } from 'node:net';
+import type {Socket} from 'node:net';
 import net from 'node:net';
 import os from 'node:os';
-import { gzipSync } from 'node:zlib';
-import { readHeadroomRoute } from '../extensions/shared/headroom-routing.ts';
-import { opencodeConfigDir } from '../extensions/shared/host-caps.ts';
+import {gzipSync} from 'node:zlib';
+import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
+import {hostCap, opencodeConfigDir} from '../extensions/shared/host-caps.ts';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import type { CurrencyCode } from './currency.ts';
-import { isCurrencyCode } from './currency.ts';
-import { qrTerminal } from './qr.ts';
-import { ensureHeadroomRuntime } from '../extensions/shared/headroom-runtime.ts';
-import { handleBenchRoutes } from './dashboard-bench.ts';
-import { handleCodeGraphRoutes } from './dashboard-codegraph.ts';
-import { handleHeadroomRoutes } from './dashboard-headroom.ts';
-import { handleVendorRoutes } from './dashboard-vendor.ts';
-import { handleHostRoutes } from './dashboard-hosts.ts';
+import {fileURLToPath} from 'node:url';
+import type {CurrencyCode} from './currency.ts';
+import {isCurrencyCode} from './currency.ts';
+import {qrTerminal} from './qr.ts';
+import {ensureHeadroomRuntime} from '../extensions/shared/headroom-runtime.ts';
+import {routedHeadroomUpstreams} from '../extensions/shared/headroom-routes.ts';
+import {handleBenchRoutes} from './dashboard-bench.ts';
+import {handleCodeGraphRoutes} from './dashboard-codegraph.ts';
+import {installedCodegraphVersion} from './codegraph-bundle.ts';
+import {handleHeadroomRoutes} from './dashboard-headroom.ts';
+import {handleVendorRoutes} from './dashboard-vendor.ts';
+import {handleHostRoutes} from './dashboard-hosts.ts';
 import {
-  ACCENT_DEFAULTS,
-  CAVEMAN_DEFAULTS,
-  CODEGRAPH_DEFAULTS,
-  COMBO_PRESET_MODES,
-  getOmpAgentDir,
-  getOmpPluginsDir,
-  HEADROOM_DEFAULTS,
-  PACKAGE_NAME,
-  PACKAGE_VERSION,
-  PONYTAIL_DEFAULTS,
-  PSTACK_DEFAULTS,
+    ACCENT_DEFAULTS,
+    CAVEMAN_DEFAULTS,
+    CODEGRAPH_DEFAULTS,
+    COMBO_PRESET_MODES,
+    getOmpAgentDir,
+    getOmpPluginsDir,
+    HEADROOM_DEFAULTS,
+    PACKAGE_NAME,
+    PACKAGE_VERSION,
+    PONYTAIL_DEFAULTS,
+    PSTACK_DEFAULTS,
 } from './common.ts';
-import type { BackupSchedule, HostDefaultField } from './profile.ts';
+import type {BackupSchedule, HostDefaultField, Profile} from './profile.ts';
 import {
-  applyComboPreset,
-  BACKUP_SCHEDULES,
-  clampSidebarWidth,
-  comboLevelOf,
-  formatCliStatus,
-  RETENTION_DAYS,
-  saveHostDefaults,
-  storedProfile,
-  writePluginSettings,
+    applyComboPreset,
+    BACKUP_SCHEDULES,
+    clampSidebarWidth,
+    comboLevelOf,
+    formatCliStatus,
+    RETENTION_DAYS,
+    saveHostDefaults,
+    storedProfile,
+    writePluginSettings,
 } from './profile.ts';
-import { readState } from '../extensions/shared/state.ts';
-import { REMOTE_MARKS } from '../extensions/shared/brand-marks.ts';
-import type { UpdatePrefs } from './dashboard-update.ts';
-import { setUpdatePrefs, startApply, startCheck, startUpdateWatch, updateView } from './dashboard-update.ts';
-import { normalizeComboLevel } from '../extensions/shared/session-state.ts';
-import { OMP_SESSION_HEADROOM_NOTE } from './modes.ts';
-import { detectHosts, dshHome, dshPresent, dshVersionBinary, hostAgentInfo } from './hosts.ts';
-import { checkHostTrees } from './host-tree.ts';
+import {readTrim2Stats, sessionsDirs} from '../extensions/shared/usage-ledger.ts';
+import {readState} from '../extensions/shared/state.ts';
+import {REMOTE_MARKS} from '../extensions/shared/brand-marks.ts';
+import type {UpdatePrefs} from './dashboard-update.ts';
+import {setUpdatePrefs, startApply, startCheck, startUpdateWatch, updateView} from './dashboard-update.ts';
+import {normalizeComboLevel} from '../extensions/shared/session-state.ts';
+import {OMP_SESSION_HEADROOM_NOTE} from './modes.ts';
+import {detectHosts, dshHome, dshPresent, dshVersionBinary, hostAgentInfo} from './hosts.ts';
+import {checkHostTrees} from './host-tree.ts';
 import {
-  findPackageRoot,
-  homeDir,
-  ompAgentDir,
-  openCommand,
-  resolveCodexBinary,
-  resolveHeadroomBinary,
-  resolveHostBinary,
-  resolveRtkBinary,
-  ruleBodyProblem,
-  tersioHome,
-  withResolvers,
+    findPackageRoot,
+    homeDir,
+    ompAgentDir,
+    openCommand,
+    resolveCodexBinary,
+    resolveHeadroomBinary,
+    resolveHostBinary,
+    resolveRtkBinary,
+    ruleBodyProblem,
+    tersioHome,
+    withResolvers,
 } from '../extensions/shared/utils.ts';
-import { codexHome } from '../extensions/shared/codex-state.ts';
-import { claudeHome } from '../extensions/shared/claude-state.ts';
-import { tersioMcpConfigured, tersioMcpSupported } from '../extensions/shared/mcp-config.ts';
+import {codexHome} from '../extensions/shared/codex-state.ts';
+import {claudeHome} from '../extensions/shared/claude-state.ts';
+import {tersioMcpConfigured, tersioMcpSupported} from '../extensions/shared/mcp-config.ts';
 import {
-  BACKUP_DAILY_DAYS,
-  BACKUP_KEEP,
-  BACKUP_MONTHLY_MONTHS,
-  BACKUP_YEARLY_YEARS,
-  backupDir,
-  backupDiskBytes,
-  createDataBackup,
-  dataSources,
-  deleteDataBackup,
-  listDataBackups,
-  restoreDataBackup,
+    BACKUP_DAILY_DAYS,
+    BACKUP_KEEP,
+    BACKUP_MONTHLY_MONTHS,
+    BACKUP_YEARLY_YEARS,
+    backupDir,
+    backupDiskBytes,
+    createDataBackup,
+    dataSources,
+    deleteDataBackup,
+    listDataBackups,
+    restoreDataBackup,
 } from '../extensions/shared/snapshots.ts';
 import {
-  applyTarget,
-  emptyConfig,
-  listSyncVersions,
-  publicFields,
-  readSync,
-  restoreSync,
-  runSync,
-  saveSync,
-  syncTarget,
-  testTarget,
+    applyTarget,
+    emptyConfig,
+    listSyncVersions,
+    publicFields,
+    readSync,
+    restoreSync,
+    runSync,
+    saveSync,
+    syncTarget,
+    testTarget,
 } from './dashboard-sync.ts';
-import { remoteFor } from '../extensions/shared/sync-remote.ts';
+import {remoteFor} from '../extensions/shared/sync-remote.ts';
 import {
-  cachedScorecard,
-  cachedScorecardSync,
-  CAVEMAN_PIN,
-  PSTACK_PIN,
-  refreshScorecard,
-  upstreamHistory,
+    cachedScorecard,
+    cachedScorecardSync,
+    CAVEMAN_PIN,
+    PSTACK_PIN,
+    refreshScorecard,
+    upstreamHistory,
 } from './upstream.ts';
-import { resetCounts, resetStatistics } from './reset.ts';
+import {resetCounts, resetStatistics} from './reset.ts';
 
-import { readBackupSchedule } from '../extensions/shared/usage-store.ts';
+import {readBackupSchedule} from '../extensions/shared/usage-store.ts';
 import {
-  emptyRequestEntry,
-  isAgentView,
-  isRangeKey,
-  readAgentRequestEntry,
-  readHeadroomReport,
-  readSessionTrace,
+    emptyRequestEntry,
+    isAgentView,
+    isRangeKey,
+    readAgentRequestEntry,
+    readHeadroomReport,
+    readSessionTrace,
 } from '../extensions/shared/agent-stats.ts';
-import { agentStats, DEFAULT_AGENT_RANGE } from '../extensions/shared/agent-snapshot.ts';
-import type { AgentView, RangeKey } from '../extensions/shared/agent-types.ts';
+import {agentStats, DEFAULT_AGENT_RANGE} from '../extensions/shared/agent-snapshot.ts';
+import type {AgentView, RangeKey} from '../extensions/shared/agent-types.ts';
 
 /** The listen address: loopback by default; LAN access requires an explicit bind. */
 export function resolveBind(bind?: string | null): string {
@@ -282,13 +288,36 @@ async function brandDataUri(): Promise<string> {
 }
 
 /** `?range=` on any of the omp routes; an unknown value falls back to the default. */
-function queryParam(url: string, name: string): string | null {
-  return (
-    (url.split('?')[1] ?? '')
-      .split('&')
-      .find((part) => part.startsWith(`${name}=`))
-      ?.slice(name.length + 1) ?? null
-  );
+export function queryParam(url: string, name: string): string | null {
+  // URLSearchParams decodes, and unlike decodeURIComponent it never throws on a stray `%`.
+  return new URL(url, 'http://localhost').searchParams.get(name);
+}
+
+/** A transcript the trace routes may read: it must resolve, symlinks included, inside a known session folder. */
+export function agentSessionFileAllowed(file: string): boolean {
+  let real: string;
+  try {
+    real = realpathSync(file);
+  } catch {
+    return false;
+  }
+  // DeepSeek Harness keeps sessions under $DSH_HOME when set, and the usage reader scans ~/.dsh too.
+  return [...sessionsDirs(), path.join(dshHome(), 'sessions'), path.join(homeDir(), '.dsh', 'sessions')].some((root) => {
+    try {
+      const rel = path.relative(realpathSync(root), real);
+      return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Answers and returns true when a trace route must stop: 404 for a missing file, 403 for one outside the session folders. */
+export function refuseAgentFile(res: Pick<http.ServerResponse, 'writeHead' | 'end'>, file: string): boolean {
+  if (agentSessionFileAllowed(file)) return false;
+  if (existsSync(file)) json(res, 403, { ok: false, error: 'Session file is outside the agent session folders.' });
+  else json(res, 404, { ok: false, error: 'Session file not found.' });
+  return true;
 }
 
 function rangeFrom(url: string): RangeKey {
@@ -527,9 +556,10 @@ const agentDir = (id: 'omp' | 'pi' | 'pig' | 'opencode' | 'dsh' | 'codex' | 'cla
 
 export function healthJson(): string {
   const rtkBin = resolveRtkBinary();
-  const rtkPresent = rtkBin !== null;
   const headroomBin = resolveHeadroomBinary();
-  const headroomPresent = headroomBin !== null;
+  // Each --version is a blocking child (headroom ~0.5 s), so each runs once per request.
+  const rtkVer = rtkBin ? rtkVersion(rtkBin) : null;
+  const headroomVer = headroomBin ? headroomVersion(headroomBin) : null;
   const detectedOmpPath = ompPath();
   const detectedPiPath = piPath();
   const detectedPigPath = pigPath();
@@ -564,27 +594,20 @@ export function healthJson(): string {
     dshDir: agentDir('dsh'),
     provider: ompDefaultModel(),
     rtk: {
-      present: rtkPresent,
-      version: rtkPresent ? rtkVersion(rtkBin as string) : null,
+      present: rtkBin !== null,
+      version: rtkVer,
       path: rtkBin || 'not found in PATH',
     },
     headroom: {
-      present: headroomPresent,
-      version: headroomPresent ? headroomVersion(headroomBin as string) : null,
+      present: headroomBin !== null,
+      version: headroomVer,
       path: headroomBin || 'not found in PATH',
     },
     // The shipped-build pins: what this dashboard's own tree carries, not what upstream released.
     modes: { caveman: CAVEMAN_PIN.replace(/^v/, ''), ponytail: ponytailVersion(), pstack: null },
-    modeVersions: modeVersions(
-      rtkPresent ? rtkVersion(rtkBin as string) : null,
-      headroomPresent ? headroomVersion(headroomBin as string) : null,
-    ),
-    home: tersioHomePath(),
+    modeVersions: modeVersions(rtkVer, headroomVer),
+    home: tersioHome(),
   });
-}
-
-function tersioHomePath(): string {
-  return path.join(homeDir(), '.tersio');
 }
 
 interface DoctorRow {
@@ -766,6 +789,15 @@ function computeDoctorRows(): DoctorRow[] {
         : ponytailPkg,
     );
   }
+  // CodeGraph is on by default, so a missing bundle is a warning, not a silent gap. The CLI doctor
+  // also checks for a newer release; this report stays local, so only the installed state shows here.
+  const codegraphVersion = installedCodegraphVersion();
+  const graphOn = CODEGRAPH_HOSTS.some((name) => readCodegraphDefault(name) === 'on');
+  if (!graphOn)
+    addon('🕸️ CodeGraph', false, 'off in session defaults; enable with: tersio modes codegraph on', 'Add-ons', true);
+  else if (codegraphVersion !== null)
+    addon('🕸️ CodeGraph', true, `${codegraphVersion} · sync ${readCodegraphSync()}`);
+  else warning('🕸️ CodeGraph', 'bundle not found · install it with: tersio update');
   const tree = checkHostTrees(
     detectHosts().filter((host) => host.installed && host.id !== 'codex'),
     path.join(tersioPluginDir, 'extensions'),
@@ -818,6 +850,11 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
         ? (body.host as (typeof HOST_SCOPES)[number])
         : null;
     if (body.host !== undefined && hostScope === null) return { ok: false, error: 'unknown host scope' };
+    if (body.trim2Default !== undefined) {
+      if (!hostScope || !hostCap(hostScope)?.trim2)
+        return { ok: false, error: 'Trim-2 requires a supported host' };
+      if (typeof body.trim2Default !== 'boolean') return { ok: false, error: 'trim2Default must be true or false' };
+    }
     if (body.codegraphDefault !== undefined && hostScope && !codegraphReachable(hostScope)) {
       return { ok: false, error: `CodeGraph is not supported for ${hostScope}` };
     }
@@ -825,6 +862,11 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
     const events: string[] = [];
     // A host scope carries only the mode fields the request changed; non-mode fields stay global-only.
     const changedFields: HostDefaultField[] = [];
+    if (typeof body.trim2Default === 'boolean') {
+      profile.trim2Default = body.trim2Default;
+      changedFields.push('trim2Default');
+      events.push(`Trim-2 to ${body.trim2Default ? 'on' : 'off'}`);
+    }
     // `inherit` describes one agent's section; a shared write has nothing to hand the value back to.
     const inherited = [
       'comboDefault',
@@ -938,10 +980,18 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
       profile.sidebarWidth = clampSidebarWidth(body.sidebarWidth);
     }
     // A host scope writes only the mode fields the request changed; non-mode fields are global-only and never host-scoped.
-    if (hostScope) {
-      if (changedFields.length > 0) await saveHostDefaults(hostScope, changedFields, profile, {});
-    } else {
-      await writePluginSettings(profile, {});
+    const changed: Array<keyof Profile> = [
+      ...changedFields,
+      ...(
+        ['codegraphSync', 'backupSchedule', 'retentionDays', 'devTools', 'accent', 'sidebarOpen', 'sidebarWidth'] as const
+      ).filter((key) => body[key] !== undefined),
+    ];
+    try {
+      if (hostScope) {
+        if (changedFields.length > 0) await saveHostDefaults(hostScope, changedFields, profile, {});
+      } else if (changed.length > 0) await writePluginSettings(profile, changed, {});
+    } catch (error) {
+      return { ok: false, error: (error as Error).message };
     }
     for (const title of events)
       recordActivity('mode', title, hostScope ? `Applies to new ${hostScope} sessions.` : 'Applies to new sessions.');
@@ -954,6 +1004,7 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
         comboDefault: profile.comboDefault,
         cavemanDefault: profile.cavemanDefault,
         rtkDefault: profile.rtkDefault,
+        trim2Default: profile.trim2Default,
         ponytailDefault: profile.ponytailDefault,
         pstackDefault: profile.pstackDefault,
         headroomDefault: profile.headroomDefault,
@@ -974,14 +1025,16 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
   return result;
 }
 // Persist the picker choice: every run serves a fresh port, so localStorage alone cannot survive a restart.
-async function saveDashboardCurrency(raw: unknown): Promise<CurrencyCode | null> {
-  if (typeof raw !== 'string') return null;
-  const code = raw.trim().toUpperCase();
-  if (!isCurrencyCode(code)) return null;
-  const profile = await storedProfile();
-  profile.currency = code;
-  await writePluginSettings(profile, {});
-  return code;
+type SaveCurrencyResult = { ok: true; currency: CurrencyCode } | { ok: false; error: string };
+async function saveDashboardCurrency(raw: unknown): Promise<SaveCurrencyResult> {
+  const code = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (!isCurrencyCode(code)) return { ok: false, error: 'unknown currency' };
+  try {
+    await writePluginSettings({ ...(await storedProfile()), currency: code }, ['currency'], {});
+  } catch (error) {
+    return { ok: false, error: (error as Error).message };
+  }
+  return { ok: true, currency: code };
 }
 
 function readBody(req: http.IncomingMessage): Promise<string> {
@@ -1249,9 +1302,17 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
     return;
   }
   requireDashboardBundle();
+  // What /settings reports: the launch choice until a picker saves another, so a second browser opens in the latest pick.
+  let servedCurrency: CurrencyCode = options.currency;
   const server = http.createServer(async (req, res) => {
     if (!dashboardRequestAllowed(req)) {
       json(res, 403, { ok: false, error: 'Dashboard request is not authorized.' });
+      return;
+    }
+    if (req.url === '/api/trim2' && req.method === 'GET') {
+      const stats = readTrim2Stats();
+      if (!stats) json(res, 503, { ok: false, error: 'Trim-2 metrics unavailable' });
+      else json(res, 200, { hosts: stats });
       return;
     }
     // The bundle's own build id: an open tab reloads itself after vite rewrites dist, with no manual refresh.
@@ -1387,7 +1448,9 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
         json(res, 400, { ok: false, error: (caught as Error).message });
         return;
       }
-      saveSync({ config, passphrase: String(body.passphrase ?? '') });
+      const typed = String(body.passphrase ?? '');
+      // A blank field keeps the saved passphrase, like the secrets in applyTarget: the panel never receives it to send back.
+      saveSync({ config, passphrase: typed.trim() ? typed : readSync().passphrase });
       json(res, 200, { ok: true, target: syncTarget(config) });
       return;
     }
@@ -1526,7 +1589,7 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
           accent: profile.accent,
           sidebarWidth: profile.sidebarWidth,
           sidebarOpen: profile.sidebarOpen,
-          currency: options.currency,
+          currency: servedCurrency,
         });
       });
       return;
@@ -1549,10 +1612,10 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
         code = null;
       }
       const saved = await saveDashboardCurrency(code);
-      if (saved === null) {
-        json(res, 400, { ok: false, error: 'unknown currency' });
-      } else {
-        json(res, 200, { ok: true, currency: saved });
+      if (!saved.ok) json(res, 400, saved);
+      else {
+        servedCurrency = saved.currency;
+        json(res, 200, saved);
       }
       return;
     }
@@ -1584,7 +1647,8 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       return;
     }
     if (req.url?.startsWith('/api/agent/session')) {
-      const file = decodeURIComponent(queryParam(req.url, 'file') ?? '');
+      const file = queryParam(req.url, 'file') ?? '';
+      if (file && refuseAgentFile(res, file)) return;
       const body = file
         ? readSessionTrace(file)
         : {
@@ -1615,13 +1679,11 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       return;
     }
     if (req.url?.startsWith('/api/agent/entry')) {
-      const file = decodeURIComponent(queryParam(req.url, 'file') ?? '');
-      const entry = decodeURIComponent(queryParam(req.url, 'entry') ?? '');
+      const file = queryParam(req.url, 'file') ?? '';
+      const entry = queryParam(req.url, 'entry') ?? '';
+      if (file && refuseAgentFile(res, file)) return;
       const body = file && entry ? readAgentRequestEntry(file, entry) : emptyRequestEntry();
       json(res, 200, body);
-      return;
-    }
-    if (req.url?.startsWith('/export')) {
       return;
     }
     if (req.url === '/health') {
@@ -1772,7 +1834,13 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       }
       const runtimeBin = resolveHeadroomBinary();
       if (runtimeBin && detectHosts().some((host) => readHeadroomRoute(host.id).routed)) {
-        void ensureHeadroomRuntime(runtimeBin);
+        try {
+          const needs = routedHeadroomUpstreams();
+          if (needs.conflict) console.error(`[warn] Headroom not started: ${needs.conflict}`);
+          else void ensureHeadroomRuntime(runtimeBin, needs.upstreams);
+        } catch (error) {
+          console.error(`[warn] Headroom not started: ${(error as Error).message}`);
+        }
       }
       startUpdateWatch();
       const warm: RangeKey[] = process.env.TERSIO_WARM === '0' ? [] : ['24h', '7d', 'all'];

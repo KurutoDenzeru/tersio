@@ -1,19 +1,19 @@
 // An install writes every extension dir the package ships; a removal that misses one leaves that extension importing a shared file the same removal deleted, and the agent refuses to start.
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import {afterEach, beforeEach, expect, test, vi} from 'vitest';
+import {existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 
-import { PI_TREE_DIRS, runUninstall, SHIPPED_TREE_DIRS } from '../../cli/uninstall.ts';
+import {PI_TREE_DIRS, runUninstall, SHIPPED_TREE_DIRS} from '../../cli/uninstall.ts';
 import type http from 'node:http';
-import { handleVendorRoutes } from '../../cli/dashboard-vendor.ts';
+import {handleVendorRoutes} from '../../cli/dashboard-vendor.ts';
 import type * as CommonModule from '../../cli/common.ts';
 import type * as HostsModule from '../../cli/hosts.ts';
 import type * as InteractiveModule from '../../cli/interactive.ts';
 import type * as RuntimeModule from '../../extensions/shared/headroom-runtime.ts';
 import type * as RoutesModule from '../../extensions/shared/headroom-routes.ts';
 import type * as McpModule from '../../extensions/shared/mcp-config.ts';
-import { withHome } from '../helpers/env.ts';
+import {withHome} from '../helpers/env.ts';
 
 const controls = vi.hoisted(() => ({
   pids: vi.fn<() => number[] | null>(() => []),
@@ -23,6 +23,7 @@ const controls = vi.hoisted(() => ({
   log: vi.fn<() => void>(),
   codexRestore: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'restored' })),
   claudeRestore: vi.fn<() => Promise<{ ok: boolean; detail: string }>>(async () => ({ ok: true, detail: 'restored' })),
+  confirm: vi.fn<() => Promise<boolean>>(async () => true),
   failMcp: false,
 }));
 
@@ -40,7 +41,7 @@ vi.mock('../../cli/interactive.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof InteractiveModule>()),
   tty: () => true,
   askInteractiveChoice: async () => ({ status: 'selected', value: 'headroom' }),
-  confirmDestructive: async () => true,
+  confirmDestructive: controls.confirm,
   sayTagged: controls.log,
   closeRL: () => undefined,
 }));
@@ -58,7 +59,7 @@ vi.mock('../../extensions/shared/mcp-config.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof McpModule>();
   return {
     ...actual,
-    removeTersioMcp: (host: string) => controls.failMcp ? false : actual.removeTersioMcp(host),
+    removeTersioMcp: (host: string) => (controls.failMcp ? false : actual.removeTersioMcp(host)),
   };
 });
 
@@ -68,9 +69,23 @@ beforeEach(() => {
   controls.up.mockResolvedValue(false);
   controls.hosts.mockReturnValue([]);
   controls.failMcp = false;
-  for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT',
-    'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'PIG_HOME', 'PIG_CODING_AGENT_DIR', 'PIG_USE_PI_DIRS', 'DSH_HOME',
-    'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL']) vi.stubEnv(name, undefined);
+  for (const name of [
+    'OMP_PROFILE',
+    'PI_PROFILE',
+    'PI_CONFIG_DIR',
+    'PI_CODING_AGENT_DIR',
+    'PI_CODING_AGENT',
+    'XDG_DATA_HOME',
+    'XDG_CONFIG_HOME',
+    'PIG_HOME',
+    'PIG_CODING_AGENT_DIR',
+    'PIG_USE_PI_DIRS',
+    'DSH_HOME',
+    'CODEX_HOME',
+    'CLAUDE_CONFIG_DIR',
+    'ANTHROPIC_BASE_URL',
+  ])
+    vi.stubEnv(name, undefined);
   vi.stubEnv('TERSIO_HEADROOM_PROXY_URL', 'http://127.0.0.1:8787/');
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -94,9 +109,7 @@ test('the pi removal covers the tree root file an install writes', () => {
 });
 
 function modelFile(home: string, profile?: string): string {
-  const dir = profile
-    ? path.join(home, '.omp', 'profiles', profile, 'agent')
-    : path.join(home, '.omp', 'agent');
+  const dir = profile ? path.join(home, '.omp', 'profiles', profile, 'agent') : path.join(home, '.omp', 'agent');
   mkdirSync(dir, { recursive: true });
   return path.join(dir, 'models.yml');
 }
@@ -141,17 +154,20 @@ test.skipIf(process.platform === 'win32')('removing Headroom refuses an unreadab
   });
 });
 
-test.each([{ pids: [12345] }, { pids: null }])('removing Headroom leaves an existing or uninspectable proxy alone: $pids', async ({ pids }) => {
-  controls.pids.mockReturnValue(pids);
-  await withHome(async (home) => {
-    const file = modelFile(home);
-    const route = managedRoute('https://default.test/v1');
-    writeFileSync(file, route);
-    expect(await runUninstall()).toBe(false);
-    expect(readFileSync(file, 'utf8')).toBe(route);
-    expect(controls.exec).not.toHaveBeenCalled();
-  });
-});
+test.each([{ pids: [12345] }, { pids: null }])(
+  'removing Headroom leaves an existing or uninspectable proxy alone: $pids',
+  async ({ pids }) => {
+    controls.pids.mockReturnValue(pids);
+    await withHome(async (home) => {
+      const file = modelFile(home);
+      const route = managedRoute('https://default.test/v1');
+      writeFileSync(file, route);
+      expect(await runUninstall()).toBe(false);
+      expect(readFileSync(file, 'utf8')).toBe(route);
+      expect(controls.exec).not.toHaveBeenCalled();
+    });
+  },
+);
 
 test('removing Headroom refuses a proxy that answers without a discoverable process', async () => {
   controls.up.mockResolvedValue(true);
@@ -210,15 +226,18 @@ test.each(['codex', 'claude'] as const)('Headroom removal reports a thrown %s re
   await withHome(async (home) => {
     const dir = path.join(home, host === 'codex' ? '.codex' : '.claude');
     const file = path.join(dir, host === 'codex' ? 'config.toml' : 'settings.json');
-    const route = host === 'codex'
-      ? 'openai_base_url = "http://127.0.0.1:8787/v1"\n'
-      : JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8787' } });
+    const route =
+      host === 'codex'
+        ? 'openai_base_url = "http://127.0.0.1:8787/v1"\n'
+        : JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8787' } });
     mkdirSync(dir, { recursive: true });
     writeFileSync(file, route);
     const restore = host === 'codex' ? controls.codexRestore : controls.claudeRestore;
     restore.mockRejectedValueOnce(new Error('read-only config'));
     expect(await runUninstall()).toBe(false);
-    expect(controls.log).toHaveBeenCalledWith(expect.stringContaining(`Headroom ${host} route could not be restored: read-only config`));
+    expect(controls.log).toHaveBeenCalledWith(
+      expect.stringContaining(`Headroom ${host} route could not be restored: read-only config`),
+    );
     expect(readFileSync(file, 'utf8')).toBe(route);
     expect(controls.exec).not.toHaveBeenCalled();
   });
@@ -235,10 +254,20 @@ test('OpenCode uninstall honors XDG and refuses a failed MCP removal without del
     const config = JSON.stringify({ mcp: { tersio: { type: 'local', command: ['tersio', 'mcp'] }, other } });
     mkdirSync(plugin, { recursive: true });
     writeFileSync(file, config);
-    controls.hosts.mockReturnValue([{
-      id: 'opencode', label: 'OpenCode', bin: 'opencode', installCmd: 'install', removeCmd: 'remove',
-      installed: true, declared: null, via: 'tree', version: null, dir: plugin,
-    }]);
+    controls.hosts.mockReturnValue([
+      {
+        id: 'opencode',
+        label: 'OpenCode',
+        bin: 'opencode',
+        installCmd: 'install',
+        removeCmd: 'remove',
+        installed: true,
+        declared: null,
+        via: 'tree',
+        version: null,
+        dir: plugin,
+      },
+    ]);
     controls.failMcp = true;
     expect(await runUninstall({ host: 'opencode', yes: true })).toBe(false);
     expect(controls.log).toHaveBeenCalledWith(expect.stringContaining('OpenCode MCP entry could not be removed'));
@@ -251,16 +280,86 @@ test('OpenCode uninstall honors XDG and refuses a failed MCP removal without del
   });
 });
 
+const installedHost = (id: 'claude' | 'pi', home: string): HostsModule.HostEntry => ({
+  id,
+  label: id,
+  bin: id,
+  installCmd: 'install',
+  removeCmd: 'remove',
+  installed: true,
+  declared: null,
+  via: 'tree',
+  version: null,
+  dir: path.join(home, id),
+});
+
+/** Claude counts as installed for the removal branch only when its marketplace is on disk or detected. */
+function seedSettings(home: string, value: string): string {
+  const file = path.join(home, '.tersio', 'settings.json');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, value);
+  return file;
+}
+
+test("uninstalling one agent keeps the others' settings", async () => {
+  await withHome(async (home) => {
+    const settings = {
+      cavemanDefault: 'lite',
+      prices: { m: 1 },
+      hosts: { claude: { rtkDefault: false }, pi: { rtkDefault: true } },
+    };
+    const file = seedSettings(home, JSON.stringify(settings));
+    controls.hosts.mockReturnValue([installedHost('claude', home), installedHost('pi', home)]);
+    expect(await runUninstall({ host: 'claude', yes: true })).toBe(true);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ ...settings, hosts: { pi: { rtkDefault: true } } });
+
+    controls.hosts.mockReturnValue([installedHost('claude', home)]);
+    expect(await runUninstall({ host: 'claude', yes: true })).toBe(true);
+    expect(existsSync(file)).toBe(false);
+  });
+});
+
+test('a malformed settings file survives while another agent remains', async () => {
+  await withHome(async (home) => {
+    const file = seedSettings(home, '{');
+    controls.hosts.mockReturnValue([installedHost('claude', home), installedHost('pi', home)]);
+    expect(await runUninstall({ host: 'claude', yes: true })).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe('{');
+    expect(controls.log).toHaveBeenCalledWith(expect.stringContaining('left unchanged'));
+  });
+});
+
+test('declining an uninstall leaves the Headroom route', async () => {
+  await withHome(async (home) => {
+    controls.hosts.mockReturnValue([installedHost('claude', home)]);
+    controls.confirm.mockResolvedValueOnce(false);
+    expect(await runUninstall({ host: 'claude' })).toBe(false);
+    expect(controls.claudeRestore).not.toHaveBeenCalled();
+    expect(await runUninstall({ host: 'claude' })).toBe(true);
+    expect(controls.claudeRestore).toHaveBeenCalledOnce();
+  });
+});
+
 test('OpenCode uninstall does not report an absent MCP entry as a failure', async () => {
   await withHome(async (home) => {
     const configHome = path.join(home, 'xdg');
     vi.stubEnv('XDG_CONFIG_HOME', configHome);
     const plugin = path.join(configHome, 'opencode', 'plugins', 'tersio');
     mkdirSync(plugin, { recursive: true });
-    controls.hosts.mockReturnValue([{
-      id: 'opencode', label: 'OpenCode', bin: 'opencode', installCmd: 'install', removeCmd: 'remove',
-      installed: true, declared: null, via: 'tree', version: null, dir: plugin,
-    }]);
+    controls.hosts.mockReturnValue([
+      {
+        id: 'opencode',
+        label: 'OpenCode',
+        bin: 'opencode',
+        installCmd: 'install',
+        removeCmd: 'remove',
+        installed: true,
+        declared: null,
+        via: 'tree',
+        version: null,
+        dir: plugin,
+      },
+    ]);
     controls.failMcp = true;
     expect(await runUninstall({ host: 'opencode', yes: true })).toBe(true);
     expect(existsSync(plugin)).toBe(false);
@@ -268,31 +367,36 @@ test('OpenCode uninstall does not report an absent MCP entry as a failure', asyn
   });
 });
 
-test.each(['proxy', 'command'] as const)('dashboard removal reports a generic reason on %s failure', async (failure) => {
-  if (failure === 'proxy') controls.pids.mockReturnValue([12345]);
-  else controls.exec.mockRejectedValueOnce(new Error('uninstall command failed'));
-  await withHome(async () => {
-    const responses: Array<{ code: number; body: unknown }> = [];
-    const handled = await handleVendorRoutes(
-      { url: '/api/vendor/uninstall', method: 'POST' } as http.IncomingMessage,
-      {} as http.ServerResponse,
-      {
-        json: (_res, code, body) => { responses.push({ code, body }); },
-        bodyOf: async () => ({ tool: 'headroom' }),
-        spawnHeadroomInstall: () => false,
-        isVendorTool: (tool): tool is 'headroom' => tool === 'headroom',
-      },
-    );
-    expect(handled).toBe(true);
-    expect(responses.at(-1)?.code).toBe(409);
-    expect(responses.at(-1)?.body).toMatchObject({
-      ok: false,
-      error: 'Headroom was not removed; check the server log for the reason',
+test.each(['proxy', 'command'] as const)(
+  'dashboard removal reports a generic reason on %s failure',
+  async (failure) => {
+    if (failure === 'proxy') controls.pids.mockReturnValue([12345]);
+    else controls.exec.mockRejectedValueOnce(new Error('uninstall command failed'));
+    await withHome(async () => {
+      const responses: Array<{ code: number; body: unknown }> = [];
+      const handled = await handleVendorRoutes(
+        { url: '/api/vendor/uninstall', method: 'POST' } as http.IncomingMessage,
+        {} as http.ServerResponse,
+        {
+          json: (_res, code, body) => {
+            responses.push({ code, body });
+          },
+          bodyOf: async () => ({ tool: 'headroom' }),
+          spawnHeadroomInstall: () => false,
+          isVendorTool: (tool): tool is 'headroom' => tool === 'headroom',
+        },
+      );
+      expect(handled).toBe(true);
+      expect(responses.at(-1)?.code).toBe(409);
+      expect(responses.at(-1)?.body).toMatchObject({
+        ok: false,
+        error: 'Headroom was not removed; check the server log for the reason',
+      });
+      if (failure === 'proxy') expect(controls.exec).not.toHaveBeenCalled();
+      else expect(controls.exec).toHaveBeenCalledOnce();
     });
-    if (failure === 'proxy') expect(controls.exec).not.toHaveBeenCalled();
-    else expect(controls.exec).toHaveBeenCalledOnce();
-  });
-});
+  },
+);
 
 test.each(['{,}', '{"mcp": null}', '{"mcp": {'])(
   'OpenCode uninstall preserves the plugin and all MCP files when a config is invalid: %j',
@@ -308,10 +412,20 @@ test.each(['{,}', '{"mcp": null}', '{"mcp": {'])(
       mkdirSync(plugin, { recursive: true });
       writeFileSync(json, valid);
       writeFileSync(jsonc, invalid);
-      controls.hosts.mockReturnValue([{
-        id: 'opencode', label: 'OpenCode', bin: 'opencode', installCmd: 'install', removeCmd: 'remove',
-        installed: true, declared: null, via: 'tree', version: null, dir: plugin,
-      }]);
+      controls.hosts.mockReturnValue([
+        {
+          id: 'opencode',
+          label: 'OpenCode',
+          bin: 'opencode',
+          installCmd: 'install',
+          removeCmd: 'remove',
+          installed: true,
+          declared: null,
+          via: 'tree',
+          version: null,
+          dir: plugin,
+        },
+      ]);
       expect(await runUninstall({ host: 'opencode', yes: true })).toBe(false);
       expect(existsSync(plugin)).toBe(true);
       expect(readFileSync(json, 'utf8')).toBe(valid);
@@ -332,10 +446,20 @@ test.each(['', ' \n\t'])('OpenCode uninstall skips an empty config file: %j', as
     mkdirSync(plugin, { recursive: true });
     writeFileSync(json, '{"mcp":{"tersio":{"type":"local","command":["tersio","mcp"]},"other":{}}}');
     writeFileSync(jsonc, empty);
-    controls.hosts.mockReturnValue([{
-      id: 'opencode', label: 'OpenCode', bin: 'opencode', installCmd: 'install', removeCmd: 'remove',
-      installed: true, declared: null, via: 'tree', version: null, dir: plugin,
-    }]);
+    controls.hosts.mockReturnValue([
+      {
+        id: 'opencode',
+        label: 'OpenCode',
+        bin: 'opencode',
+        installCmd: 'install',
+        removeCmd: 'remove',
+        installed: true,
+        declared: null,
+        via: 'tree',
+        version: null,
+        dir: plugin,
+      },
+    ]);
     expect(await runUninstall({ host: 'opencode', yes: true })).toBe(true);
     expect(existsSync(plugin)).toBe(false);
     expect(JSON.parse(readFileSync(json, 'utf8')).mcp).toEqual({ other: {} });
@@ -351,18 +475,31 @@ test('OpenCode uninstall removes JSONC registrations while preserving other entr
     const plugin = path.join(dir, 'plugins', 'tersio');
     const file = path.join(dir, 'opencode.jsonc');
     mkdirSync(plugin, { recursive: true });
-    writeFileSync(file, `{\n  // config comment\n  "plugins": [\n    ${JSON.stringify(plugin)}, // plugin comment\n    {"name":"other","options":{"nested":[1,2]}},\n    "other",\n  ],\n}\n`);
-    controls.hosts.mockReturnValue([{
-      id: 'opencode', label: 'OpenCode', bin: 'opencode', installCmd: 'install', removeCmd: 'remove',
-      installed: true, declared: null, via: 'tree', version: null, dir: plugin,
-    }]);
+    writeFileSync(
+      file,
+      `{\n  // config comment\n  "plugins": [\n    ${JSON.stringify(plugin)}, // plugin comment\n    {"name":"other","options":{"nested":[1,2]}},\n    "other",\n  ],\n}\n`,
+    );
+    controls.hosts.mockReturnValue([
+      {
+        id: 'opencode',
+        label: 'OpenCode',
+        bin: 'opencode',
+        installCmd: 'install',
+        removeCmd: 'remove',
+        installed: true,
+        declared: null,
+        via: 'tree',
+        version: null,
+        dir: plugin,
+      },
+    ]);
     expect(await runUninstall({ host: 'opencode', yes: true })).toBe(true);
     const text = readFileSync(file, 'utf8');
     expect(text).toContain('// config comment');
     expect(text).toContain('// plugin comment');
     expect(text).toContain('{"name":"other","options":{"nested":[1,2]}}');
     // The bare string survives on its own line, not merely inside the object entry above.
-    expect(text.split('\n').some(line => /^\s*"other",?\s*$/.test(line))).toBe(true);
+    expect(text.split('\n').some((line) => /^\s*"other",?\s*$/.test(line))).toBe(true);
     expect(text).not.toContain(JSON.stringify(plugin));
     expect(existsSync(plugin)).toBe(false);
   });

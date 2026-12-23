@@ -1,16 +1,16 @@
-import { EventEmitter } from 'node:events';
+import {EventEmitter} from 'node:events';
 import type * as ChildProcessModule from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import {mkdirSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { afterEach, expect, test, vi } from 'vitest';
-import type { ExtensionApi } from '../../extensions/shared/types.ts';
-import { withHome } from '../helpers/env.ts';
+import {afterEach, expect, test, vi} from 'vitest';
+import type {ExtensionApi} from '../../extensions/shared/types.ts';
+import {withHome} from '../helpers/env.ts';
 
 type SpawnedChild = EventEmitter & { unref: () => void };
 
 const spawnMock = vi.hoisted(() => vi.fn<(...args: Parameters<typeof ChildProcessModule.spawn>) => SpawnedChild>());
 vi.mock('node:child_process', async (importOriginal) => ({
-  ...await importOriginal<typeof ChildProcessModule>(),
+  ...(await importOriginal<typeof ChildProcessModule>()),
   spawn: spawnMock,
 }));
 
@@ -20,19 +20,34 @@ afterEach(() => {
   spawnMock.mockReset();
 });
 
-async function fixture(service: string, disabled: boolean, run: (start: () => void, child: EventEmitter) => Promise<void>): Promise<void> {
+async function fixture(
+  service: string,
+  disabled: boolean,
+  run: (start: () => void, child: EventEmitter) => Promise<void>,
+): Promise<void> {
   await withHome(async (home) => {
     vi.resetModules();
     const dir = path.join(home, '.omp', 'agent');
     mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, 'mcp.json'), JSON.stringify({
-      mcpServers: { tersio: { command: '/private/launcher', args: ['/private/tersio.js', 'mcp', '--dashboard', '--port', '4567', '--open'] } },
-      disabledServers: disabled ? ['tersio'] : [],
-    }));
+    writeFileSync(
+      path.join(dir, 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          tersio: {
+            command: '/private/launcher',
+            args: ['/private/tersio.js', 'mcp', '--dashboard', '--port', '4567', '--open'],
+          },
+        },
+        disabledServers: disabled ? ['tersio'] : [],
+      }),
+    );
     vi.stubEnv('PI_CODING_AGENT_DIR', dir);
     vi.stubEnv('OMP_PROFILE', undefined);
     vi.stubEnv('PI_PROFILE', undefined);
-    vi.stubGlobal('fetch', vi.fn<() => Promise<unknown>>(async () => ({ ok: true, json: async () => ({ service }) })));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<() => Promise<unknown>>(async () => ({ ok: true, json: async () => ({ service }) })),
+    );
     const child = Object.assign(new EventEmitter(), { unref: vi.fn<() => void>() });
     spawnMock.mockReturnValue(child);
     const on = vi.fn<ExtensionApi['on']>();
@@ -40,17 +55,22 @@ async function fixture(service: string, disabled: boolean, run: (start: () => vo
     const { default: commands } = await import('../../extensions/commands/index.ts');
     commands({ hostId: 'omp', on } as ExtensionApi);
     const handler = on.mock.calls.find(([name]) => name === 'session_start')![1];
-    await run(() => { handler({}, { hasUI: true }); }, child);
+    await run(() => {
+      handler({}, { hasUI: true });
+    }, child);
   });
 }
 
 test('dashboard startup uses the configured launcher and does not open a foreign listener', async () => {
   await fixture('foreign', false, async (start) => {
     start();
-    await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledWith(
-      '/private/launcher', ['/private/tersio.js', 'dashboard', '--port', '4567', '--open'],
-      expect.objectContaining({ detached: true, stdio: 'ignore' }),
-    ));
+    await vi.waitFor(() =>
+      expect(spawnMock).toHaveBeenCalledWith(
+        '/private/launcher',
+        ['/private/tersio.js', 'dashboard', '--port', '4567', '--open'],
+        expect.objectContaining({ detached: true, stdio: 'ignore' }),
+      ),
+    );
     expect(spawnMock).toHaveBeenCalledTimes(1);
   });
 });

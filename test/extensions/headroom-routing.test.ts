@@ -1,21 +1,21 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { withHome } from '../helpers/env.ts';
+import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
+import {withHome} from '../helpers/env.ts';
 import {
-  codexRouteFrom,
-  defaultOmpModel,
-  describeHeadroomRoute,
-  dshProviderBaseUrls,
-  dshRouteFrom,
-  ompModelRoute,
-  piRouteFrom,
-  readHeadroomRoute,
-  sameProxyEndpoint,
+    codexRouteFrom,
+    defaultOmpModel,
+    describeHeadroomRoute,
+    dshProviderBaseUrls,
+    dshRouteFrom,
+    ompModelRoute,
+    piRouteFrom,
+    readHeadroomRoute,
+    sameProxyEndpoint,
 } from '../../extensions/shared/headroom-routing.ts';
-import { ensureAgentProviderRoute } from '../../extensions/shared/headroom-agent.ts';
-import { sqliteAvailable, sqliteExec } from '../../extensions/shared/sqlite.ts';
+import {ensureAgentProviderRoute} from '../../extensions/shared/headroom-agent.ts';
+import {sqliteAvailable, sqliteExec} from '../../extensions/shared/sqlite.ts';
 
 const PROXY = 'http://127.0.0.1:8787/';
 const MODELS = `providers:
@@ -43,9 +43,19 @@ modelRoles:
 
 beforeEach(() => {
   for (const name of [
-    'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT', 'PI_CONFIG_DIR', 'PI_PROFILE', 'OMP_PROFILE',
-    'PIG_HOME', 'PIG_CODING_AGENT_DIR', 'PIG_USE_PI_DIRS', 'DSH_PROFILE', 'CODEX_HOME',
-    'CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+    'PI_CODING_AGENT_DIR',
+    'PI_CODING_AGENT',
+    'PI_CONFIG_DIR',
+    'PI_PROFILE',
+    'OMP_PROFILE',
+    'PIG_HOME',
+    'PIG_CODING_AGENT_DIR',
+    'PIG_USE_PI_DIRS',
+    'DSH_PROFILE',
+    'CODEX_HOME',
+    'CLAUDE_CONFIG_DIR',
+    'XDG_CONFIG_HOME',
+    'XDG_DATA_HOME',
   ]) {
     vi.stubEnv(name, undefined);
   }
@@ -151,6 +161,18 @@ describe('manual route parsing', () => {
     );
     expect(route.measured).toBe(false);
     expect(describeHeadroomRoute(route)).toContain('route unknown');
+    // Nothing is configured, so nothing can be routed: absent is not unreadable.
+    expect(route.unreadable).toBeUndefined();
+  });
+
+  test('marks a config that exists but cannot be read, so callers do not take it for an unconfigured host', () => {
+    const dir = tempAgentDir(MODELS, CONFIG);
+    // A directory where the file belongs: the read fails with something other than "not found".
+    rmSync(path.join(dir, 'models.yml'));
+    mkdirSync(path.join(dir, 'models.yml'));
+    const route = readHeadroomRoute('omp', PROXY);
+    expect(route.measured).toBe(false);
+    expect(route.unreadable).toBe(true);
   });
 });
 
@@ -317,6 +339,15 @@ describe('pi providers from the agent catalog', () => {
     expect(models.providers.opencode?.baseUrl).toBe('https://opencode.ai/inference/v1');
     expect(models.providers.opencode?.models.map((entry) => entry.id)).toEqual(['beam-free']);
     expect(ensureAgentProviderRoute('pi')).toEqual({ ok: true, detail: '' });
+  });
+
+  test('leaves a models.json it cannot parse untouched', () => {
+    const home = tempPiHome({});
+    const file = path.join(home, '.pi', 'agent', 'models.json');
+    const broken = '{ "providers": { "keep": { "apiKey": "k" } }, }';
+    writeFileSync(file, broken, 'utf8');
+    expect(ensureAgentProviderRoute('pi')).toEqual({ ok: false, detail: 'pi: headroom could not write the opencode block' });
+    expect(readFileSync(file, 'utf8')).toBe(broken);
   });
 });
 

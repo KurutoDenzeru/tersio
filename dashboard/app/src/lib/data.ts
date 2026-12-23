@@ -1,13 +1,13 @@
 // Data contract mirroring cli/usage.ts; snapshots ride window.__TERSIO_SNAP for file://.
-import {useCallback, useEffect, useState} from "react"
+import {useCallback, useEffect, useRef, useState} from "react"
 import {FX_SNAPSHOT, fxMoney, isCurrencyCode} from "./format"
 import type {
-  AgentHeadroom,
-  AgentSessionTrace,
-  AgentStats,
-  AgentView,
-  RangeKey,
-  RtkRow,
+    AgentHeadroom,
+    AgentSessionTrace,
+    AgentStats,
+    AgentView,
+    RangeKey,
+    RtkRow,
 } from "../../../../extensions/shared/agent-types.ts"
 
 // The API contract is defined once in the backend; the dashboard re-exports it as its public type surface.
@@ -46,49 +46,6 @@ export type {
 export type AgentRange = RangeKey
 export type RtkVerbRow = RtkRow
 
-export interface RecentRequestRow {
-  m: string
-  i: number
-  o: number
-  t: number
-  d?: number
-  /** Which agent ran the session: pi, agent, opencode. */
-  h?: string
-  cr?: number
-  cw?: number
-  usd?: number
-  st: "completed" | "aborted" | "error"
-  code?: number
-  note?: string
-  est: number
-  /** Message id when the host provides one. */
-  id?: string
-}
-
-export interface RtkGain {
-  commands: number
-  input: number
-  saved: number
-  avgPct: number
-  totalMs: number
-  byCommand: RtkVerbRow[]
-}
-
-export interface RtkAdoption {
-  sessions: number
-  bashCalls: number
-  eligibleCalls: number
-  rtkCalls: number
-  missedCalls: number
-  adoptionPct: number
-}
-
-export interface RtkRecallDiagnostics {
-  mode: "sqlite" | "tee" | "disabled" | "unknown"
-  entries: number
-  available: boolean
-}
-
 export const AGENT_RANGES: readonly AgentRange[] = ["1h", "24h", "7d", "30d", "90d", "all"]
 
 export const AGENT_RANGE_LABEL: Record<AgentRange, string> = {
@@ -103,8 +60,6 @@ export const AGENT_RANGE_LABEL: Record<AgentRange, string> = {
 export function isAgentRange(v: unknown): v is AgentRange {
   return typeof v === "string" && (AGENT_RANGES as readonly string[]).includes(v)
 }
-
-/** One session row on the Traces page: a root session with its child transcripts folded in. */
 
 /** The three payloads the request drawer renders: the output message, the journal entry, and the stats row. */
 export interface AgentRequestPayload {
@@ -128,24 +83,6 @@ const EMPTY_AGENT_PAYLOAD: AgentRequestPayload = {
   messageRole: "",
   agent: { model: null, thinkingLevel: null, mode: null, fallback: null },
 }
-
-/** One folded rtk verb: `rtk read`, `rtk grep`, with the bytes it kept and how many full commands it hides. */
-
-/** rtk's own savings and adoption. `measured: false` means "not measured", never "saved nothing". */
-
-export const AGENT_VIEWS: readonly AgentView[] = [
-  "all",
-  "overview",
-  "models",
-  "providers",
-  "costs",
-  "carbon",
-  "requests",
-  "errors",
-  "traces",
-  "tools",
-  "projects",
-]
 
 /** One snapshot per window and view, so returning to a page is instant. */
 const agentCache = new Map<string, AgentStats>()
@@ -309,10 +246,10 @@ async function apiJson<T>(path: string, body?: unknown): Promise<T | null> {
       body === undefined
         ? undefined
         : {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        },
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          },
     )
     return (await r.json()) as T
   } catch {
@@ -351,7 +288,7 @@ export interface HeadroomRouteState {
   endpoint?: string
   /** The port every routed agent points at. */
   port?: number
-  /** Where the OMP session bridge serves its dashboard when the durable proxy holds the shared port; null while none answers. */
+  /** Where the OMP session bridge serves its dashboard; null while none answers. */
   sessionBridgePort?: number | null
   /** Who compresses LiteLLM-provider models; native models are never part of this decision. */
   litellm?: LitellmCompressionState
@@ -375,12 +312,12 @@ export async function fetchRoutes(): Promise<HeadroomRouteState | null> {
   }>("/api/headroom/route")
   return body?.targets
     ? {
-      targets: body.targets,
-      endpoint: body.endpoint,
-      port: body.port,
-      sessionBridgePort: body.sessionBridgePort,
-      litellm: body.litellm,
-    }
+        targets: body.targets,
+        endpoint: body.endpoint,
+        port: body.port,
+        sessionBridgePort: body.sessionBridgePort,
+        litellm: body.litellm,
+      }
     : null
 }
 
@@ -433,16 +370,23 @@ export interface CodeGraphStatusData {
 
 export async function fetchCodeGraphStatus(): Promise<CodeGraphStatusData | null> {
   if (isFileExport()) return null
-  const body = await apiJson<{ ok: boolean; status: CodeGraphStatusData; root?: string; syncMode: string; enabled: boolean }>(
-    "/api/codegraph/status",
-  )
+  const body = await apiJson<{
+    ok: boolean
+    status: CodeGraphStatusData
+    root?: string
+    syncMode: string
+    enabled: boolean
+  }>("/api/codegraph/status")
   return body?.status
     ? { ...body.status, root: body.root, enabled: body.enabled, syncMode: body.syncMode }
     : null
 }
 
-
-export async function postCodeGraphSync(): Promise<{ ok: boolean; stats?: unknown; error?: string } | null> {
+export async function postCodeGraphSync(): Promise<{
+  ok: boolean
+  stats?: unknown
+  error?: string
+} | null> {
   return apiJson("/api/codegraph/sync", {})
 }
 
@@ -490,15 +434,15 @@ export async function installHeadroom(
     if (start && start.ok === false)
       return { present: false, error: start.error ?? "the install could not start" }
     const started = Date.now()
-    for (; ;) {
+    for (;;) {
       await new Promise((resolve) => setTimeout(resolve, 3000))
       const job = (await fetch("/api/headroom/install")
         .then((r) => r.json())
         .catch(() => null)) as {
-          present?: boolean
-          code?: number | null
-          error?: string | null
-        } | null
+        present?: boolean
+        code?: number | null
+        error?: string | null
+      } | null
       if (job?.present) return { present: true, error: null }
       if (job && job.code !== null && job.code !== undefined)
         return { present: false, error: job.error || "the pip run failed" }
@@ -608,6 +552,8 @@ export function isFileExport(): boolean {
 
 async function getJSON<T>(path: string): Promise<T> {
   const res = await fetch(path)
+  // A refusal (404 for a gone session, 403 outside the session folders) is not data.
+  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`)
   return (await res.json()) as T
 }
 
@@ -617,7 +563,17 @@ export interface FxState {
   live: boolean
 }
 
-export function useFx(serverDefault?: string | null): {
+/** The currency this browser picked, or null when it never picked one or storage is blocked. */
+function savedCurrency(): string | null {
+  try {
+    const saved = localStorage.getItem("tersio-fx-cur")
+    return saved && isCurrencyCode(saved) ? saved : null
+  } catch {
+    return null
+  }
+}
+
+export function useFx(): {
   fx: FxState
   money: (v: number) => string
   applyCurrency: (code: string) => void
@@ -627,8 +583,8 @@ export function useFx(serverDefault?: string | null): {
     let cur = snap()?.currency ?? "USD"
     let rates = { ...FX_SNAPSHOT }
     try {
-      const saved = localStorage.getItem("tersio-fx-cur")
-      if (saved && isCurrencyCode(saved)) cur = saved
+      const saved = savedCurrency()
+      if (saved) cur = saved
       const savedFx = JSON.parse(localStorage.getItem("tersio-fx") ?? "null") as {
         rates?: Record<string, number>
       } | null
@@ -636,9 +592,31 @@ export function useFx(serverDefault?: string | null): {
     } catch {
       // Private mode: snapshot defaults stand.
     }
-    if (cur === "USD" && serverDefault && isCurrencyCode(serverDefault)) cur = serverDefault
     return { cur, rates, live: false }
   })
+
+  // A pick made on this page, kept apart from localStorage, which may be blocked.
+  const picked = useRef(false)
+
+  // No pick saved in this browser: the server's currency (--currency, then the stored setting) stands, so a new port keeps it.
+  useEffect(() => {
+    if (isFileExport() || typeof fetch !== "function" || savedCurrency()) return
+    let live = true
+    fetch("/settings")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d: { currency?: unknown } | null) => {
+        const code = d?.currency
+        // A pick made while this read was in flight wins.
+        if (!live || typeof code !== "string" || !isCurrencyCode(code) || picked.current || savedCurrency()) return
+        setFx((f) => ({ ...f, cur: code }))
+      })
+      .catch(() => {
+        // No server answer: the currency shown stays.
+      })
+    return () => {
+      live = false
+    }
+  }, [])
 
   useEffect(() => {
     if (typeof fetch !== "function" || typeof AbortController === "undefined") return
@@ -669,6 +647,7 @@ export function useFx(serverDefault?: string | null): {
 
   const applyCurrency = useCallback((code: string) => {
     if (!isCurrencyCode(code)) return
+    picked.current = true
     setFx((f) => ({ ...f, cur: code }))
     try {
       localStorage.setItem("tersio-fx-cur", code)
@@ -717,15 +696,6 @@ export async function postDoctorFix(): Promise<{ ok: boolean; failed: string[] }
     return (await res.json()) as { ok: boolean; failed: string[] }
   } catch {
     return null
-  }
-}
-
-export async function postReset(): Promise<boolean> {
-  try {
-    const res = await fetch("reset", { method: "POST" })
-    return res.ok
-  } catch {
-    return false
   }
 }
 

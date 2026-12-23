@@ -2,8 +2,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, test } from 'vitest';
-import { adaptCavemanFull } from '../../extensions/shared/updater.ts';
+import { expect, test, vi } from 'vitest';
+import { adaptCavemanFull, runAddonUpdate } from '../../extensions/shared/updater.ts';
 
 process.env.HOME = new URL('../definitely-missing-home/updater', import.meta.url).pathname;
 process.env.TERSIO_HOME = process.env.HOME;
@@ -20,6 +20,17 @@ test('the adaptation rewrites the one line Tersio forks', () => {
 test('the adaptation is idempotent, so a refresh never compounds it', () => {
   const once = adaptCavemanFull('`/caveman-compress` exempt.');
   expect(adaptCavemanFull(once)).toBe(once);
+});
+
+test('the in-session Caveman update leaves a source checkout untouched', async () => {
+  const fetchSpy = vi.fn<() => Promise<unknown>>();
+  vi.stubGlobal('fetch', fetchSpy);
+  try {
+    expect(await runAddonUpdate({}, 'caveman')).toContain('runs from a source checkout');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 test('text without the upstream sentence passes through untouched', () => {

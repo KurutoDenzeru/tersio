@@ -7,9 +7,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { hostCap, OMP_HEADROOM_DISABLED, type HostId } from './host-caps.ts';
-import { isHeadroomCompatibleApi } from './headroom-proxy.ts';
-import { piAgentDir, pigAgentDir } from './utils.ts';
+import {hostCap, type HostId, OMP_HEADROOM_DISABLED} from './host-caps.ts';
+import {headroomHostGateway, isHeadroomCompatibleApi} from './headroom-proxy.ts';
+import {piAgentDir, pigAgentDir} from './utils.ts';
 
 /** The endpoint an agent's own catalog records for a provider the agent keeps built in. */
 export interface AgentEndpoint {
@@ -94,7 +94,9 @@ export function piCatalogEndpoint(dir: string, provider: string, model: string):
 /** Add a provider block to Pi's models.json, mirroring the endpoint its catalog already records. */
 function writePiProvider(dir: string, provider: string, endpoint: AgentEndpoint): boolean {
   const file = path.join(dir, 'models.json');
-  const data = readJson(file) ?? {};
+  // A file that does not parse is the user's, not an empty one: rewriting it would drop every other provider.
+  const data = fs.existsSync(file) ? readJson(file) : {};
+  if (!data) return false;
   const providers =
     data.providers && typeof data.providers === 'object' ? (data.providers as Record<string, unknown>) : {};
   providers[provider] = {
@@ -132,7 +134,6 @@ function piAgentProviderRoute(host: 'pi' | 'pig'): AgentProviderRoute | null {
   };
 }
 
-
 /** The active provider's route for one host, or null when the host names no model to route. */
 export function agentProviderRoute(host: string): AgentProviderRoute | null {
   if (!hostCap(host)?.headroom) return null;
@@ -152,7 +153,7 @@ export function agentProviderRoute(host: string): AgentProviderRoute | null {
  * `ok` with nothing to do, so the switch never invents an endpoint.
  */
 export function ensureAgentProviderRoute(host: string): AgentRouteResult {
-  if (host === 'omp') return { ok: false, detail: OMP_HEADROOM_DISABLED };
+  if (headroomHostGateway(host)) return { ok: false, detail: OMP_HEADROOM_DISABLED };
   const route = agentProviderRoute(host);
   if (!route) return { ok: true, detail: '' };
   if (route.configured) return { ok: true, detail: '' };

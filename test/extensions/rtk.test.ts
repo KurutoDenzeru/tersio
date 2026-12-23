@@ -19,7 +19,7 @@ import { resetSharedComboState, setSharedComboMode } from '../../extensions/shar
 import type { ExtensionApi, ExtensionCtx, SessionEntry, ToolResultEvent } from '../../extensions/shared/types.ts';
 import { readRtkGain, readRtkGainByVerb, rtkDbPath, rtkGainFailure } from '../../extensions/shared/rtk-gain.ts';
 import { wireRtk } from '../../cli/rtk-wiring.ts';
-import { findFile, resolveRtkBinary, shimCommand } from '../../extensions/shared/utils.ts';
+import { resolveRtkBinary, shimCommand } from '../../extensions/shared/utils.ts';
 import { sqliteExec } from '../../extensions/shared/sqlite.ts';
 import { fakeRtkBin, hasSqlite, withHome as inHome } from '../helpers/env.ts';
 
@@ -128,7 +128,7 @@ test('a command rtk leaves alone, and a mode-off session, keep the original', as
   });
 });
 
-test('RTK denials and rewrite errors block bash calls, but native tools and mode-off calls pass', async () => {
+test('RTK denials block bash calls; rewrite failures and native tools and mode-off calls pass', async () => {
   await withFakeRtk(async () => {
     const enabled = [{ type: 'custom', customType: 'rtk-mode', data: { enabled: true } }];
     const denied = harness(async () => ({ stdout: 'blocked by RTK', stderr: '', code: 2 }), enabled);
@@ -139,10 +139,9 @@ test('RTK denials and rewrite errors block bash calls, but native tools and mode
     const broken = harness(async () => {
       throw new Error('spawn rtk ENOENT');
     }, enabled);
-    expect(await broken.call({ toolName: 'bash', input: { command: 'git status' } })).toEqual({
-      block: true,
-      reason: 'spawn rtk ENOENT',
-    });
+    const brokenEvent = { toolName: 'bash', input: { command: 'git status' } };
+    expect(await broken.call(brokenEvent)).toBeUndefined();
+    expect(brokenEvent.input.command).toBe('git status');
 
     let calls = 0;
     const native = harness(async () => {
@@ -377,6 +376,19 @@ test('rtkActive prefers the session entry over the shared switch', () => {
   expect(rtkActive(undefined)).toBe(true);
   // This file now holds what were separate files, so a switch left on would decide for the tests below.
   resetSharedComboState();
+});
+
+test("rtkActive reads this host's default before the shared one", () => {
+  resetSharedComboState();
+  inHome((home) => {
+    mkdirSync(path.join(home, '.tersio'), { recursive: true });
+    writeFileSync(
+      path.join(home, '.tersio', 'settings.json'),
+      JSON.stringify({ rtkDefault: true, hosts: { omp: { rtkDefault: false } } }),
+    );
+    expect(rtkActive(undefined, 'omp'), 'the omp section turned rtk off').toBe(false);
+    expect(rtkActive(undefined, 'pi'), 'pi has no section, so the shared default stands').toBe(true);
+  });
 });
 
 test('filterableText decodes plain text parts and refuses everything else', () => {
@@ -631,7 +643,7 @@ function tempHome(): { dir: string; log: string } {
 test('dry-run prints the would-run line and never executes the binary', async () => {
   const { dir, log } = tempHome();
   try {
-    const ok = await wireRtk(fakeRtk(dir), 'omp', { dryRun: true });
+    const ok = await wireRtk(fakeRtk(dir), 'pi', { dryRun: true });
     expect(ok).toBe(true);
     expect(existsSync(log), 'fake binary must not run in dry-run').toBe(false);
   } finally {
@@ -639,13 +651,13 @@ test('dry-run prints the would-run line and never executes the binary', async ()
   }
 });
 
-test('success path runs init -g --agent omp once', async () => {
+test('success path runs init -g --agent pi once', async () => {
   const { dir, log } = tempHome();
   try {
-    const ok = await wireRtk(fakeRtk(dir), 'omp', {});
+    const ok = await wireRtk(fakeRtk(dir), 'pi', {});
     expect(ok).toBe(true);
     const calls = readFileSync(log, 'utf8').trim().split('\n');
-    expect(calls).toEqual(['init -g --agent omp']);
+    expect(calls).toEqual(['init -g --agent pi']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -654,7 +666,7 @@ test('success path runs init -g --agent omp once', async () => {
 test('failing binary returns false without throwing', async () => {
   const { dir, log } = tempHome();
   try {
-    const ok = await wireRtk(fakeRtk(dir, 3), 'omp', {});
+    const ok = await wireRtk(fakeRtk(dir, 3), 'pi', {});
     expect(ok).toBe(false);
     expect(readFileSync(log, 'utf8')).toMatch(/init/);
   } finally {
@@ -674,12 +686,41 @@ test('opencode never installs a separate rtk plugin', async () => {
   }
 });
 
+test('omp never runs rtk init and drops only the hook rtk generated', async () => {
+  await inHome(async (home) => {
+    const { dir, log } = tempHome();
+    const vars = ['PI_CODING_AGENT_DIR', 'PI_CONFIG_DIR'] as const;
+    const previous = vars.map((name) => process.env[name]);
+    for (const name of vars) delete process.env[name];
+    const hook = path.join(home, '.omp', 'agent', 'extensions', 'rtk.ts');
+    const generated = '// RTK Pi extension\nexport default () => "rtk rewrite";\n';
+    try {
+      mkdirSync(path.dirname(hook), { recursive: true });
+      writeFileSync(hook, generated, 'utf8');
+      expect(await wireRtk(fakeRtk(dir), 'omp', { dryRun: true })).toBe(true);
+      expect(readFileSync(hook, 'utf8'), 'a dry run removes nothing').toBe(generated);
+      expect(await wireRtk(fakeRtk(dir), 'omp', { quiet: true })).toBe(true);
+      expect(existsSync(hook)).toBe(false);
+      writeFileSync(hook, '// my own rtk hook\n', 'utf8');
+      await wireRtk(fakeRtk(dir), 'omp', { quiet: true });
+      expect(readFileSync(hook, 'utf8')).toBe('// my own rtk hook\n');
+      expect(existsSync(log), 'the tersio plugin owns the rewrite').toBe(false);
+    } finally {
+      vars.forEach((name, index) => {
+        const value = previous[index];
+        if (value !== undefined) process.env[name] = value;
+      });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 // The wiring only invokes rtk; prove the real hook rewrites, skipped when rtk is absent (others cover that).
 const realRtk = resolveRtkBinary();
 
-/** Wires one host against real rtk and returns its `tool_call` hook's command; omp and pi share hooks. */
+/** Wires one host against real rtk and returns its `tool_call` hook's command; pi and pig share hooks. */
 async function rewiredCommand(
-  host: 'omp' | 'pi' | 'pig',
+  host: 'pi' | 'pig',
   hookPath: string[],
 ): Promise<{ command: string | null; registered: boolean }> {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-rtk-real-'));
@@ -737,23 +778,16 @@ async function rewiredCommand(
   }
 }
 
-const HOOK_TAIL = ['.omp', 'agent', 'extensions', 'rtk.ts'] as const;
 const PI_HOOK_TAIL = ['.pi', 'agent', 'extensions', 'rtk.ts'] as const;
 const PIG_HOOK_TAIL = ['.pig', 'agent', 'extensions', 'rtk.ts'] as const;
 
-test.skipIf(!realRtk || process.platform === 'win32')('the wired omp hook rewrites a bash command', async () => {
-  const wired = await rewiredCommand('omp', [...HOOK_TAIL]);
-  expect(wired.registered, 'rtk init must have written a hook that registers tool_call').toBe(true);
-  expect(wired.command, 'the generated hook must rewrite a bash command through rtk').toBe('rtk grep -rn foo .');
-});
-
-// Same invocation, same hook, different agent directory: pi gets the same proof, not a second integration.
 test.skipIf(!realRtk || process.platform === 'win32')('the wired pi hook rewrites a bash command', async () => {
   const wired = await rewiredCommand('pi', [...PI_HOOK_TAIL]);
   expect(wired.registered, 'rtk init must have written a hook that registers tool_call').toBe(true);
   expect(wired.command, 'the generated hook must rewrite a bash command through rtk').toBe('rtk grep -rn foo .');
 });
 
+// Same invocation, same hook, different agent directory: PiG gets the same proof, not a second integration.
 test.skipIf(!realRtk || process.platform === 'win32')('the wired pig hook rewrites a bash command', async () => {
   const wired = await rewiredCommand('pig', [...PIG_HOOK_TAIL]);
   expect(wired.registered, 'rtk init must have written a hook that registers tool_call').toBe(true);
@@ -887,7 +921,7 @@ test('rtk_run runs the command plainly while RTK is off', async () => {
   const r = await h.tool.execute('1', { args: ['ls'] }, undefined, undefined, h.ctx);
   expect(r.isError).toBe(false);
   expect(text(r)).toContain('plain out');
-  expect(cmds).toEqual([{ cmd: 'ls', args: ['ls'] }]);
+  expect(cmds).toEqual([{ cmd: 'ls', args: [] }]);
   expect(r.details?.condensed).toBe(false);
 });
 
@@ -1037,36 +1071,6 @@ test('rtk mode off with no shared state still runs the command plainly', async (
     expect(cmds, 'the command runs uncondensed, not through rtk').toEqual(['git']);
     resetSharedComboState();
   });
-});
-
-// ===== find-file.test.ts =====
-
-function fixture(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-find-'));
-  mkdirSync(path.join(dir, 'nested', 'deep'), { recursive: true });
-  writeFileSync(path.join(dir, 'nested', 'deep', 'rtk'), 'bin');
-  writeFileSync(path.join(dir, 'README.md'), 'docs');
-  return dir;
-}
-
-test('findFile locates a nested binary by exact name', async () => {
-  const dir = fixture();
-  try {
-    expect(await findFile(dir, 'rtk')).toBe(path.join(dir, 'nested', 'deep', 'rtk'));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('findFile skips doc files when matching rtk-like names', async () => {
-  const dir = fixture();
-  try {
-    expect(await findFile(dir, 'README.md')).toBe(path.join(dir, 'README.md'));
-    expect(await findFile(dir, 'missing')).toBe(null);
-    expect(await findFile('/nonexistent-tersio-dir', 'rtk')).toBe(null);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 // ===== timing.test.ts =====

@@ -1,11 +1,11 @@
 // Guards the slash-command output: one line, no write path, and a combo label that admits a hand-set mode.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
-import { runModes } from '../../cli/modes.ts';
-import { withHome } from '../helpers/env.ts';
-import { saveHostDefaults, storedProfile } from '../../cli/profile.ts';
+import {afterEach, describe, expect, test} from 'vitest';
+import {runModes} from '../../cli/modes.ts';
+import {withHome} from '../helpers/env.ts';
+import {saveHostDefaults, storedProfile} from '../../cli/profile.ts';
 
 const savedHome = process.env.HOME;
 const savedTersioHome = process.env.TERSIO_HOME;
@@ -85,7 +85,10 @@ test('OMP headroom activation saves the session gateway default and warns about 
     const dir = path.join(home, '.tersio');
     const file = path.join(dir, 'settings.json');
     mkdirSync(dir, { recursive: true });
-    const before = JSON.stringify({ headroomDefault: 'off', hosts: { omp: { headroomDefault: 'on' }, pi: { headroomDefault: 'on' } } });
+    const before = JSON.stringify({
+      headroomDefault: 'off',
+      hosts: { omp: { headroomDefault: 'on' }, pi: { headroomDefault: 'on' } },
+    });
     writeFileSync(file, before);
     const oldLog = console.log;
     const oldError = console.error;
@@ -140,7 +143,7 @@ test('OMP headroom activation saves the session gateway default and warns about 
     }
   });
 });
-test('CodeGraph mode is limited to hosts that load its extension', async () => {
+test('CodeGraph mode reaches every host that can reach it, including Claude Code', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-codegraph-hosts-'));
   process.env.HOME = home;
   const tersioHome = path.join(home, '.tersio');
@@ -150,7 +153,7 @@ test('CodeGraph mode is limited to hosts that load its extension', async () => {
   const oldError = console.error;
   const oldExitCode = process.exitCode;
   const errors: string[] = [];
-  console.log = () => { };
+  console.log = () => {};
   console.error = (...args: unknown[]) => errors.push(args.map(String).join(' '));
   try {
     mkdirSync(tersioHome, { recursive: true });
@@ -163,16 +166,22 @@ test('CodeGraph mode is limited to hosts that load its extension', async () => {
         hosts: { [host]: { codegraphDefault: 'off' } },
       });
     }
-    // Codex and DeepSeek Harness reach CodeGraph through the flag or the MCP tool; only Claude has no surface.
-    for (const host of ['claude']) {
-      writeFileSync(settingsFile, '{}', 'utf8');
-      errors.length = 0;
-      process.exitCode = 0;
-      await runModes(['codegraph', 'on', '--host', host]);
-      expect(process.exitCode).toBe(1);
-      expect(errors).toEqual([`[fail] codegraph is not supported for ${host}`]);
-      expect(readFileSync(settingsFile, 'utf8')).toBe('{}');
-    }
+    // DSH reaches CodeGraph through the Tersio MCP tool its bundle mounts.
+    writeFileSync(settingsFile, '{}', 'utf8');
+    process.exitCode = 0;
+    await runModes(['codegraph', 'on', '--host', 'dsh']);
+    expect(process.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(settingsFile, 'utf8'))).toMatchObject({
+      hosts: { dsh: { codegraphDefault: 'on' } },
+    });
+    // Claude Code reaches CodeGraph through the Tersio MCP tool its plugin bundle mounts.
+    writeFileSync(settingsFile, '{}', 'utf8');
+    process.exitCode = 0;
+    await runModes(['codegraph', 'on', '--host', 'claude']);
+    expect(process.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(settingsFile, 'utf8'))).toMatchObject({
+      hosts: { claude: { codegraphDefault: 'on' } },
+    });
 
     // Codex loads no extension, but its edit-sync hook rides the flag, so the mode reaches it.
     writeFileSync(settingsFile, '{}', 'utf8');

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { SERVING_CONCURRENCY, carbonParamsFor, co2GramsFor, footprintFor } from '../../extensions/shared/carbon.ts';
 import { loadLivePrices, priceFor, refreshPrices } from '../../extensions/shared/pricing.ts';
-import { sqliteEngine, sqliteExec, sqliteRead } from '../../extensions/shared/sqlite.ts';
+import { sqliteEngine, sqliteExec, sqliteExecNoTransaction, sqliteRead } from '../../extensions/shared/sqlite.ts';
 import { canonicalModelId, usdCost } from '../../extensions/shared/usage-ledger.ts';
 import { hasBun, hasSqlite } from '../helpers/env.ts';
 
@@ -378,6 +378,18 @@ function heldConnection(db: string): { exec(sql: string): void; rows(sql: string
   return { exec: (sql) => d.exec(sql), rows: (sql) => d.prepare(sql).all().length, close: () => d.close() };
 }
 
+// A script whose last line is a `--` comment must not comment out the COMMIT the adapter appends.
+test.skipIf(!hasSqlite())('a write script ending in a line comment still commits', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-comment-commit-'));
+  const db = path.join(dir, 'usage.db');
+  try {
+    sqliteExec(db, 'CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1); -- trailing note');
+    expect(sqliteRead(db, 'SELECT count(*) FROM t;').trim()).toBe('1');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // A reader must not block a writer and the write path must not move the store out of WAL: the pragma that flipped the mode made a sync throw after its rows had committed, and guarding it left the store in a mode where the next write never landed.
 test.skipIf(sqliteEngine() !== 'bun' && sqliteEngine() !== 'node')(
   'a write commits while another connection holds a read transaction',
@@ -385,7 +397,8 @@ test.skipIf(sqliteEngine() !== 'bun' && sqliteEngine() !== 'node')(
     const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-concurrent-'));
     const db = path.join(dir, 'usage.db');
     try {
-      sqliteExec(db, 'PRAGMA journal_mode=WAL; CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1);');
+      sqliteExecNoTransaction(db, 'PRAGMA journal_mode=WAL;');
+      sqliteExec(db, 'CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1);');
       expect(sqliteRead(db, 'PRAGMA journal_mode;').trim(), 'the store is written in WAL').toBe('wal');
       const reader = heldConnection(db);
       try {
@@ -405,6 +418,38 @@ test.skipIf(sqliteEngine() !== 'bun' && sqliteEngine() !== 'node')(
     }
   },
 );
+
+// Bun's Database.exec skipped a statement still busy at the timeout and ran the rest: a sync chunk ending in COMMIT
+// reported success with none of its rows. Bun is spawned because Vitest's workers run on Node.
+test.skipIf(!hasBun() || (sqliteEngine() !== 'bun' && sqliteEngine() !== 'node'))('a Bun write that cannot take the lock throws and commits nothing', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tersio-bun-lock-'));
+  const db = path.join(dir, 'usage.db');
+  try {
+    sqliteExec(db, 'CREATE TABLE t (a INTEGER);');
+    const holder = heldConnection(db);
+    holder.exec('BEGIN IMMEDIATE');
+    try {
+      const adapter = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../extensions/shared/sqlite.ts');
+      // The last statement needs no lock: the old adapter threw only when the last statement failed.
+      const write = 'INSERT INTO t VALUES (1); CREATE TABLE IF NOT EXISTS t (a INTEGER);';
+      const script = [
+        `import { sqliteExec } from ${JSON.stringify(adapter)};`,
+        `try { sqliteExec(${JSON.stringify(db)}, ${JSON.stringify(write)}); console.log('committed'); } catch (error) { console.log(error.message); }`,
+      ].join('\n');
+      const env = { ...process.env };
+      delete env.TERSIO_SQLITE;
+      const out = spawnSync('bun', ['-e', script], { encoding: 'utf8', env });
+      expect(out.status, out.stderr).toBe(0);
+      expect(out.stdout.trim()).toBe('database is locked');
+    } finally {
+      holder.exec('ROLLBACK');
+      holder.close();
+    }
+    expect(sqliteRead(db, 'SELECT count(*) FROM t;').trim()).toBe('0');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 // Vitest runs its workers on Node even when Bun starts the suite, so the Bun engine, the one OMP users get in process, is only reachable by spawning Bun. Both rungs answer byte for byte.
 test.skipIf(!hasBun() || !hasSqlite())("the Bun engine answers exactly as this suite's engine", () => {

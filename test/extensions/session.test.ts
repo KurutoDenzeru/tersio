@@ -1,40 +1,49 @@
-import { afterEach, expect, test } from 'vitest';
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {afterEach, expect, test, vi} from 'vitest';
+import fs, {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
-import path, { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import path, {dirname, join} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 
 import cavemanSessionExtension from '../../extensions/caveman/index.ts';
 import comboToggleExtension from '../../extensions/combo/index.ts';
 import tersioCommandsExtension from '../../extensions/commands/index.ts';
 import rtkSessionExtension from '../../extensions/rtk/session.ts';
-import { shutdownCodeGraphWorker, stopWatching } from '../../extensions/codegraph/client.ts';
-import { getCodeGraph } from '../../extensions/codegraph/shared.ts';
-import { createCodeGraphTestFixture } from '../helpers/codegraph.ts';
+import {shutdownCodeGraphWorker, stopWatching} from '../../extensions/codegraph/client.ts';
+import {getCodeGraph} from '../../extensions/codegraph/shared.ts';
+import {createCodeGraphTestFixture} from '../helpers/codegraph.ts';
 import plugin from '../../extensions/server.ts';
 import {
-  hasToolLifecycle,
-  hostSelect,
-  injectPromptText,
-  isOmpHost,
-  isOpencodeHost,
-  isPiHost,
-  onHostEvent,
-  sessionChangeEvents,
-  setExtensionLabel,
-  stringArrayToolParams,
+    hasToolLifecycle,
+    hostSelect,
+    injectPromptText,
+    isOmpHost,
+    isOpencodeHost,
+    isPiHost,
+    onHostEvent,
+    sessionChangeEvents,
+    setExtensionLabel,
+    stringArrayToolParams,
 } from '../../extensions/shared/host.ts';
 import {
-  getSharedComboState,
-  isOmpSubagentPrompt,
-  OMP_SUBAGENT_MARKER,
-  resetSharedComboState,
-  setSharedComboListener,
-  setSharedComboMode,
+    getSharedComboState,
+    isOmpSubagentPrompt,
+    OMP_SUBAGENT_MARKER,
+    resetSharedComboState,
+    setSharedComboListener,
+    setSharedComboMode,
 } from '../../extensions/shared/session-state.ts';
-import { formatStatus } from '../../extensions/shared/status.ts';
-import type { ExtensionApi, ExtensionCtx, SessionEntry, SystemPromptEvent } from '../../extensions/shared/types.ts';
-import { fakeRtkBin, withHome as inHome } from '../helpers/env.ts';
+import {formatStatus} from '../../extensions/shared/status.ts';
+import type {ExtensionApi, ExtensionCtx, SessionEntry, SystemPromptEvent} from '../../extensions/shared/types.ts';
+import {fakeRtkBin, withHome as inHome} from '../helpers/env.ts';
+
+const trimSidecar = vi.hoisted(() => ({ trims: [] as Array<{ text: string; query: string }> }));
+vi.mock('../../extensions/shared/trim2-sidecar.ts', () => ({
+    trimToolOutput: async (text: string, query: string) => {
+        trimSidecar.trims.push({ text, query });
+        return { text: 'trimmed by stub', handle: 'stub-handle' };
+    },
+    retrieveTrimmed: async () => 'upstream original text',
+}));
 
 // ponytail: hermetic HOME — session-start fallbacks read the real lock file, so the suite must not use it. fileURLToPath, not `.pathname`: a URL pathname on Windows is `/D:/...`, which path.join turns into `D:\D:\...`.
 process.env.HOME = fileURLToPath(new URL('../definitely-missing-home/session', import.meta.url));
@@ -245,6 +254,53 @@ test('opencode sessions restore modes independently', async () => {
   }
 });
 
+/** A fresh TERSIO_HOME with empty settings, so no saved default leaks into the sessions under test. */
+async function withEmptyStore(work: () => Promise<void>): Promise<void> {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-oc-home-'));
+  const previous = process.env.TERSIO_HOME;
+  try {
+    process.env.TERSIO_HOME = path.join(home, '.tersio');
+    mkdirSync(process.env.TERSIO_HOME, { recursive: true });
+    writeFileSync(path.join(process.env.TERSIO_HOME, 'settings.json'), '{}', 'utf8');
+    await work();
+  } finally {
+    if (previous === undefined) delete process.env.TERSIO_HOME;
+    else process.env.TERSIO_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test("one opencode session cannot change another session's prompt", async () => {
+  await withEmptyStore(async () => {
+    const { ctx, hooks, commands, store } = fakeCtx();
+    await setup(ctx);
+    await commands.get('caveman')?.execute({ sessionID: 'ses-a', prompt: { text: '/caveman ultra' } } as never);
+    store.set('entries:ses-b', [{ type: 'custom', customType: 'caveman-mode', data: { mode: 'off' } }]);
+    await fire(hooks, 'prompt', { sessionID: 'ses-b', prompt: { text: 'hi' } });
+
+    const systemOf = async (sessionID: string): Promise<string> => {
+      const event = { sessionID, system: [] as Array<{ type: string; text: string }> };
+      await fire(hooks, 'context', event);
+      return event.system.map((part) => part.text).join('\n');
+    };
+    expect(await systemOf('ses-a')).toContain('Caveman ultra active');
+    expect(await systemOf('ses-b')).not.toContain('Caveman ultra active');
+  });
+});
+
+test('an off phrase is stored in its own opencode session', async () => {
+  await withEmptyStore(async () => {
+    const { ctx, hooks, commands, store } = fakeCtx();
+    await setup(ctx);
+    await commands.get('caveman')?.execute({ sessionID: 'ses-a', prompt: { text: '/caveman ultra' } } as never);
+    await fire(hooks, 'prompt', { sessionID: 'ses-a', prompt: { text: 'stop caveman' } });
+    const modes = ((store.get('entries:ses-a') ?? []) as Array<{ customType?: string; data?: { mode?: string } }>)
+      .filter((entry) => entry.customType === 'caveman-mode')
+      .map((entry) => entry.data?.mode);
+    expect(modes.at(-1)).toBe('off');
+  });
+});
+
 // rtk ships an OpenCode plugin of its own. Tersio does the rewrite here instead, so the host loads one plugin.
 test('the bash hook rewrites a command through the resolved rtk binary', async () => {
   await withFakeRtk(
@@ -257,6 +313,27 @@ test('the bash hook rewrites a command through the resolved rtk binary', async (
       store.set('entries:ses-on', [{ type: 'custom', customType: 'rtk-mode', data: { enabled: true } }]);
       const event = { tool: 'bash', sessionID: 'ses-on', input: { command: 'git status' } };
       await fire(hooks, 'execute.before', event);
+      expect(event.input.command).toBe('rtk compact git status');
+    },
+  );
+});
+
+test('the bash hook works on a runtime without Promise.withResolvers', async () => {
+  await withFakeRtk(
+    '#!/bin/sh\nprintf \'{"command":"rtk compact %s"}\\n\' "$3"\n',
+    'echo {"command":"rtk compact %~3"}',
+    async () => {
+      const { ctx, hooks, store } = fakeCtx();
+      await setup(ctx);
+      store.set('entries:ses-on', [{ type: 'custom', customType: 'rtk-mode', data: { enabled: true } }]);
+      const event = { tool: 'bash', sessionID: 'ses-on', input: { command: 'git status' } };
+      const native = Object.getOwnPropertyDescriptor(Promise, 'withResolvers');
+      Reflect.deleteProperty(Promise, 'withResolvers');
+      try {
+        await fire(hooks, 'execute.before', event);
+      } finally {
+        if (native) Object.defineProperty(Promise, 'withResolvers', native);
+      }
       expect(event.input.command).toBe('rtk compact git status');
     },
   );
@@ -359,6 +436,60 @@ test('the after hook keeps the original when rtk is absent', async () => {
     };
     await fire(hooks, 'execute.after', event);
     expect(event.result.content).toEqual([{ type: 'text', text: big }]);
+  });
+});
+
+test('the opencode after hook trims a large result with the last prompt ask', async () => {
+  await inHome(async () => {
+    mkdirSync(process.env.TERSIO_HOME!, { recursive: true });
+    writeFileSync(
+      path.join(process.env.TERSIO_HOME!, 'settings.json'),
+      JSON.stringify({ hosts: { opencode: { trim2Default: true } } }),
+    );
+    const { ctx, hooks } = fakeCtx();
+    await setup(ctx);
+    trimSidecar.trims.length = 0;
+    const big = 'log line\n'.repeat(600);
+    await fire(hooks, 'prompt', { sessionID: 'ses-t2', prompt: { text: 'Why did the payment fail?' } });
+    const event = {
+      tool: 'read',
+      status: 'completed',
+      sessionID: 'ses-t2',
+      result: { content: [{ type: 'text', text: big }] },
+    };
+    await fire(hooks, 'execute.after', event);
+    expect(trimSidecar.trims).toEqual([{ text: big, query: 'Why did the payment fail?' }]);
+    const content = event.result.content as Array<{ text: string }>;
+    expect(content[0]!.text).toContain('trimmed by stub');
+    expect(content[0]!.text).toContain('[trim-2 elided');
+
+    // A small result, a failed call, and the retrieval tool stay as the host returned them.
+    trimSidecar.trims.length = 0;
+    const small = {
+      tool: 'read',
+      status: 'completed',
+      sessionID: 'ses-t2',
+      result: { content: [{ type: 'text', text: 'short' }] },
+    };
+    await fire(hooks, 'execute.after', small);
+    expect(small.result.content).toEqual([{ type: 'text', text: 'short' }]);
+    const failed = {
+      tool: 'read',
+      status: 'error',
+      sessionID: 'ses-t2',
+      result: { content: [{ type: 'text', text: big }] },
+    };
+    await fire(hooks, 'execute.after', failed);
+    expect(failed.result.content).toEqual([{ type: 'text', text: big }]);
+    const retrieve = {
+      tool: 'trim2_retrieve',
+      status: 'completed',
+      sessionID: 'ses-t2',
+      result: { content: [{ type: 'text', text: big }] },
+    };
+    await fire(hooks, 'execute.after', retrieve);
+    expect(retrieve.result.content).toEqual([{ type: 'text', text: big }]);
+    expect(trimSidecar.trims).toHaveLength(0);
   });
 });
 
@@ -538,11 +669,11 @@ function fakePi(sessionEntries: SessionEntry[] = []): TestPi {
     commands,
     handlers,
     zod: { z: { object: (shape) => shape, array: () => chain, string: () => chain } },
-    setLabel() { },
+    setLabel() {},
     registerCommand(name, config) {
       commands.set(name, config.handler);
     },
-    registerTool() { },
+    registerTool() {},
     on(event, handler) {
       handlers.set(event, handler);
     },
@@ -569,7 +700,7 @@ function context(entries: SessionEntry[] = [], hasUI = false): TestCtx {
         if (v !== undefined) statusValues.push(v);
       },
     },
-    async reload() { },
+    async reload() {},
   };
 }
 
@@ -593,8 +724,8 @@ async function inject(
     | undefined;
 }
 
-function instruction(result: { systemPrompt?: string[] } | undefined) {
-  return result?.systemPrompt?.at(-1) || '';
+function instruction(result: unknown) {
+  return (result as { systemPrompt?: string[] } | undefined)?.systemPrompt?.at(-1) || '';
 }
 
 /** The Ponytail body the vendored copy ships, read as `combo/index.ts` does. */
@@ -1140,15 +1271,15 @@ function mini(): Mini & { api: ExtensionApi } {
   const commands = new Map<string, Command>();
   const handlers = new Map<string, Handler>();
   const api = {
-    setLabel: () => { },
+    setLabel: () => {},
     registerCommand: (name: string, config: { handler: Command }) => {
       commands.set(name, config.handler);
     },
-    registerTool: () => { },
+    registerTool: () => {},
     on: (event: string, handler: Handler) => {
       handlers.set(event, handler);
     },
-    appendEntry: () => { },
+    appendEntry: () => {},
     exec: async () => ({ stdout: '', stderr: '', code: 0 }),
     zod: {
       z: {
@@ -1226,11 +1357,11 @@ test('/tersio no longer duplicates mode switches', async () => {
 function instance(): ExtensionApi {
   const chain = { min: () => chain, describe: () => chain };
   return {
-    setLabel() { },
-    registerCommand() { },
-    registerTool() { },
-    appendEntry() { },
-    on() { },
+    setLabel() {},
+    registerCommand() {},
+    registerTool() {},
+    appendEntry() {},
+    on() {},
     zod: { z: { object: (shape: Record<string, unknown>) => shape, array: () => chain, string: () => chain } },
   } as unknown as ExtensionApi;
 }
@@ -1313,7 +1444,7 @@ interface FakePi {
 
 const createPi = (): FakePi => {
   const commands = new Map<string, handlerReturnsHandler>();
-  const noop = (): void => { };
+  const noop = (): void => {};
   return {
     commands,
     registerCommand(name, config) {
@@ -1333,7 +1464,7 @@ const createPi = (): FakePi => {
   };
 };
 
-const ctx = { hasUI: false, ui: { notify: (): void => { } }, cwd: root, sessionManager: { getBranch: () => [] } };
+const ctx = { hasUI: false, ui: { notify: (): void => {} }, cwd: root, sessionManager: { getBranch: () => [] } };
 
 // A resolved value starts a model turn, so a handler that already printed everything must resolve undefined.
 test('no tersio command handler resolves a value', async () => {
@@ -1657,10 +1788,10 @@ function harness(_entries: SessionEntry[]): { handlers: Map<string, restoreEvent
   const notifications: string[] = [];
   const chain = { min: () => chain, describe: () => chain };
   rtkSessionExtension({
-    setLabel() { },
-    registerCommand() { },
-    registerTool() { },
-    appendEntry() { },
+    setLabel() {},
+    registerCommand() {},
+    registerTool() {},
+    appendEntry() {},
     on(event: string, handler: restoreEventHandler) {
       handlers.set(event, handler);
     },
@@ -1716,9 +1847,9 @@ function firstRunHarness(
   const pi = {
     // The injected zod is how the extensions recognise an OMP host.
     zod: { z: {} },
-    setLabel: () => { },
-    registerCommand: () => { },
-    registerTool: () => { },
+    setLabel: () => {},
+    registerCommand: () => {},
+    registerTool: () => {},
     on: (event: string, handler: (event: unknown, ctx: ExtensionCtx) => Promise<unknown>) => {
       handlers.set(event, handler);
     },
@@ -1734,8 +1865,8 @@ function firstRunHarness(
         prompts.push(title);
         return selection;
       },
-      setStatus: () => { },
-      notify: () => { },
+      setStatus: () => {},
+      notify: () => {},
     },
   } as unknown as ExtensionCtx;
   comboToggleExtension(pi);
@@ -1986,11 +2117,11 @@ function statusFakePi(entries: SessionEntry[] = []): statusTestPi {
     handlers,
     // Present `zod` marks this as the OMP host; without it the fake reads as pi and skips the shared events.
     zod: { z: { object: (shape) => shape, array: () => chain, string: () => chain } },
-    setLabel() { },
+    setLabel() {},
     registerCommand(name, config) {
       commands.set(name, config.handler);
     },
-    registerTool() { },
+    registerTool() {},
     on(event, handler) {
       handlers.set(event, handler);
     },
@@ -2016,7 +2147,7 @@ function statusContext(entries: SessionEntry[] = [], hasUI = true): statusTestCt
         if (value !== undefined) footer.push(value);
       },
     },
-    async reload() { },
+    async reload() {},
   };
 }
 
@@ -2216,13 +2347,13 @@ type tersioHandler = (args: string, ctx: ExtensionCtx) => Promise<void>;
 function tersioHarness(
   execImpl?: (cmd: string, args: string[]) => Promise<{ stdout: string; stderr: string; code: number }>,
 ) {
-  let capturedHandler: tersioHandler = async () => { };
+  let capturedHandler: tersioHandler = async () => {};
   const appended: Array<{ type: string; data: Record<string, unknown> }> = [];
   const notifications: string[] = [];
   const execCalls: Array<{ cmd: string; args: string[] }> = [];
   let reloaded = 0;
   tersioCommandsExtension({
-    setLabel() { },
+    setLabel() {},
     registerCommand(_name: string, config: { handler: tersioHandler }) {
       capturedHandler = config.handler;
     },
@@ -2239,7 +2370,7 @@ function tersioHarness(
     hasUI: true,
     sessionManager: { getBranch: () => [] },
     ui: {
-      setStatus() { },
+      setStatus() {},
       notify(m: string) {
         notifications.push(m);
       },
@@ -2300,6 +2431,17 @@ test('/tersio dashboard falls back to the shell command on failure', async () =>
   const h = tersioHarness(async () => ({ stdout: '', stderr: 'nope', code: 1 }));
   await h.command('dashboard', h.ctx);
   expect(h.notifications.join('\n')).toMatch(/tersio dashboard --open/);
+});
+
+// A command that cannot start must not read as a clean exit.
+test('opencode rtk_run reports a spawn failure as a non-zero exit', async () => {
+  await inHome(async () => {
+    resetSharedComboState();
+    const { ctx: fake, tools } = fakeCtx(os.tmpdir());
+    await setup(fake);
+    const out = await tools.get('rtk_run')!.execute({ args: ['tersio-no-such-command-4f2a'] });
+    expect(out.content).toBe('exited 1');
+  });
 });
 
 test('/tersio gain is no longer a dashboard alias', async () => {

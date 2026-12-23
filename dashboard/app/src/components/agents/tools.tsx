@@ -20,7 +20,7 @@ import {Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVal
 import {Button} from "@/components/ui/button"
 import {Icon} from "@/components/icon"
 import {CODEGRAPH_SYNC_OPTIONS} from "./pipeline-model"
-import type {AgentHeadroom, AgentStats, AgentToolRow, CodeGraphStatusData, HealthReport, RtkVerbRow} from "@/lib/data"
+import type {AgentHeadroom, AgentStats, AgentToolRow, CodeGraphStatusData, HealthReport, RtkVerbRow,} from "@/lib/data"
 import {
     AGENT_RANGE_LABEL,
     fetchCodeGraphStatus,
@@ -30,7 +30,7 @@ import {
     postCodeGraphSync,
     postHeadroomRuntime,
 } from "@/lib/data"
-import {fmt, fmtShort, PALETTE, pct, providerColor, relAge, tsFull, tsLabel} from "@/lib/format"
+import {bucketWord, fmt, fmtShort, PALETTE, pct, providerColor, relAge, shareOf, tsFull, tsLabel} from "@/lib/format"
 import {cn} from "cn"
 import {Spinner} from "@/components/ui/spinner"
 
@@ -51,13 +51,6 @@ const OTHER_COLOR = "var(--dim)"
 
 /** The sentinel both pickers use for "no filter", so a real tool named `all` could never collide. */
 const ALL = "\u0000all"
-
-/** The bucket reads as a word, so a chart description can name it. */
-function bucketWord(bucketMs: number): string {
-  if (bucketMs < 3_600_000) return "5 minutes"
-  if (bucketMs < 86_400_000) return "hour"
-  return "day"
-}
 
 interface ToolTotals {
   calls: number
@@ -340,11 +333,11 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
         render: (row) => (
           <span
             className="flex items-center justify-end gap-2"
-            title={`${pct(row.costShare / Math.max(1, view.totals.cost))} of attributed cost`}
+            title={`${pct(shareOf(row.costShare, view.totals.cost))} of attributed cost`}
           >
             <span className="tabular-nums">{money(row.costShare)}</span>
             <span className="text-dim">
-              {pct(row.costShare / Math.max(1, view.totals.cost), 0)}
+              {pct(shareOf(row.costShare, view.totals.cost), 0)}
             </span>
           </span>
         ),
@@ -512,7 +505,7 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
   useEffect(() => {
     void fetchHealth()
       .then(setHealth)
-      .catch(() => { })
+      .catch(() => {})
   }, [])
   useEffect(() => {
     let live = true
@@ -578,7 +571,7 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
       if (result.present)
         void fetchHealth()
           .then(setHealth)
-          .catch(() => { })
+          .catch(() => {})
     })
   }
   function startRuntime(): void {
@@ -748,11 +741,7 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
             label="Indexed by CodeGraph"
             title="Symbols in the local code map, and the files they come from. The map is what saves the reads."
             value={
-              cgLoading
-                ? "…"
-                : codeGraph?.initialized
-                  ? fmtShort(codeGraph.nodeCount)
-                  : "no index"
+              cgLoading ? "…" : codeGraph?.initialized ? fmtShort(codeGraph.nodeCount) : "no index"
             }
             hint={
               cgLoading
@@ -1008,10 +997,26 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
             {/* Window totals: the three numbers a reader compares, in one row. */}
             <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-line px-3.5 py-3 sm:grid-cols-4">
               {[
-                { label: "Today", value: fmtShort(headroom.todayTokens), hint: "tokens saved today" },
-                { label: "7 days", value: fmtShort(headroom.last7Tokens), hint: "tokens saved this week" },
-                { label: "30 days", value: fmtShort(headroom.last30Tokens), hint: "tokens saved this month" },
-                { label: "Lifetime", value: fmtShort(headroom.tokensSaved), hint: `${pct(headroom.savingsPercent / 100, 1)} of ${fmtShort(headroom.tokensBefore)} tokens` },
+                {
+                  label: "Today",
+                  value: fmtShort(headroom.todayTokens),
+                  hint: "tokens saved today",
+                },
+                {
+                  label: "7 days",
+                  value: fmtShort(headroom.last7Tokens),
+                  hint: "tokens saved this week",
+                },
+                {
+                  label: "30 days",
+                  value: fmtShort(headroom.last30Tokens),
+                  hint: "tokens saved this month",
+                },
+                {
+                  label: "Lifetime",
+                  value: fmtShort(headroom.tokensSaved),
+                  hint: `${pct(headroom.savingsPercent / 100, 1)} of ${fmtShort(headroom.tokensBefore)} tokens`,
+                },
               ].map((cell) => (
                 <div key={cell.label} className="min-w-0">
                   <p className="mono m-0 text-[10px] uppercase tracking-[0.12em] text-dim">
@@ -1024,7 +1029,11 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
                 </div>
               ))}
             </div>
-            <HeadroomClientTable rows={headroom.byClient} calls={headroom.calls} cost={headroom.costUsd} />
+            <HeadroomClientTable
+              rows={headroom.byClient}
+              calls={headroom.calls}
+              cost={headroom.costUsd}
+            />
           </div>
         ) : (
           <p className="p-4 text-xs text-dim">
@@ -1153,7 +1162,11 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
             disabled={cgLoading || cgSyncing}
             onClick={syncCodeGraph}
           >
-            {cgSyncing ? <Spinner className="size-3.5" /> : <Icon name="refresh-cw" className="size-3.5" />}
+            {cgSyncing ? (
+              <Spinner className="size-3.5" />
+            ) : (
+              <Icon name="refresh-cw" className="size-3.5" />
+            )}
             <span>{cgSyncing ? "Syncing index…" : "Sync Now"}</span>
           </Button>
         }
@@ -1181,7 +1194,9 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
                   project <span className="text-ink">{codeGraph.root}</span>
                 </span>
               ) : null}
-              {codeGraph.error ? <span className="text-danger">Index error: {codeGraph.error}</span> : null}
+              {codeGraph.error ? (
+                <span className="text-danger">Index error: {codeGraph.error}</span>
+              ) : null}
               {codeGraph.isIndexing ? (
                 <span className="text-accent animate-pulse">indexing in progress…</span>
               ) : null}
@@ -1199,12 +1214,15 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
                     files <span className="text-ink">{fmt(codeGraph.fileCount)}</span>
                   </span>
                   <span>
-                    db size <span className="text-ink">{(codeGraph.dbSizeBytes / 1024).toFixed(1)} KB</span>
+                    db size{" "}
+                    <span className="text-ink">{(codeGraph.dbSizeBytes / 1024).toFixed(1)} KB</span>
                   </span>
                   <span className="rounded border border-line px-1.5 py-0.5 text-[10px]">
-                    Configured sync {codeGraph.syncMode === "live"
+                    Configured sync{" "}
+                    {codeGraph.syncMode === "live"
                       ? "Live"
-                      : CODEGRAPH_SYNC_OPTIONS.find((o) => o.id === codeGraph.syncMode)?.label ?? "Not reported"}
+                      : (CODEGRAPH_SYNC_OPTIONS.find((o) => o.id === codeGraph.syncMode)?.label ??
+                        "Not reported")}
                   </span>
                   <span>
                     {codeGraph.watcherObserved
@@ -1233,7 +1251,6 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
   )
 }
 
-
 /** One row per client that reached the proxy, folded the way the rtk table folds verbs. */
 function HeadroomClientTable({
   rows,
@@ -1244,7 +1261,9 @@ function HeadroomClientTable({
   calls: number
   cost: number
 }) {
-  const columns = useMemo<Array<Column<{ client: string; calls: number; tokensSaved: number }>>>(() => {
+  const columns = useMemo<
+    Array<Column<{ client: string; calls: number; tokensSaved: number }>>
+  >(() => {
     const maxSaved = Math.max(1, ...rows.map((row) => row.tokensSaved))
     const maxCalls = Math.max(1, ...rows.map((row) => row.calls))
     return [
@@ -1298,7 +1317,14 @@ function HeadroomClientTable({
         sort: (row) => row.tokensSaved,
         render: (row) => (
           <span className="tabular-nums text-dim">
-            {pct(row.tokensSaved / Math.max(1, rows.reduce((sum, r) => sum + r.tokensSaved, 0)), 0)}
+            {pct(
+              row.tokensSaved /
+                Math.max(
+                  1,
+                  rows.reduce((sum, r) => sum + r.tokensSaved, 0),
+                ),
+              0,
+            )}
           </span>
         ),
       },
@@ -1327,7 +1353,6 @@ function HeadroomClientTable({
   )
 }
 
-
 /** The map's two breakdowns as one compact pair of bars: what it holds, and what it covers. */
 function CodeGraphBreakdown({
   nodesByKind,
@@ -1344,11 +1369,7 @@ function CodeGraphBreakdown({
     .slice(0, 8)
   if (kinds.length === 0 && languages.length === 0) return null
 
-  const block = (
-    title: string,
-    rows: Array<[string, number]>,
-    unit: string,
-  ): React.ReactNode => {
+  const block = (title: string, rows: Array<[string, number]>, unit: string): React.ReactNode => {
     const total = rows.reduce((sum, [, value]) => sum + value, 0)
     const max = Math.max(1, ...rows.map(([, value]) => value))
     return (
@@ -1367,9 +1388,7 @@ function CodeGraphBreakdown({
               </span>
               <span className="mono text-right text-[11px] tabular-nums text-dim">
                 {fmt(value)} {unit}
-                <span className="ml-1 text-[10px]">
-                  {pct(value / Math.max(1, total), 0)}
-                </span>
+                <span className="ml-1 text-[10px]">{pct(value / Math.max(1, total), 0)}</span>
               </span>
             </li>
           ))}

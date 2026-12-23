@@ -1,24 +1,25 @@
-import fs, { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import {fileURLToPath} from 'node:url';
+import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 import {
-  enabledTersioMcpEntry,
-  ensureTersioMcp,
-  removeTersioMcp,
-  spliceTopLevelKey,
-  tersioMcpConfigured,
-  tersioMcpFile,
-  tersioMcpMissingPath,
-  tersioMcpStale,
-  tersioMcpSupported,
-  repointTersioMcp,
+    enabledTersioMcpEntry,
+    ensureTersioMcp,
+    removeTersioMcp,
+    repointTersioMcp,
+    tersioMcpConfigured,
+    tersioMcpFile,
+    tersioMcpMissingPath,
+    tersioMcpStale,
+    tersioMcpSupported,
 } from '../../extensions/shared/mcp-config.ts';
-import { setOmpHostPaths } from '../../extensions/shared/utils.ts';
-import { withHome } from '../helpers/env.ts';
+import {spliceTopLevelKey} from '../../extensions/shared/jsonc-edit.ts';
+import {setOmpHostPaths} from '../../extensions/shared/utils.ts';
+import {withHome} from '../helpers/env.ts';
 
 beforeEach(() => {
-  for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME']) vi.stubEnv(name, undefined);
+  for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME'])
+    vi.stubEnv(name, undefined);
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -26,7 +27,10 @@ test('only an enabled Tersio MCP entry opts into dashboard startup', () => {
   withHome((home) => {
     const file = path.join(home, '.omp', 'agent', 'mcp.json');
     mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, '{ // comment\n "mcpServers": { "other": { "args": ["--dashboard"] }, "tersio": { "command": "tersio", "args": ["mcp", "--dashboard", "--port", "4567"], }, }, }');
+    writeFileSync(
+      file,
+      '{ // comment\n "mcpServers": { "other": { "args": ["--dashboard"] }, "tersio": { "command": "tersio", "args": ["mcp", "--dashboard", "--port", "4567"], }, }, }',
+    );
     expect(enabledTersioMcpEntry('omp')).toMatchObject({ args: ['mcp', '--dashboard', '--port', '4567'] });
     writeFileSync(file, '{"mcpServers":{"tersio":{"args":["mcp","--dashboard"]}},"disabledServers":["tersio"]}');
     expect(enabledTersioMcpEntry('omp')).toBeNull();
@@ -153,33 +157,36 @@ test('an OMP agent directory override does not invent a profile selector', () =>
   });
 });
 
-test.each(['binary', 'source', 'installed'])('updates a generated OMP %s launch without changing its settings', (kind) => {
-  withHome((home) => {
-    vi.stubEnv('OMP_PROFILE', 'work');
-    vi.stubEnv('PATH', path.join(home, 'empty-bin'));
-    const file = path.join(home, '.omp', 'profiles', 'work', 'agent', 'mcp.json');
-    mkdirSync(path.dirname(file), { recursive: true });
-    const source = fileURLToPath(new URL('../../tersio.ts', import.meta.url));
-    const installed = path.join(home, 'node_modules', '@krtclcdy', 'tersio', 'dist', 'tersio.js');
-    const command = kind === 'binary' ? 'tersio' : 'bun';
-    const args = kind === 'binary' ? ['mcp'] : [kind === 'source' ? source : installed, 'mcp'];
-    if (kind === 'source') args.push('--tersio-omp-profile=old');
-    const server = { command, args, enabled: false };
-    const before = { disabledServers: ['tersio'], mcpServers: { tersio: server, other: { command: 'other' } } };
-    writeFileSync(file, JSON.stringify(before), 'utf8');
-    expect(ensureTersioMcp('omp')).toBe(true);
-    const after = JSON.parse(readFileSync(file, 'utf8'));
-    expect(after.disabledServers).toEqual(['tersio']);
-    expect(after.mcpServers.other).toEqual({ command: 'other' });
-    expect(after.mcpServers.tersio).toEqual({
-      ...server,
-      args: [...args.filter((arg) => !arg.startsWith('--tersio-omp-profile=')), '--tersio-omp-profile=work'],
+test.each(['binary', 'source', 'installed'])(
+  'updates a generated OMP %s launch without changing its settings',
+  (kind) => {
+    withHome((home) => {
+      vi.stubEnv('OMP_PROFILE', 'work');
+      vi.stubEnv('PATH', path.join(home, 'empty-bin'));
+      const file = path.join(home, '.omp', 'profiles', 'work', 'agent', 'mcp.json');
+      mkdirSync(path.dirname(file), { recursive: true });
+      const source = fileURLToPath(new URL('../../tersio.ts', import.meta.url));
+      const installed = path.join(home, 'node_modules', '@krtclcdy', 'tersio', 'dist', 'tersio.js');
+      const command = kind === 'binary' ? 'tersio' : 'bun';
+      const args = kind === 'binary' ? ['mcp'] : [kind === 'source' ? source : installed, 'mcp'];
+      if (kind === 'source') args.push('--tersio-omp-profile=old');
+      const server = { command, args, enabled: false };
+      const before = { disabledServers: ['tersio'], mcpServers: { tersio: server, other: { command: 'other' } } };
+      writeFileSync(file, JSON.stringify(before), 'utf8');
+      expect(ensureTersioMcp('omp')).toBe(true);
+      const after = JSON.parse(readFileSync(file, 'utf8'));
+      expect(after.disabledServers).toEqual(['tersio']);
+      expect(after.mcpServers.other).toEqual({ command: 'other' });
+      expect(after.mcpServers.tersio).toEqual({
+        ...server,
+        args: [...args.filter((arg) => !arg.startsWith('--tersio-omp-profile=')), '--tersio-omp-profile=work'],
+      });
+      const text = readFileSync(file, 'utf8');
+      expect(ensureTersioMcp('omp')).toBe(true);
+      expect(readFileSync(file, 'utf8')).toBe(text);
     });
-    const text = readFileSync(file, 'utf8');
-    expect(ensureTersioMcp('omp')).toBe(true);
-    expect(readFileSync(file, 'utf8')).toBe(text);
-  });
-});
+  },
+);
 
 test('OMP profile migration preserves comments inside the arguments array', () => {
   withHome((home) => {
@@ -191,14 +198,16 @@ test('OMP profile migration preserves comments inside the arguments array', () =
     let text = readFileSync(file, 'utf8');
     expect(text).toContain('/* keep */');
     expect(JSON.parse(text.replace(/\/\*.*?\*\//g, '')).mcpServers.tersio.args).toEqual([
-      'mcp', '--tersio-omp-profile=work',
+      'mcp',
+      '--tersio-omp-profile=work',
     ]);
     writeFileSync(file, text.replace('--tersio-omp-profile=work', '--tersio-omp-profile=old'), 'utf8');
     expect(ensureTersioMcp('omp')).toBe(true);
     text = readFileSync(file, 'utf8');
     expect(text).toContain('/* keep */');
     expect(JSON.parse(text.replace(/\/\*.*?\*\//g, '')).mcpServers.tersio.args).toEqual([
-      'mcp', '--tersio-omp-profile=work',
+      'mcp',
+      '--tersio-omp-profile=work',
     ]);
   });
 });
@@ -208,7 +217,9 @@ test('OMP does not discard an existing selector when its host does not expose a 
     const dir = path.join(home, '.omp', 'profiles', 'work', 'agent');
     const file = path.join(dir, 'mcp.json');
     mkdirSync(dir, { recursive: true });
-    const before = JSON.stringify({ mcpServers: { tersio: { command: 'tersio', args: ['mcp', '--tersio-omp-profile=work'] } } });
+    const before = JSON.stringify({
+      mcpServers: { tersio: { command: 'tersio', args: ['mcp', '--tersio-omp-profile=work'] } },
+    });
     writeFileSync(file, before, 'utf8');
     setOmpHostPaths(dir);
     try {
@@ -246,7 +257,11 @@ test('OpenCode JSON comments survive adding and removing a server', () => {
   withHome((home) => {
     const file = path.join(home, '.config', 'opencode', 'opencode.json');
     mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, '{\n  // keep theme\n  "theme": "dark",\n  "mcp": {\n    // keep the other server\n    "other": {"type":"local","command":["other"]}\n  }\n}\n', 'utf8');
+    writeFileSync(
+      file,
+      '{\n  // keep theme\n  "theme": "dark",\n  "mcp": {\n    // keep the other server\n    "other": {"type":"local","command":["other"]}\n  }\n}\n',
+      'utf8',
+    );
     expect(ensureTersioMcp('opencode')).toBe(true);
     expect(removeTersioMcp('opencode')).toBe(true);
     const after = readFileSync(file, 'utf8');
@@ -270,7 +285,11 @@ test('OpenCode legacy config comments survive removing a server', () => {
   withHome((home) => {
     const file = path.join(home, '.config', 'opencode', 'config.json');
     mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, '{\n  // keep this\n  "mcp": {"tersio":{"type":"local","command":["custom"]},"other":{"type":"local","command":["other"]}}\n}\n', 'utf8');
+    writeFileSync(
+      file,
+      '{\n  // keep this\n  "mcp": {"tersio":{"type":"local","command":["custom"]},"other":{"type":"local","command":["other"]}}\n}\n',
+      'utf8',
+    );
     expect(removeTersioMcp('opencode')).toBe(true);
     const after = readFileSync(file, 'utf8');
     expect(after).toContain('// keep this');
@@ -407,23 +426,28 @@ test.each(['json', 'jsonc'])('existing custom MCP entry and disabled state survi
   withHome((home) => {
     const file = path.join(home, '.config', 'opencode', `opencode.${extension}`);
     mkdirSync(path.dirname(file), { recursive: true });
-    const before = extension === 'json'
-      ? `${JSON.stringify({
-        mcp: { tersio: { type: 'local', command: ['custom', '/custom/output'], enabled: false } },
-      }, null, 2)}\n`
-      : [
-        '{',
-        '  "mcp": {',
-        '    "tersio": {',
-        '      // Keep the custom launcher and this comment.',
-        '      "type": "local",',
-        '      "command": ["custom", "/custom/output"],',
-        '      "enabled": false',
-        '    }',
-        '  }',
-        '}',
-        '',
-      ].join('\n');
+    const before =
+      extension === 'json'
+        ? `${JSON.stringify(
+            {
+              mcp: { tersio: { type: 'local', command: ['custom', '/custom/output'], enabled: false } },
+            },
+            null,
+            2,
+          )}\n`
+        : [
+            '{',
+            '  "mcp": {',
+            '    "tersio": {',
+            '      // Keep the custom launcher and this comment.',
+            '      "type": "local",',
+            '      "command": ["custom", "/custom/output"],',
+            '      "enabled": false',
+            '    }',
+            '  }',
+            '}',
+            '',
+          ].join('\n');
     writeFileSync(file, before, 'utf8');
     expect(ensureTersioMcp('opencode')).toBe(true);
     expect(readFileSync(file, 'utf8')).toBe(before);
@@ -460,7 +484,11 @@ test('MCP diagnostics understand OpenCode command arrays and ignore unknown file
     const file = path.join(home, '.config', 'opencode', 'opencode.jsonc');
     mkdirSync(path.dirname(file), { recursive: true });
     const missing = path.join(home, 'old', 'tersio.js');
-    writeFileSync(file, `{\n  // user config\n  "mcp": {"tersio": {"type": "local", "command": ["bun", ${JSON.stringify(missing)}, "mcp"]}}\n}\n`, 'utf8');
+    writeFileSync(
+      file,
+      `{\n  // user config\n  "mcp": {"tersio": {"type": "local", "command": ["bun", ${JSON.stringify(missing)}, "mcp"]}}\n}\n`,
+      'utf8',
+    );
     expect(tersioMcpMissingPath('opencode')).toBe(missing);
     const stat = vi.spyOn(fs, 'statSync').mockImplementation(() => {
       throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
@@ -525,7 +553,10 @@ test.each([
   withHome((home) => {
     const file = path.join(home, '.omp', 'agent', 'mcp.json');
     mkdirSync(path.dirname(file), { recursive: true });
-    const before = JSON.stringify({ mcpServers: { tersio: { ...server, command: path.join(home, 'missing', 'tersio') } }, disabledServers });
+    const before = JSON.stringify({
+      mcpServers: { tersio: { ...server, command: path.join(home, 'missing', 'tersio') } },
+      disabledServers,
+    });
     writeFileSync(file, before, 'utf8');
     expect(tersioMcpConfigured('omp')).toBe(true);
     expect(tersioMcpMissingPath('omp')).toBeNull();
@@ -569,13 +600,19 @@ test('OpenCode MCP honors XDG_CONFIG_HOME without touching the default config', 
     expect(ensureTersioMcp('opencode')).toBe(true);
     expect(tersioMcpFile('opencode')).toBe(json);
     const jsonc = path.join(dir, 'opencode.jsonc');
-    writeFileSync(jsonc, JSON.stringify({
-      mcp: {
-        tersio: {
-          type: 'local', command: [path.join(home, 'missing', 'tersio')], enabled: false,
-        }
-      }
-    }), 'utf8');
+    writeFileSync(
+      jsonc,
+      JSON.stringify({
+        mcp: {
+          tersio: {
+            type: 'local',
+            command: [path.join(home, 'missing', 'tersio')],
+            enabled: false,
+          },
+        },
+      }),
+      'utf8',
+    );
     expect(tersioMcpConfigured('opencode')).toBe(true);
     expect(tersioMcpMissingPath('opencode')).toBeNull();
     expect(tersioMcpFile('opencode')).toBe(jsonc);
@@ -598,7 +635,11 @@ test('OpenCode merges all global MCP config files, with JSONC overriding individ
       JSON.stringify({ mcp: { tersio: { enabled: true }, other: { type: 'local', command: ['other'] } } }),
       `{\n  // override the command and keep the enabled field from JSON\n  "mcp": { "tersio": { "type": "local", "command": ["bun", ${JSON.stringify(missing)}, "mcp"] } }\n}\n`,
     ];
-    for (const [file, text] of [[config, contents[0]], [json, contents[1]], [jsonc, contents[2]]]) {
+    for (const [file, text] of [
+      [config, contents[0]],
+      [json, contents[1]],
+      [jsonc, contents[2]],
+    ]) {
       writeFileSync(file!, text!, 'utf8');
     }
     expect(tersioMcpConfigured('opencode')).toBe(true);
@@ -619,7 +660,9 @@ test('OpenCode respects a higher-priority disabled override without rewriting ei
     mkdirSync(dir, { recursive: true });
     const json = path.join(dir, 'opencode.json');
     const jsonc = path.join(dir, 'opencode.jsonc');
-    const first = JSON.stringify({ mcp: { tersio: { type: 'local', command: [path.join(home, 'missing', 'tersio')], enabled: true } } });
+    const first = JSON.stringify({
+      mcp: { tersio: { type: 'local', command: [path.join(home, 'missing', 'tersio')], enabled: true } },
+    });
     const second = '{\n  // user disabled this server\n  "mcp": { "tersio": { "enabled": false } },\n}\n';
     writeFileSync(json, first, 'utf8');
     writeFileSync(jsonc, second, 'utf8');
@@ -639,16 +682,24 @@ test('OpenCode reports the file that supplied a disabled flag or a missing launc
     const json = path.join(dir, 'opencode.json');
     const jsonc = path.join(dir, 'opencode.jsonc');
     const missing = path.join(home, 'missing', 'tersio');
-    writeFileSync(json, JSON.stringify({
-      mcp: { tersio: { type: 'local', command: [missing], enabled: true } },
-    }), 'utf8');
+    writeFileSync(
+      json,
+      JSON.stringify({
+        mcp: { tersio: { type: 'local', command: [missing], enabled: true } },
+      }),
+      'utf8',
+    );
     writeFileSync(jsonc, '{"mcp":{"tersio":{"enabled":true}}}', 'utf8');
     expect(tersioMcpMissingPath('opencode')).toBe(missing);
     expect(tersioMcpFile('opencode', missing)).toBe(json);
 
-    writeFileSync(json, JSON.stringify({
-      mcp: { tersio: { type: 'local', command: ['tersio'], enabled: false } },
-    }), 'utf8');
+    writeFileSync(
+      json,
+      JSON.stringify({
+        mcp: { tersio: { type: 'local', command: ['tersio'], enabled: false } },
+      }),
+      'utf8',
+    );
     writeFileSync(jsonc, JSON.stringify({ mcp: { tersio: { type: 'local', command: [missing] } } }), 'utf8');
     expect(tersioMcpMissingPath('opencode')).toBeNull();
     expect(tersioMcpFile('opencode')).toBe(json);
@@ -659,7 +710,8 @@ test('JSONC removes escaped MCP keys with comments and preserves unrelated value
   withHome((home) => {
     const file = path.join(home, '.config', 'opencode', 'opencode.jsonc');
     mkdirSync(path.dirname(file), { recursive: true });
-    const before = '{\n  "\\u006dcp" /* section */: {\n    "\\u0074ersio" /* server */: {"type":"local","command":["custom"]},\n    "other": {"type":"local","command":["other"]},\n  },\n  "theme": "do not strip ,}",\n}\n';
+    const before =
+      '{\n  "\\u006dcp" /* section */: {\n    "\\u0074ersio" /* server */: {"type":"local","command":["custom"]},\n    "other": {"type":"local","command":["other"]},\n  },\n  "theme": "do not strip ,}",\n}\n';
     writeFileSync(file, before, 'utf8');
     expect(tersioMcpConfigured('opencode')).toBe(true);
     expect(removeTersioMcp('opencode')).toBe(true);
@@ -676,7 +728,8 @@ test.each(['opencode.json', 'opencode.jsonc'])('ambiguous removal in %s changes 
     const dir = path.join(home, '.config', 'opencode');
     mkdirSync(dir, { recursive: true });
     const file = path.join(dir, name);
-    const before = '{"mcp":{"tersio":{"type":"local","command":["one"]},"tersio":{"type":"local","command":["two"]}}}\n';
+    const before =
+      '{"mcp":{"tersio":{"type":"local","command":["one"]},"tersio":{"type":"local","command":["two"]}}}\n';
     writeFileSync(file, before, 'utf8');
     const other = path.join(dir, name === 'opencode.json' ? 'opencode.jsonc' : 'opencode.json');
     const otherBefore = '{"mcp":{"tersio":{"type":"local","command":["custom"]}}}\n';
@@ -692,8 +745,9 @@ test('OpenCode removal leaves every file untouched when staging fails', () => {
     const dir = path.join(home, '.config', 'opencode');
     mkdirSync(dir, { recursive: true });
     const files = ['opencode.json', 'opencode.jsonc'].map((name) => path.join(dir, name));
-    const contents = files.map((_, index) =>
-      `{"mcp":{"tersio":{"command":["custom-${index}"]},"other":{"enabled":true}}}`);
+    const contents = files.map(
+      (_, index) => `{"mcp":{"tersio":{"command":["custom-${index}"]},"other":{"enabled":true}}}`,
+    );
     files.forEach((file, index) => writeFileSync(file, contents[index]!, 'utf8'));
     const copy = fs.copyFileSync.bind(fs);
     let calls = 0;
@@ -716,8 +770,9 @@ test('OpenCode removal rolls back earlier files if a later replacement fails', (
     const dir = path.join(home, '.config', 'opencode');
     mkdirSync(dir, { recursive: true });
     const files = ['opencode.json', 'opencode.jsonc'].map((name) => path.join(dir, name));
-    const contents = files.map((_, index) =>
-      `{\n  // keep ${index}\n  "mcp": {"tersio":{"command":["custom"]},"other":{"enabled":true}}\n}\n`);
+    const contents = files.map(
+      (_, index) => `{\n  // keep ${index}\n  "mcp": {"tersio":{"command":["custom"]},"other":{"enabled":true}}\n}\n`,
+    );
     files.forEach((file, index) => writeFileSync(file, contents[index]!, 'utf8'));
     const rename = fs.renameSync.bind(fs);
     let calls = 0;
@@ -772,7 +827,7 @@ test('OpenCode removal saves the original if rollback also fails', () => {
       if (++calls > 1) throw new Error('simulated replacement and rollback failure');
       return rename(from, to);
     });
-    const report = vi.spyOn(console, 'error').mockImplementation(() => { });
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       expect(removeTersioMcp('opencode')).toBe(false);
       const backup = fs.readdirSync(dir).find((name) => name.startsWith('.tersio-mcp-'));
@@ -828,7 +883,8 @@ test('OpenCode keeps a JSONC-only Tersio registration and both unrelated Headroo
     const json = path.join(dir, 'opencode.json');
     const jsonc = path.join(dir, 'opencode.jsonc');
     const first = JSON.stringify({ mcp: { headroom: { type: 'local', command: ['headroom-json'] } } });
-    const second = '{\n  // keep this comment\n  "mcp": {\n    "tersio": {"type":"local","command":["custom"]},\n    "headroom": {"type":"local","command":["headroom-jsonc"]}\n  }\n}\n';
+    const second =
+      '{\n  // keep this comment\n  "mcp": {\n    "tersio": {"type":"local","command":["custom"]},\n    "headroom": {"type":"local","command":["headroom-jsonc"]}\n  }\n}\n';
     writeFileSync(json, first, 'utf8');
     writeFileSync(jsonc, second, 'utf8');
     expect(tersioMcpConfigured('opencode')).toBe(true);
@@ -914,14 +970,19 @@ test('a different Tersio checkout is repointed without taking over unrelated scr
     mkdirSync(path.dirname(file), { recursive: true });
     mkdirSync(checkout, { recursive: true });
     writeFileSync(script, '');
-    const entry = JSON.stringify({ mcpServers: { tersio: { command: 'bun', args: [script, 'mcp', '--dashboard'], enabled: false } } });
+    const entry = JSON.stringify({
+      mcpServers: { tersio: { command: 'bun', args: [script, 'mcp', '--dashboard'], enabled: false } },
+    });
     writeFileSync(file, entry);
     writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: 'unrelated', bin: 'dist/tersio.js' }));
     expect(tersioMcpStale('omp')).toBe(false);
     expect(repointTersioMcp('omp')).toBe(true);
     expect(readFileSync(file, 'utf8')).toBe(entry);
 
-    writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: '@krtclcdy/tersio', bin: { tersio: 'other.js' } }));
+    writeFileSync(
+      path.join(checkout, 'package.json'),
+      JSON.stringify({ name: '@krtclcdy/tersio', bin: { tersio: 'other.js' } }),
+    );
     expect(tersioMcpStale('omp')).toBe(true);
     expect(repointTersioMcp('omp')).toBe(true);
     const updated = JSON.parse(readFileSync(file, 'utf8')).mcpServers.tersio;
@@ -959,7 +1020,9 @@ test('a profile tail before a documented flag is still recognised and repointed'
     for (const flags of [['--dashboard'], ['--dashboard', '--open'], ['--port', '4567', '--dashboard']]) {
       writeFileSync(
         file,
-        JSON.stringify({ mcpServers: { tersio: { command: 'bun', args: [stale, 'mcp', '--tersio-omp-profile=default', ...flags] } } }),
+        JSON.stringify({
+          mcpServers: { tersio: { command: 'bun', args: [stale, 'mcp', '--tersio-omp-profile=default', ...flags] } },
+        }),
         'utf8',
       );
       expect(tersioMcpStale('omp'), `flags ${flags.join(' ')}`).toBe(true);

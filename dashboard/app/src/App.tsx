@@ -343,12 +343,9 @@ function Dashboard() {
         cur={fx.cur}
         onCurrency={applyCurrency}
       />
-      <ShareDialog
-        open={shareOpen}
-        onClose={() => setShareOpen(false)}
-        range={range}
-        money={money}
-      />
+      {shareOpen && (
+        <ShareDialog onClose={() => setShareOpen(false)} range={range} money={money} />
+      )}
     </>
   )
 }

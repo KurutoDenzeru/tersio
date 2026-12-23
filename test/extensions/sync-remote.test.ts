@@ -38,7 +38,7 @@ function config(patch: Partial<SyncConfig>): SyncConfig {
   return {
     mode: 'webdav',
     webdav: { address: '', user: '', password: '' },
-    s3: { endpoint: '', bucket: '', prefix: '', region: 'us-east-1', accessKey: '', secret: '', pathStyle: false },
+    s3: { endpoint: '', bucket: '', prefix: '', region: 'us-east-1', accessKey: '', secret: '', sessionToken: '', pathStyle: false },
     github: { repository: '', branch: '', folder: '', token: '' },
     ...patch,
   };
@@ -137,7 +137,7 @@ describe('S3 remote', () => {
     await remote.put('data-1.tsb', Buffer.from('sealed'));
     await remote.list();
     expect(seen).toContain('PUT /base/backups/nightly/tersio/data-1.tsb');
-    const listing = seen.find((line) => line.startsWith('GET /base/backups/nightly/tersio/'));
+    const listing = seen.find((line) => line.startsWith('GET /base/backups?'));
     expect(listing).toBeDefined();
     expect(listing).toContain('list-type=2');
     expect(listing).toContain('prefix=nightly%2Ftersio%2F');
@@ -240,5 +240,35 @@ describe('S3 signing', () => {
       new Date('2026-01-01T00:00:00Z'),
     );
     expect(once.authorization).not.toBe(twice.authorization);
+  });
+
+  // The URL already carries `%20`; S3 signs each segment encoded once, so a second pass broke every request.
+  test('a space in the path is signed encoded once', () => {
+    const headers = sigV4(
+      'GET',
+      new URL('https://b.s3.amazonaws.com/my backups/a.tsb'),
+      Buffer.alloc(0),
+      { region: 'us-east-1', accessKey: 'k', secret: 's' },
+      {},
+      new Date('2026-01-01T00:00:00Z'),
+    );
+    expect(
+      // Known SigV4 vector over fake credentials ('k'/'s'), not a secret.
+      headers.authorization.endsWith('Signature=17dc1bea7594b2bab596aa7ae3f5c5942e2ff33e90076715c3caab453d2023c0'), // ggignore
+    ).toBe(true);
+  });
+
+  // A prefix typed with a bare `%` stays in the URL as typed; it must sign as `%25`, not throw before the request.
+  test('a literal percent in the path signs like its escaped form', () => {
+    const sign = (url: string): string =>
+      sigV4(
+        'GET',
+        new URL(url),
+        Buffer.alloc(0),
+        { region: 'us-east-1', accessKey: 'k', secret: 's' },
+        {},
+        new Date('2026-01-01T00:00:00Z'),
+      ).authorization;
+    expect(sign('https://b.s3.amazonaws.com/50%/a.tsb')).toBe(sign('https://b.s3.amazonaws.com/50%25/a.tsb'));
   });
 });

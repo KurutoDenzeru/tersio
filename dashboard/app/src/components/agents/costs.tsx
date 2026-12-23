@@ -16,7 +16,7 @@ import {
 } from "@/components/charts"
 import type {AgentCostMix, AgentRow, AgentStats} from "@/lib/data"
 import {AGENT_RANGE_LABEL} from "@/lib/data"
-import {fmt, fmtShort, PALETTE, pct, tsFull, tsLabel} from "@/lib/format"
+import {bucketWord, fmt, fmtShort, PALETTE, pct, shareOf, tsFull, tsLabel} from "@/lib/format"
 
 type SplitMode = "model" | "total"
 
@@ -31,23 +31,16 @@ const MODEL_LIMIT = 6
 const DAY_MS = 86_400_000
 const OTHER_COLOR = "var(--dim)"
 
-/** The bucket reads as a word, so a chart description can name it. */
-function bucketWord(bucketMs: number): string {
-  if (bucketMs < 3_600_000) return "5 minutes"
-  if (bucketMs < 86_400_000) return "hour"
-  return "day"
-}
-
 /** The billing components, in the order a bill lists them. */
 const COST_PARTS: ReadonlyArray<{
   key: "input" | "output" | "cacheRead" | "cacheWrite"
   label: string
 }> = [
-    { key: "input", label: "Input" },
-    { key: "output", label: "Output" },
-    { key: "cacheRead", label: "Cache read" },
-    { key: "cacheWrite", label: "Cache write" },
-  ]
+  { key: "input", label: "Input" },
+  { key: "output", label: "Output" },
+  { key: "cacheRead", label: "Cache read" },
+  { key: "cacheWrite", label: "Cache write" },
+]
 
 /** One part of the estimate, with its share, for the "Where it went" breakdown. */
 function costParts(
@@ -193,7 +186,7 @@ function buildView(agent: AgentStats): CostsView {
   }
   const cacheSaved = overall.savedCost ?? rows.reduce((acc, r) => acc + (r.savedCost ?? 0), 0)
   const totalSaved = cacheSaved
-  const unoptimizedCost = overall.unoptimizedCost ?? (overall.costUsd + totalSaved)
+  const unoptimizedCost = overall.unoptimizedCost ?? overall.costUsd + totalSaved
   const savingsPct = unoptimizedCost > 0 ? totalSaved / unoptimizedCost : 0
 
   const days = new Set(agent.series.map((bucket) => Math.floor(bucket.ts / DAY_MS)))
@@ -281,10 +274,10 @@ export function CostsPage({ agent, money }: { agent: AgentStats; money: (v: numb
         key: "share",
         header: "Share",
         align: "right",
-        sort: (row) => (view.totalCost > 0 ? row.costUsd / view.totalCost : 0),
+        sort: (row) => shareOf(row.costUsd, view.totalCost),
         render: (row) =>
           row.costUsd > 0 ? (
-            <span className="tabular-nums">{pct(row.costUsd / Math.max(1, view.totalCost))}</span>
+            <span className="tabular-nums">{pct(shareOf(row.costUsd, view.totalCost))}</span>
           ) : (
             <span className="text-dim">–</span>
           ),
@@ -355,7 +348,11 @@ export function CostsPage({ agent, money }: { agent: AgentStats; money: (v: numb
           label="Total saved"
           title="Estimated discount from prompt-cache reads only; excludes unmeasured per-request compression"
           value={money(view.totalSaved)}
-          hint={view.unoptimizedCost > 0 ? `${pct(view.savingsPct, 1)} saved vs baseline` : "No savings recorded yet"}
+          hint={
+            view.unoptimizedCost > 0
+              ? `${pct(view.savingsPct, 1)} saved vs baseline`
+              : "No savings recorded yet"
+          }
         />
         <Stat
           label="Average per day"
@@ -366,8 +363,13 @@ export function CostsPage({ agent, money }: { agent: AgentStats; money: (v: numb
       </StatGrid>
       <p className="m-0 text-xs text-dim">
         Compare the baseline, cost and cache-read savings for each call in{" "}
-        <a className="text-accent underline underline-offset-2" href={`#/requests?range=${agent.range}`}>Requests</a>.
-        {" "}Per-request Headroom savings are not recorded.
+        <a
+          className="text-accent underline underline-offset-2"
+          href={`#/requests?range=${agent.range}`}
+        >
+          Requests
+        </a>
+        . Per-request Headroom savings are not recorded.
       </p>
 
       {/* The 2fr / 1fr split matches the Providers page, where the burn chart carries the pair.

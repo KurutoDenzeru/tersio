@@ -81,7 +81,7 @@ export function TracesPage({
         render: (row) => (
           <span className="block min-w-0">
             <span className="block truncate" title={row.sessionFile}>
-              {row.title ?? row.sessionFile.split("/").pop() ?? row.sessionFile}
+              {row.title ?? row.sessionFile.split(/[/\\]/).pop() ?? row.sessionFile}
             </span>
             <span
               className="mono block truncate text-[11px] text-dim"

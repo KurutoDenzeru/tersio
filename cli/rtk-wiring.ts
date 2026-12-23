@@ -1,10 +1,10 @@
 // RTK owns its own host wiring: one `rtk init -g --agent <name>` writes the hook and registers it.
-import { existsSync, promises as fs } from 'node:fs';
+import {existsSync, promises as fs} from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { piAgentDir, pigAgentDir, shimCommand } from '../extensions/shared/utils.ts';
-import { hostCap } from '../extensions/shared/host-caps.ts';
-import type { HostId } from '../extensions/shared/host-caps.ts';
+import {execFile} from 'node:child_process';
+import {ompAgentDir, piAgentDir, pigAgentDir, shimCommand, withResolvers} from '../extensions/shared/utils.ts';
+import type {HostId} from '../extensions/shared/host-caps.ts';
+import {hostCap} from '../extensions/shared/host-caps.ts';
 
 export interface WiringOptions {
   dryRun?: boolean;
@@ -21,7 +21,7 @@ function shortError(e: unknown): string {
 }
 
 function run(cmd: string, args: string[], timeout: number): Promise<void> {
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const { promise, resolve, reject } = withResolvers<void>();
   const shim = shimCommand(cmd, args);
   execFile(shim.cmd, shim.args, { timeout, encoding: 'utf8' }, (err, _stdout, stderr) => {
     if (err) {
@@ -56,11 +56,32 @@ async function copyPiHook(source: HostId, options: WiringOptions): Promise<boole
   }
 }
 
+/** `rtk init` once wrote an omp hook beside Tersio's own; drop that generated file, never a hand-written one. */
+async function dropGeneratedOmpHook(options: WiringOptions): Promise<void> {
+  const dir = ompAgentDir();
+  if (!dir) return;
+  const file = path.join(dir, 'extensions', 'rtk.ts');
+  try {
+    const text = await fs.readFile(file, 'utf8');
+    if (!text.includes('RTK Pi extension') || !text.includes('rtk rewrite')) return;
+    if (options.dryRun) {
+      console.log(`  [dry-run] would remove ${file} (Tersio's rtk hook replaces it)`);
+      return;
+    }
+    await fs.rm(file);
+    if (!options.quiet) console.log(`  [rm] ${file} (Tersio's rtk hook replaces it)`);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.log(`  [warn] could not remove ${file}: ${shortError(e)}`);
+  }
+}
+
 /** One host's RTK binding. OpenCode's rewrite rides inside the Tersio plugin. */
 export async function wireRtk(rtkBin: string, host: HostId, options: WiringOptions = {}): Promise<boolean> {
   const cap = hostCap(host);
   if (cap?.rtkPlugin) {
-    if (!options.dryRun && !options.quiet && options.verbose) console.log('  🗜️ RTK — the Tersio plugin owns the rewrite');
+    if (host === 'omp') await dropGeneratedOmpHook(options);
+    if (!options.dryRun && !options.quiet && options.verbose)
+      console.log('  🗜️ RTK — the Tersio plugin owns the rewrite');
     return existsSync(rtkBin);
   }
   const agent = cap?.rtkAgent;

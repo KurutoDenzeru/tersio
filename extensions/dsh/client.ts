@@ -125,6 +125,7 @@ type Loader = { load(spec: { id: string; factory(require: (name: string) => unkn
       function TersioStatusBar(): unknown {
         const [payload, setPayload] = React.useState<StatusPayload | null>(null);
         const [open, setOpen] = React.useState(false);
+        const [failure, setFailure] = React.useState<string | null>(null);
         const wrap = React.useRef<HTMLElement | null>(null);
 
         React.useEffect(() => {
@@ -168,11 +169,14 @@ type Loader = { load(spec: { id: string; factory(require: (name: string) => unkn
             headers: { 'content-type': 'application/json', accept: 'application/json' },
             body: JSON.stringify(change),
           })
-            .then((response) => (response.ok ? response.json() : null))
-            .then((next: StatusPayload | null) => {
-              if (next) setPayload(next);
+            .then(async (response) => {
+              const next = (await response.json()) as StatusPayload & { error?: string };
+              if (response.ok) {
+                setPayload(next);
+                setFailure(null);
+              } else setFailure(next.error ?? 'Tersio could not save the change.');
             })
-            .catch(() => {});
+            .catch(() => setFailure('Tersio could not save the change.'));
         };
 
         if (!payload) return null;
@@ -241,7 +245,13 @@ type Loader = { load(spec: { id: string; factory(require: (name: string) => unkn
         );
 
         const popover = open
-          ? h('div', { className: 'tersio-pop', role: 'dialog', 'aria-label': 'Tersio modes' }, comboRow, ...modeRows)
+          ? h(
+              'div',
+              { className: 'tersio-pop', role: 'dialog', 'aria-label': 'Tersio modes' },
+              comboRow,
+              ...modeRows,
+              failure ? h('div', { className: 'tersio-pop__row', role: 'alert' }, failure) : null,
+            )
           : null;
 
         return h(

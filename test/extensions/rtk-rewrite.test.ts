@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import { isRtkCommand, rewriteThroughRtk, rewriteToolArguments } from '../../extensions/shared/rtk-rewrite.ts';
+import {
+  isRtkCommand,
+  RtkDeniedError,
+  rewriteThroughRtk,
+  rewriteToolArguments,
+} from '../../extensions/shared/rtk-rewrite.ts';
 
 const rewriteTo = (next: string) => async () => next;
 
@@ -81,18 +86,34 @@ describe('asking rtk for a rewrite', () => {
     const hostDeny = async () => ({ stdout: 'blocked by RTK', code: 2 });
     await expect(rewriteThroughRtk('journalctl -u nginx', { bin: '/bin/rtk', exec: pass })).resolves.toBeNull();
     await expect(rewriteThroughRtk('journalctl -u nginx', { bin: '/bin/rtk', exec: hostPass })).resolves.toBeNull();
-    await expect(rewriteThroughRtk('git status', { bin: '/bin/rtk', exec: deny })).rejects.toThrow('blocked by RTK');
+    await expect(rewriteThroughRtk('git status', { bin: '/bin/rtk', exec: deny })).rejects.toBeInstanceOf(
+      RtkDeniedError,
+    );
     await expect(rewriteThroughRtk('git status', { bin: '/bin/rtk', exec: hostDeny })).rejects.toThrow(
       'blocked by RTK',
     );
+    await expect(
+      rewriteThroughRtk('git status', { bin: '/bin/rtk', exec: async () => ({ stdout: '', code: 2 }) }),
+    ).rejects.toThrow('rtk denied the command');
     await expect(rewriteThroughRtk('git status', { bin: null })).rejects.toThrow('rtk is not installed');
   });
 
-  test('rejects execution errors rather than silently running the original command', async () => {
-    const failed = async () => {
-      throw new Error('spawn rtk ENOENT');
+  test('a timeout, abort, spawn error, unexpected exit, or empty rewrite runs the command unchanged', async () => {
+    const timedOut = async () => {
+      throw Object.assign(new Error('timed out'), { code: null, killed: true, signal: 'SIGTERM' });
     };
-    await expect(rewriteThroughRtk('git status', { bin: '/bin/rtk', exec: failed })).rejects.toThrow('ENOENT');
+    const aborted = async () => {
+      throw Object.assign(new Error('aborted'), { name: 'AbortError', code: 'ABORT_ERR' });
+    };
+    const spawnFailed = async () => {
+      throw Object.assign(new Error('spawn rtk ENOENT'), { code: 'ENOENT' });
+    };
+    const unexpected = async () => ({ stdout: 'something', code: 4 });
+    const emptyRewrite = async () => ({ stdout: '  \n', code: 0 });
+    const outputOnPass = async () => ({ stdout: 'rtk git status', code: 1 });
+    for (const exec of [timedOut, aborted, spawnFailed, unexpected, emptyRewrite, outputOnPass]) {
+      await expect(rewriteThroughRtk('git status', { bin: '/bin/rtk', exec })).resolves.toBeNull();
+    }
   });
 
   test("passes the host id to rtk's rules and never rewrites an already-routed command", async () => {
