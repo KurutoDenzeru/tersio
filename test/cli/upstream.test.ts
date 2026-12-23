@@ -198,7 +198,7 @@ test('a scorecard report under a file rejects instead of pretending it was writt
   try {
     const blocker = path.join(dir, 'blocker');
     writeFileSync(blocker, 'not a directory\n', 'utf8');
-    await expect(writeScorecardReport(makeCard([clean], [host]), path.join(blocker, 'report.md'))).rejects.toThrow();
+    await expect(writeScorecardReport(makeCard([clean], [host]), path.join(blocker, 'report.md'))).rejects.toThrow(/EEXIST|ENOTDIR/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

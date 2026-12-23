@@ -193,11 +193,11 @@ interface DshWorkingDirectory {
 /** The directory a command runs in: an absolute workdir, else the session's own. Never a guess. */
 async function runDirectory(
   workdir: string | undefined,
-  exec?: DshExec,
+  context?: DshExec,
   service?: DshWorkingDirectory,
 ): Promise<string> {
   if (workdir && isAbsolute(workdir)) return workdir;
-  const base = exec?.agent && service ? await service.ensure(exec.agent, exec.signal) : undefined;
+  const base = context?.agent && service ? await service.ensure(context.agent, context.signal) : undefined;
   if (!base) throw new Error('rtk_run: this session has no known directory. Pass workdir as an absolute path.');
   return workdir ? resolve(base, workdir) : base;
 }
@@ -211,7 +211,7 @@ interface DshTools {
     description: string;
     parameters: Record<string, unknown>;
     output: { schema: unknown; render?: (args: unknown, value: unknown) => Array<{ type: string; text: string }> };
-    execute: (args: { command: string; workdir?: string }, exec?: DshExec) => Promise<DshToolValue> | DshToolValue;
+    execute: (args: { command: string; workdir?: string }, context?: DshExec) => Promise<DshToolValue> | DshToolValue;
   }): () => void;
 }
 
@@ -374,7 +374,7 @@ const refusal = (error: unknown): string =>
   `Tersio could not save the change: ${error instanceof Error ? error.message : String(error)}`;
 
 function readBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolveBody, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     req.on('data', (chunk: Buffer) => {
@@ -386,7 +386,7 @@ function readBody(req: IncomingMessage): Promise<string> {
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => resolveBody(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
 }
@@ -626,8 +626,8 @@ export function apply(ctx: DshCtx): void {
       },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
-    async execute({ command, workdir }, exec) {
-      const cwd = await runDirectory(workdir, exec, directory);
+    async execute({ command, workdir }, context) {
+      const cwd = await runDirectory(workdir, context, directory);
       // Re-read at call time, so a mode switch applies without remounting the plugin.
       const live = readStore();
       const liveSection = hostSection(live);

@@ -1,6 +1,9 @@
 import {
     CODEGRAPH_SYNC_MODES,
+    CODEGRAPH_HOSTS,
     codegraphReachable,
+    readCodegraphDefault,
+    readCodegraphSync,
     type CodegraphSyncMode,
     tersioSettingsFile,
 } from '../extensions/shared/plugin-settings.ts';
@@ -25,6 +28,7 @@ import {ensureHeadroomRuntime} from '../extensions/shared/headroom-runtime.ts';
 import {routedHeadroomUpstreams} from '../extensions/shared/headroom-routes.ts';
 import {handleBenchRoutes} from './dashboard-bench.ts';
 import {handleCodeGraphRoutes} from './dashboard-codegraph.ts';
+import {installedCodegraphVersion} from './codegraph-bundle.ts';
 import {handleHeadroomRoutes} from './dashboard-headroom.ts';
 import {handleVendorRoutes} from './dashboard-vendor.ts';
 import {handleHostRoutes} from './dashboard-hosts.ts';
@@ -785,6 +789,15 @@ function computeDoctorRows(): DoctorRow[] {
         : ponytailPkg,
     );
   }
+  // CodeGraph is on by default, so a missing bundle is a warning, not a silent gap. The CLI doctor
+  // also checks for a newer release; this report stays local, so only the installed state shows here.
+  const codegraphVersion = installedCodegraphVersion();
+  const graphOn = CODEGRAPH_HOSTS.some((name) => readCodegraphDefault(name) === 'on');
+  if (!graphOn)
+    addon('🕸️ CodeGraph', false, 'off in session defaults; enable with: tersio modes codegraph on', 'Add-ons', true);
+  else if (codegraphVersion !== null)
+    addon('🕸️ CodeGraph', true, `${codegraphVersion} · sync ${readCodegraphSync()}`);
+  else warning('🕸️ CodeGraph', 'bundle not found · install it with: tersio update');
   const tree = checkHostTrees(
     detectHosts().filter((host) => host.installed && host.id !== 'codex'),
     path.join(tersioPluginDir, 'extensions'),

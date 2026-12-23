@@ -23,7 +23,7 @@ test('the adaptation is idempotent, so a refresh never compounds it', () => {
 });
 
 test('the in-session Caveman update leaves a source checkout untouched', async () => {
-  const fetchSpy = vi.fn();
+  const fetchSpy = vi.fn<() => Promise<unknown>>();
   vi.stubGlobal('fetch', fetchSpy);
   try {
     expect(await runAddonUpdate({}, 'caveman')).toContain('runs from a source checkout');

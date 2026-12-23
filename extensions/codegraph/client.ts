@@ -311,7 +311,7 @@ export async function stopWatching(root = process.cwd(), holder?: object): Promi
 
 /** Releases every repository this session held. */
 export async function releaseWatching(holder: object): Promise<void> {
-  for (const [project, held] of [...holders]) if (held.has(holder)) await stopWatching(project, holder);
+  for (const [project, held] of holders) if (held.has(holder)) await stopWatching(project, holder);
 }
 
 /** Close the worker process and wait for it to exit, so the bundle's node binary is no longer held open. */

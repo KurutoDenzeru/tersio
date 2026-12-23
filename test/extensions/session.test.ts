@@ -2374,8 +2374,8 @@ test('/tersio dashboard falls back to the shell command on failure', async () =>
 test('opencode rtk_run reports a spawn failure as a non-zero exit', async () => {
   await inHome(async () => {
     resetSharedComboState();
-    const { ctx, tools } = fakeCtx(os.tmpdir());
-    await setup(ctx);
+    const { ctx: fake, tools } = fakeCtx(os.tmpdir());
+    await setup(fake);
     const out = await tools.get('rtk_run')!.execute({ args: ['tersio-no-such-command-4f2a'] });
     expect(out.content).toBe('exited 1');
   });

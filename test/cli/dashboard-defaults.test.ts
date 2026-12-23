@@ -184,6 +184,11 @@ test('dashboard omits unavailable OMP add-ons and reports the active OpenCode co
         expect(report.rows.map((row) => row.label)).toEqual(expect.not.arrayContaining([label]));
       }
       expect(report.rows.map((row) => row.label)).toContain('🗜️ RTK binary');
+      // CodeGraph stays visible even with no bundle: it warns, never vanishes.
+      expect(report.rows).toContainEqual(
+        expect.objectContaining({ label: '🕸️ CodeGraph', warn: true, ok: false }),
+      );
+      expect(report.rows.map((row) => row.label)).not.toContain('🕸️ CodeGraph index');
       const health: { opencodeDir: string } = await (await fetch(`${url}/health`)).json();
       expect(health.opencodeDir).toBe(path.join(configHome, 'opencode'));
     } finally {
