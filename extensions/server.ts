@@ -18,6 +18,8 @@ import rtkFilterExtension, {
 import comboToggleExtension from './combo/index.ts';
 import tersioCommandsExtension from './commands/index.ts';
 import codegraphSessionExtension from './codegraph/index.ts';
+import trim2Extension, {trimToolResult} from './trim2/index.ts';
+import {readTrim2Default} from './shared/plugin-settings.ts';
 import { onToolFinished } from './codegraph/client.ts';
 import { getSharedComboState, reconcileSharedComboEntries } from './shared/session-state.ts';
 import { formatStatus } from './shared/status.ts';
@@ -55,6 +57,8 @@ const plugin: Plugin.Plugin = {
     // Entries are scoped per session; an unseen ID restores on its first hook.
     const sessions = new Map<string, SessionEntry[]>();
     const started = new Map<string, Promise<void>>();
+    // Trim-2's query is the last user ask; the stub session holds no messages, so the prompt hook keeps it.
+    const lastPrompts = new Map<string, string>();
     let activeSid: string | undefined;
     const loadEntries = async (sid: string): Promise<SessionEntry[]> => {
       const own = ((await ctx.storage.get(`entries:${sid}`)) as SessionEntry[] | undefined) ?? [];
@@ -181,6 +185,7 @@ const plugin: Plugin.Plugin = {
       comboToggleExtension,
       tersioCommandsExtension,
       codegraphSessionExtension,
+      trim2Extension,
     ])
       extension(host);
     await ctx.command.transform((editor) => {
@@ -272,6 +277,7 @@ const plugin: Plugin.Plugin = {
     await ctx.session.hook('prompt', async (event) => {
       const sid = sidOf((event as { sessionID?: unknown }).sessionID);
       if (sid) await ensureSession(sid);
+      if (typeof event.prompt?.text === 'string' && event.prompt.text) lastPrompts.set(sid ?? '', event.prompt.text);
       for (const handler of inputHandlers)
         await inSession(sid, () => handler({ text: event.prompt.text, source: 'interactive' }));
     });
@@ -326,6 +332,24 @@ const plugin: Plugin.Plugin = {
       });
     } catch {
       // Hosts without the after-hook keep the unfiltered result.
+    }
+
+    // Trim-2 trims whatever survives the filter above; the tool itself is registered by trim2Extension.
+    try {
+      await ctx.tool.hook('execute.after', async (event) => {
+        const hook = event as { tool?: unknown; status?: unknown; sessionID?: unknown; result?: { content?: unknown } };
+        if (hook.status !== 'completed' || !hook.result) return;
+        const toolName = String(hook.tool ?? '').toLowerCase();
+        if (toolName === 'trim2_retrieve') return;
+        if (!(process.env.TERSIO_TRIM2 === '1' || readTrim2Default('opencode'))) return;
+        const text = filterableText(hook.result.content);
+        if (text === null) return;
+        const sid = sidOf(hook.sessionID);
+        const trimmed = await trimToolResult('opencode', text, lastPrompts.get(sid ?? '') ?? '', null, toolName, []);
+        if (trimmed !== null) hook.result.content = [{ type: 'text', text: trimmed }];
+      });
+    } catch {
+      // Hosts without the after-hook keep the untrimmed result.
     }
   },
 };

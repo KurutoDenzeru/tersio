@@ -37,13 +37,15 @@ export interface UsageRow {
   detail: string;
 }
 
-type Trim2Host = 'pi' | 'pig' | 'omp';
+export type Trim2Host = 'pi' | 'pig' | 'omp' | 'opencode' | 'dsh';
 type Trim2Stats = Record<Trim2Host, { bytesSaved: number; calls: number; retrievals: number }>;
 function emptyTrim2Stats(): Trim2Stats {
   return {
     pi: { bytesSaved: 0, calls: 0, retrievals: 0 },
     pig: { bytesSaved: 0, calls: 0, retrievals: 0 },
     omp: { bytesSaved: 0, calls: 0, retrievals: 0 },
+    opencode: { bytesSaved: 0, calls: 0, retrievals: 0 },
+    dsh: { bytesSaved: 0, calls: 0, retrievals: 0 },
   };
 }
 
@@ -95,7 +97,7 @@ export function readTrim2Stats(): Trim2Stats | null {
         const lines = (cache.remainder + buffer.toString('utf8', 0, count)).split('\n');
         cache.remainder = lines.pop() ?? '';
         for (const line of lines) {
-          const match = /^(pi|pig|omp) (retrieval|[1-9]\d*)$/.exec(line);
+          const match = /^(pi|pig|omp|opencode|dsh) (retrieval|[1-9]\d*)$/.exec(line);
           if (!match) continue;
           const stats = cache.hosts[match[1] as Trim2Host];
           if (match[2] === 'retrieval') stats.retrievals++;

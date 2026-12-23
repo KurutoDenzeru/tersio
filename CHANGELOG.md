@@ -1,6 +1,7 @@
 ## Unreleased
 
 ### Added
+- **Trim-2 also trims OpenCode and DeepSeek Harness tool results.** Each session uses its last user ask as the query, and the per-host default and dashboard metrics work like Pi and OMP's.
 - **`tersio doctor` proves Headroom compresses.** A new `headroom-effect` row sends a fixed log payload through the local proxy and fails if tokens do not drop or the FATAL line is lost. It is skipped, never failed, when Headroom is off or the proxy cannot answer. A `rtk-duplicate-hook` warning names the old `~/.omp/agent/extensions/rtk.ts` when it runs beside Tersio's own RTK hook.
 - **`bun run bench:agentic`.** An omp A/B runner for the agentic surface in `docs/BENCHMARK.md`: base against Tersio on a clone with one injected bug, with medians and spend. `--conditions` adds arms with Caveman and Ponytail at `full` or `off`, or with Headroom off. It starts only with `--yes`.
 

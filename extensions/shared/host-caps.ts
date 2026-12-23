@@ -34,10 +34,12 @@ export interface HostCap {
   rtkCopyFrom?: HostId;
   /** Headroom can route this host when its provider endpoint points at the proxy. */
   headroom: boolean;
-  /** Headroom ships a config writer Tersio can run for this host. */
+  /** The Headroom route is written to this host's config and survives a restart. */
   headroomDurable?: boolean;
   /** Headroom reaches this host through a local gateway, so its provider line moves too. */
   headroomGateway?: boolean;
+  /** Trim-2 trims tool results on this host, so it saves its own per-host default. */
+  trim2?: boolean;
 }
 
 /** OpenCode's global config and plugin root. Relative XDG paths are invalid. */
@@ -89,6 +91,7 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     rtkPlugin: true,
     headroom: true,
     headroomDurable: true,
+    trim2: true,
     headroomGateway: true,
   },
   pi: {
@@ -101,6 +104,7 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     mcpFile: () => path.join(piAgentDir(), 'mcp.json'),
     rtkAgent: 'pi',
     headroom: true,
+    trim2: true,
   },
   opencode: {
     id: 'opencode',
@@ -114,6 +118,7 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     rtkPlugin: true,
     headroom: true,
     headroomDurable: true,
+    trim2: true,
   },
   pig: {
     id: 'pig',
@@ -126,6 +131,7 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     rtkAgent: 'pi',
     rtkCopyFrom: 'pi',
     headroom: true,
+    trim2: true,
   },
   dsh: {
     id: 'dsh',
@@ -138,6 +144,7 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     mcpBundle: dshBundleMounted,
     rtkAgent: null,
     headroom: true,
+    trim2: true,
   },
   codex: {
     id: 'codex',

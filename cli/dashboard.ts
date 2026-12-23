@@ -18,7 +18,7 @@ import net from 'node:net';
 import os from 'node:os';
 import {gzipSync} from 'node:zlib';
 import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
-import {opencodeConfigDir} from '../extensions/shared/host-caps.ts';
+import {hostCap, opencodeConfigDir} from '../extensions/shared/host-caps.ts';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {CurrencyCode} from './currency.ts';
@@ -851,8 +851,8 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
         : null;
     if (body.host !== undefined && hostScope === null) return { ok: false, error: 'unknown host scope' };
     if (body.trim2Default !== undefined) {
-      if (!hostScope || !['pi', 'pig', 'omp'].includes(hostScope))
-        return { ok: false, error: 'Trim-2 requires a supported host: pi, pig, or omp' };
+      if (!hostScope || !hostCap(hostScope)?.trim2)
+        return { ok: false, error: 'Trim-2 requires a supported host' };
       if (typeof body.trim2Default !== 'boolean') return { ok: false, error: 'trim2Default must be true or false' };
     }
     if (body.codegraphDefault !== undefined && hostScope && !codegraphReachable(hostScope)) {

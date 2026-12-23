@@ -1,4 +1,4 @@
-import {afterEach, expect, test} from 'vitest';
+import {afterEach, expect, test, vi} from 'vitest';
 import fs, {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path, {dirname, join} from 'node:path';
@@ -35,6 +35,15 @@ import {
 import {formatStatus} from '../../extensions/shared/status.ts';
 import type {ExtensionApi, ExtensionCtx, SessionEntry, SystemPromptEvent} from '../../extensions/shared/types.ts';
 import {fakeRtkBin, withHome as inHome} from '../helpers/env.ts';
+
+const trimSidecar = vi.hoisted(() => ({ trims: [] as Array<{ text: string; query: string }> }));
+vi.mock('../../extensions/shared/trim2-sidecar.ts', () => ({
+    trimToolOutput: async (text: string, query: string) => {
+        trimSidecar.trims.push({ text, query });
+        return { text: 'trimmed by stub', handle: 'stub-handle' };
+    },
+    retrieveTrimmed: async () => 'upstream original text',
+}));
 
 // ponytail: hermetic HOME — session-start fallbacks read the real lock file, so the suite must not use it. fileURLToPath, not `.pathname`: a URL pathname on Windows is `/D:/...`, which path.join turns into `D:\D:\...`.
 process.env.HOME = fileURLToPath(new URL('../definitely-missing-home/session', import.meta.url));
@@ -427,6 +436,60 @@ test('the after hook keeps the original when rtk is absent', async () => {
     };
     await fire(hooks, 'execute.after', event);
     expect(event.result.content).toEqual([{ type: 'text', text: big }]);
+  });
+});
+
+test('the opencode after hook trims a large result with the last prompt ask', async () => {
+  await inHome(async () => {
+    mkdirSync(process.env.TERSIO_HOME!, { recursive: true });
+    writeFileSync(
+      path.join(process.env.TERSIO_HOME!, 'settings.json'),
+      JSON.stringify({ hosts: { opencode: { trim2Default: true } } }),
+    );
+    const { ctx, hooks } = fakeCtx();
+    await setup(ctx);
+    trimSidecar.trims.length = 0;
+    const big = 'log line\n'.repeat(600);
+    await fire(hooks, 'prompt', { sessionID: 'ses-t2', prompt: { text: 'Why did the payment fail?' } });
+    const event = {
+      tool: 'read',
+      status: 'completed',
+      sessionID: 'ses-t2',
+      result: { content: [{ type: 'text', text: big }] },
+    };
+    await fire(hooks, 'execute.after', event);
+    expect(trimSidecar.trims).toEqual([{ text: big, query: 'Why did the payment fail?' }]);
+    const content = event.result.content as Array<{ text: string }>;
+    expect(content[0]!.text).toContain('trimmed by stub');
+    expect(content[0]!.text).toContain('[trim-2 elided');
+
+    // A small result, a failed call, and the retrieval tool stay as the host returned them.
+    trimSidecar.trims.length = 0;
+    const small = {
+      tool: 'read',
+      status: 'completed',
+      sessionID: 'ses-t2',
+      result: { content: [{ type: 'text', text: 'short' }] },
+    };
+    await fire(hooks, 'execute.after', small);
+    expect(small.result.content).toEqual([{ type: 'text', text: 'short' }]);
+    const failed = {
+      tool: 'read',
+      status: 'error',
+      sessionID: 'ses-t2',
+      result: { content: [{ type: 'text', text: big }] },
+    };
+    await fire(hooks, 'execute.after', failed);
+    expect(failed.result.content).toEqual([{ type: 'text', text: big }]);
+    const retrieve = {
+      tool: 'trim2_retrieve',
+      status: 'completed',
+      sessionID: 'ses-t2',
+      result: { content: [{ type: 'text', text: big }] },
+    };
+    await fire(hooks, 'execute.after', retrieve);
+    expect(retrieve.result.content).toEqual([{ type: 'text', text: big }]);
+    expect(trimSidecar.trims).toHaveLength(0);
   });
 });
 

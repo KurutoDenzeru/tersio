@@ -7,7 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { isRecord, resolveRtkBinary, tersioHome } from '../shared/utils.ts';
 import { formatModeLine, MODE_GLYPHS, type ModeSnapshot } from '../shared/mode-notice.ts';
-import { readCodegraphDefault, updateSettings } from '../shared/plugin-settings.ts';
+import { readCodegraphDefault, readTrim2Default, updateSettings } from '../shared/plugin-settings.ts';
+import { filterableText } from '../rtk/filter.ts';
+import { retrieveTrim2, trimToolResult } from '../trim2/index.ts';
 import { rewriteThroughRtk, rewriteToolArguments } from '../shared/rtk-rewrite.ts';
 
 const execShellP = promisify(exec);
@@ -211,7 +213,7 @@ interface DshTools {
     description: string;
     parameters: Record<string, unknown>;
     output: { schema: unknown; render?: (args: unknown, value: unknown) => Array<{ type: string; text: string }> };
-    execute: (args: { command: string; workdir?: string }, context?: DshExec) => Promise<DshToolValue> | DshToolValue;
+    execute: (args: never, context?: DshExec) => Promise<DshToolValue> | DshToolValue;
   }): () => void;
 }
 
@@ -243,10 +245,11 @@ interface DshCtx {
   on?: (name: string, listener: (...args: unknown[]) => unknown) => () => void;
 }
 
-/** The part of a tool execution the rewrite touches: the tool's name and its parsed arguments. */
+/** The part of a tool execution the rewrite touches: the tool's name, its parsed arguments, and its agent. */
 interface DshToolExecution {
   name?: unknown;
   arguments?: unknown;
+  agent?: { id?: unknown };
 }
 
 /** Automatic RTK routing for DSH: every eligible bash call is rewritten before the executor sees it. */
@@ -265,6 +268,83 @@ function registerRtkInterception(ctx: DshCtx): void {
     );
     if (replaced && call) (call as { arguments: unknown }).arguments = replaced;
     return next();
+  });
+}
+
+/** The plain text of a user message's content blocks, or null when it has non-text parts. */
+function messageText(parts: unknown): string | null {
+  if (!Array.isArray(parts) || parts.length === 0) return null;
+  let text = '';
+  for (const part of parts) {
+    if (!part || typeof part !== 'object' || (part as { type?: unknown }).type !== 'text') return null;
+    const value = (part as { text?: unknown }).text;
+    if (typeof value !== 'string') return null;
+    text += value;
+  }
+  return text;
+}
+
+const TRIM2_TOOL = 'trim2_retrieve';
+
+/** Trim-2 on DSH: the post-execute waterfall trims large text results; session/event tracks the ask. */
+function registerTrim2(ctx: DshCtx): void {
+  ctx.tools.register({
+    name: TRIM2_TOOL,
+    description:
+      'Recover the original text behind a trim-2 elision by short ID, hash or upstream CCR handle; optionally select an inclusive 1-based line range.',
+    parameters: {
+      args: {
+        type: 'array',
+        items: { type: 'string' },
+        required: true,
+        description:
+          "Arguments: ['<short ID, hash or CCR handle>'] or ['<short ID, hash or CCR handle>', '<start line>', '<end line>']",
+      },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
+    async execute(args: { args?: unknown }) {
+      const outcome = await retrieveTrim2('dsh', Array.isArray(args?.args) ? args.args : []);
+      if (outcome.isError) throw new Error(outcome.text);
+      return outcome.text;
+    },
+  });
+
+  if (!ctx.on) return;
+  const lastAsks = new Map<string, string>();
+  ctx.on('session/event', (...params: unknown[]) => {
+    const session = params[0] as { id?: unknown } | undefined;
+    const event = params[1] as { type?: unknown; data?: unknown } | undefined;
+    if (event?.type !== 'user/message') return;
+    const message = event.data as { source?: { kind?: unknown }; content?: unknown } | undefined;
+    // Injected context (skill bodies, notices) is user-role too; only a direct human prompt is the ask.
+    if (message?.source?.kind !== 'user') return;
+    const text = messageText(message?.content);
+    const id = typeof session?.id === 'string' ? session.id : '';
+    if (!id || !text) return;
+    lastAsks.delete(id);
+    lastAsks.set(id, text);
+    // Bound the map so a long-lived plugin does not keep every session's ask.
+    if (lastAsks.size > 200) lastAsks.delete(lastAsks.keys().next().value as string);
+  });
+  ctx.on('tools/post-execute', async (...params: unknown[]) => {
+    const next = params.at(-1) as (() => Promise<unknown>) | undefined;
+    if (typeof next !== 'function') return undefined;
+    const decision = await next();
+    const execution = params[0] as DshToolExecution | undefined;
+    const result = params[1] as { isError?: unknown; content?: unknown } | undefined;
+    if (execution?.name === TRIM2_TOOL || result?.isError) return decision;
+    if (!(process.env.TERSIO_TRIM2 === '1' || readTrim2Default('dsh'))) return decision;
+    const accepted = decision as { kind?: unknown; content?: unknown; value?: unknown } | undefined;
+    // A later listener that already answered or replaced the result keeps its answer.
+    if (accepted?.kind !== 'accept' || accepted.content !== undefined || accepted.value !== undefined)
+      return decision;
+    const text = filterableText(result?.content);
+    if (text === null) return decision;
+    const agentId = execution?.agent?.id;
+    const ask = typeof agentId === 'string' ? (lastAsks.get(agentId) ?? '') : '';
+    const trimmed = await trimToolResult('dsh', text, ask, null, String(execution?.name ?? ''), []);
+    if (trimmed === null) return decision;
+    return { ...accepted, content: [{ type: 'text', text: trimmed }] };
   });
 }
 
@@ -594,6 +674,7 @@ export function apply(ctx: DshCtx): void {
   registerCommands(ctx);
   registerStatusRoute(ctx);
   registerRtkInterception(ctx);
+  registerTrim2(ctx);
 
   // A provider, not a static string: the store is re-read at every assembly, so a mode switch applies without a restart.
   ctx.systemPrompt.section({

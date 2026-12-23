@@ -157,17 +157,17 @@ test("Trim-2 controls and metrics stay absent for unsupported hosts", async () =
   const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ hosts: {} }) }))
   vi.stubGlobal("fetch", fetchMock)
   renderHostDrawer({
-    node: "host-opencode",
+    node: "host-codex",
     hostState: {
       ...HOST_STATE,
-      installed: { ...HOST_STATE.installed, opencode: true },
-      present: { ...HOST_STATE.present, opencode: true },
+      installed: { ...HOST_STATE.installed, codex: true },
+      present: { ...HOST_STATE.present, codex: true },
     },
   })
 
   const drawer = await screen.findByRole("dialog")
-  expect(drawer.textContent).toContain("OpenCode")
-  expect(screen.queryByRole("switch", { name: "Trim-2 default for opencode" })).toBeNull()
+  expect(drawer.textContent).toContain("Codex")
+  expect(screen.queryByRole("switch", { name: "Trim-2 default for codex" })).toBeNull()
   expect(fetchMock).not.toHaveBeenCalledWith("/api/trim2")
 })
 

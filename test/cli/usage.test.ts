@@ -126,6 +126,8 @@ test('a reset clears the ledger and the Trim-2 stats', () => {
       pi: { bytesSaved: 0, calls: 0, retrievals: 0 },
       pig: { bytesSaved: 0, calls: 0, retrievals: 0 },
       omp: { bytesSaved: 0, calls: 0, retrievals: 0 },
+      opencode: { bytesSaved: 0, calls: 0, retrievals: 0 },
+      dsh: { bytesSaved: 0, calls: 0, retrievals: 0 },
     });
     appendTrim2Stat('pi', 23);
     expect(readTrim2Stats()).toMatchObject({ pi: { bytesSaved: 23, calls: 1, retrievals: 0 } });

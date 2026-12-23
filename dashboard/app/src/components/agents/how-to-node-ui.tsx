@@ -45,6 +45,7 @@ import {
     OFF_DEFAULTS,
     OMP_SESSION_ONLY_DISCLOSURE,
     PICKER,
+    TRIM2_HOSTS,
     versionOf,
 } from "./pipeline-model"
 import type {ModeState} from "./shell"
@@ -181,7 +182,7 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
     calls: number
     retrievals: number
   } | null>(null)
-  const supportsTrim2 = host === "pi" || host === "pig" || host === "omp"
+  const supportsTrim2 = TRIM2_HOSTS[host] === true
   const [loaded, setLoaded] = useState(false)
   const revisions = useRef<Partial<Record<keyof DefaultsPayload, number>>>({})
   const confirmed = useRef<DefaultsPayload>(OFF_DEFAULTS)

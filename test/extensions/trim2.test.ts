@@ -8,7 +8,7 @@ import {chmodSync, mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {readTrim2Stats} from '../../extensions/shared/usage-ledger.ts';
-import trim2Extension from '../../extensions/trim2/index.ts';
+import trim2Extension, {trimToolResult} from '../../extensions/trim2/index.ts';
 import {cacheGet, cachePut} from '../../extensions/shared/cache-store.ts';
 import * as sqlite from '../../extensions/shared/sqlite.ts';
 import {sha256Hex} from '../../extensions/shared/utils.ts';
@@ -145,10 +145,35 @@ test('host Trim-2 setting enables hook independently of environment override', (
   expect(harness([userEntry(QUERY)]).hasHook()).toBe(true);
 });
 
+test('trimToolResult trims an OpenCode result and records opencode stats', async () => {
+  stubBinary();
+  const text = logContext();
+  const before = readTrim2Stats();
+  if (!before) throw new Error('Trim-2 metrics unavailable');
+  const beforeCalls = before.opencode.calls;
+  const beforeSaved = before.opencode.bytesSaved;
+  const trimmed = await trimToolResult('opencode', text, QUERY, null, 'bash', []);
+  expect(trimmed).toBeDefined();
+  expect(trimmed).toContain('stub trimmed ERROR line');
+  expect(trimmed).toContain('[trim-2 elided');
+  const hash = sha256Hex(text);
+  expect(trimmed).not.toContain(hash);
+  expect(trimmed).not.toContain('stub-handle');
+  const after = readTrim2Stats();
+  if (!after) throw new Error('Trim-2 metrics unavailable');
+  expect(after.opencode.calls - beforeCalls).toBe(1);
+  expect(after.opencode.bytesSaved - beforeSaved).toBeGreaterThan(0);
+  expect(await trimToolResult('opencode', 'short', QUERY, null, 'bash', [])).toBeNull();
+});
+
+
 test('hook trims through the sidecar, caches the original, and retrieves both ways', async () => {
   stubBinary();
-  const statsBefore = readTrim2Stats();
-  if (!statsBefore) throw new Error('Trim-2 metrics unavailable');
+  const before = readTrim2Stats();
+  if (!before) throw new Error('Trim-2 metrics unavailable');
+  const beforeCalls = before.pi.calls;
+  const beforeSaved = before.pi.bytesSaved;
+  const beforeRetrievals = before.pi.retrievals;
   const ctxText = logContext();
   const h = harness([userEntry(QUERY)]);
   const out = (await h.fire({
@@ -172,11 +197,11 @@ test('hook trims through the sidecar, caches the original, and retrieves both wa
     content: Array<{ text: string }>;
   };
   expect(byHash.isError).toBe(false);
-  const statsAfter = readTrim2Stats();
-  if (!statsAfter) throw new Error('Trim-2 metrics unavailable');
-  expect(statsAfter.pi.calls - statsBefore.pi.calls).toBe(1);
-  expect(statsAfter.pi.bytesSaved - statsBefore.pi.bytesSaved).toBeGreaterThan(0);
-  expect(statsAfter.pi.retrievals - statsBefore.pi.retrievals).toBe(1);
+  const after = readTrim2Stats();
+  if (!after) throw new Error('Trim-2 metrics unavailable');
+  expect(after.pi.calls - beforeCalls).toBe(1);
+  expect(after.pi.bytesSaved - beforeSaved).toBeGreaterThan(0);
+  expect(after.pi.retrievals - beforeRetrievals).toBe(1);
   expect(byHash.content[0].text).toBe(ctxText);
   const byId = (await h.tool()?.execute('call-id' as never, { args: [id] } as never, h.ctx)) as {
     isError: boolean;

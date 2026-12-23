@@ -182,7 +182,7 @@ test('disabled Trim-2 registers recovery without hooks or sidecar and cache acti
   expect(api.registerTool).toHaveBeenCalledTimes(9);
   for (const [tool] of api.registerTool.mock.calls) expect(tool.name).toBe('trim2_retrieve');
   extension({ ...api, hostId: 'opencode' } as ExtensionApi);
-  expect(api.registerTool).toHaveBeenCalledTimes(9);
+  expect(api.registerTool).toHaveBeenCalledTimes(10);
   expect(api.on).not.toHaveBeenCalled();
   expect(download).not.toHaveBeenCalled();
   expect(spawned).not.toHaveBeenCalled();

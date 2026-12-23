@@ -1,4 +1,5 @@
-// Trim-2 tool-result hook (pi/omp surface). Internal engine, not a mode:
+// Trim-2 tool-result hook (host-neutral engine; pi/OMP register it as an extension,
+// OpenCode and DSH call it from their tool hooks). Internal engine, not a mode:
 // large plain-text results go through the upstream caveman-mcp codemode
 // sidecar with the last user ask as the query when explicitly enabled. Originals ride
 // in the tersio cache under their sha256 for trim2_retrieve.
@@ -13,7 +14,7 @@ import {
 } from '../shared/host.ts';
 import {sessionEntries} from '../shared/session-state.ts';
 import {cacheGet, cachePut, cachePutIfAbsent} from '../shared/cache-store.ts';
-import {appendTrim2Stat, appendUsage} from '../shared/usage-ledger.ts';
+import {appendTrim2Stat, appendUsage, type Trim2Host} from '../shared/usage-ledger.ts';
 import {readTrim2Default} from '../shared/plugin-settings.ts';
 import {sha256Hex} from '../shared/utils.ts';
 import {filterableText} from '../rtk/filter.ts';
@@ -46,9 +47,100 @@ function lastUserText(entries: SessionEntry[]): string {
   return '';
 }
 
+/** Trim one result text with the last user ask; returns the replacement text, or null to keep the original. */
+export async function trimToolResult(
+  host: Trim2Host,
+  text: string,
+  query: string,
+  auditHost: string | null,
+  toolName: string,
+  artifacts: string[],
+): Promise<string | null> {
+  const originalBytes = Buffer.byteLength(text);
+  if (originalBytes < MIN_TRIM_BYTES) return null;
+  if (!query) return null;
+  const result = await trimToolOutput(text, query);
+  if (!result || Buffer.byteLength(result.text) >= originalBytes) return null;
+  const hash = sha256Hex(text);
+  const removed = Math.max(0, text.split('\n').length - result.text.split('\n').length);
+  let cached = false;
+  for (let length = 8; length <= hash.length; length += 2) {
+    const id = `t2_${hash.slice(0, length)}`;
+    const recover = host === 'omp' ? `trim2_retrieve --args ${id}` : `trim2_retrieve using ${id}`;
+    const spill = artifacts
+      .map((artifactId) => `\n[OMP output artifact (may be capped): local://${artifactId}.log]`)
+      .join('');
+    const marker = `\n[trim-2 elided ${removed} lines (smart_max); recover with ${recover}]${spill}`;
+    if (Buffer.byteLength(result.text + marker) >= originalBytes) return null;
+    if (!cached) {
+      if (!cachePut(`trim2.${hash}`, text)) return null;
+      cached = true;
+    }
+    const reserved = cachePutIfAbsent(`trim2.id.${id}`, hash);
+    if (reserved === null) return null;
+    if (reserved !== hash) continue;
+    if (auditHost) appendUsage('trim2-audit', `${auditHost} ${toolName}`);
+    appendTrim2Stat(host, originalBytes - Buffer.byteLength(result.text + marker));
+    return result.text + marker;
+  }
+  return null;
+}
+
+export interface Trim2Retrieve {
+  isError: boolean;
+  text: string;
+  found: boolean;
+  key: string;
+}
+
+/** Recover the original text behind a trim-2 marker; shared by every host's trim2_retrieve tool. */
+export async function retrieveTrim2(host: Trim2Host, rawArgs: readonly unknown[]): Promise<Trim2Retrieve> {
+  const args = rawArgs.map((arg) => String(arg ?? ''));
+  const key = String(args[0] ?? '').trim();
+  const start = Number(args[1]);
+  const end = Number(args[2]);
+  if (
+    (args.length !== 1 && args.length !== 3) ||
+    !key ||
+    (args.length === 3 &&
+      (!/^[1-9]\d*$/.test(args[1]) ||
+        !/^[1-9]\d*$/.test(args[2]) ||
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) ||
+        start > end))
+  ) {
+    return {
+      isError: true,
+      text: 'Invalid arguments: provide a short ID, hash or handle, optionally followed by inclusive 1-based start and end lines.',
+      found: false,
+      key,
+    };
+  }
+  const hashKey = /^[0-9a-f]{64}$/.test(key);
+  const shortId = key.startsWith('t2_');
+  const hash = shortId ? cacheGet(`trim2.id.${key}`) : hashKey ? key : null;
+  const original = shortId
+    ? /^t2_[0-9a-f]{8,64}$/.test(key) && hash && /^[0-9a-f]{64}$/.test(hash) && hash.startsWith(key.slice(3))
+      ? cacheGet(`trim2.${hash}`)
+      : null
+    : (cacheGet(`trim2.${key}`) ?? (await retrieveTrimmed(key)));
+  if (original !== null && (hash === null || sha256Hex(original) === hash)) {
+    if (args.length === 3) {
+      const lines = original.split('\n');
+      if (end > lines.length) {
+        return { isError: true, text: `Invalid line range: original has ${lines.length} lines.`, found: true, key };
+      }
+      appendTrim2Stat(host, 'retrieval');
+      return { isError: false, text: lines.slice(start - 1, end).join('\n'), found: true, key };
+    }
+    appendTrim2Stat(host, 'retrieval');
+    return { isError: false, text: original, found: true, key };
+  }
+  return { isError: true, text: `No trim-2 original stored under ${key || '(empty)'}.`, found: false, key };
+}
+
 export default function trim2Extension(pi: ExtensionApi): void {
   const host = hostIdOf(pi);
-  if (host === 'opencode') return;
   const enabled = process.env.TERSIO_TRIM2 === '1' || readTrim2Default(host);
 
   pi.registerTool?.({
@@ -62,63 +154,11 @@ export default function trim2Extension(pi: ExtensionApi): void {
         "Arguments: ['<short ID, hash or CCR handle>'] or ['<short ID, hash or CCR handle>', '<start line>', '<end line>']",
     }),
     async execute(_toolCallId, params) {
-      const args = params?.args ?? [];
-      const key = String(args[0] ?? '').trim();
-      const start = Number(args[1]);
-      const end = Number(args[2]);
-      if (
-        (args.length !== 1 && args.length !== 3) ||
-        !key ||
-        (args.length === 3 &&
-          (!/^[1-9]\d*$/.test(args[1]) ||
-            !/^[1-9]\d*$/.test(args[2]) ||
-            !Number.isSafeInteger(start) ||
-            !Number.isSafeInteger(end) ||
-            start > end))
-      ) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: 'Invalid arguments: provide a short ID, hash or handle, optionally followed by inclusive 1-based start and end lines.',
-            },
-          ],
-          details: { found: false },
-        };
-      }
-      const hashKey = /^[0-9a-f]{64}$/.test(key);
-      const shortId = key.startsWith('t2_');
-      const hash = shortId ? cacheGet(`trim2.id.${key}`) : hashKey ? key : null;
-      const original = shortId
-        ? /^t2_[0-9a-f]{8,64}$/.test(key) && hash && /^[0-9a-f]{64}$/.test(hash) && hash.startsWith(key.slice(3))
-          ? cacheGet(`trim2.${hash}`)
-          : null
-        : (cacheGet(`trim2.${key}`) ?? (await retrieveTrimmed(key)));
-      if (original !== null && (hash === null || sha256Hex(original) === hash)) {
-        if (args.length === 3) {
-          const lines = original.split('\n');
-          if (end > lines.length) {
-            return {
-              isError: true,
-              content: [{ type: 'text', text: `Invalid line range: original has ${lines.length} lines.` }],
-              details: { found: true, key },
-            };
-          }
-          appendTrim2Stat(host, 'retrieval');
-          return {
-            isError: false,
-            content: [{ type: 'text', text: lines.slice(start - 1, end).join('\n') }],
-            details: { found: true, key },
-          };
-        }
-        appendTrim2Stat(host, 'retrieval');
-        return { isError: false, content: [{ type: 'text', text: original }], details: { found: true, key } };
-      }
+      const outcome = await retrieveTrim2(host, Array.isArray(params?.args) ? params.args : []);
       return {
-        isError: true,
-        content: [{ type: 'text', text: `No trim-2 original stored under ${key || '(empty)'}.` }],
-        details: { found: false },
+        isError: outcome.isError,
+        content: [{ type: 'text', text: outcome.text }],
+        details: { found: outcome.found, key: outcome.key },
       };
     },
   });
@@ -160,14 +200,6 @@ export default function trim2Extension(pi: ExtensionApi): void {
     }
     const text = filterableText(event?.content);
     if (text === null) return;
-    const originalBytes = Buffer.byteLength(text);
-    if (originalBytes < MIN_TRIM_BYTES) return;
-    const query = lastUserText(sessionEntries(ctx));
-    if (!query) return;
-    const result = await trimToolOutput(text, query);
-    if (!result || Buffer.byteLength(result.text) >= originalBytes) return;
-    const hash = sha256Hex(text);
-    const removed = Math.max(0, text.split('\n').length - result.text.split('\n').length);
     const spotlightUrl = details?.spotlight?.original?.url;
     const spotlightId = typeof spotlightUrl === 'string' ? /^local:\/\/(\d+)\.log$/.exec(spotlightUrl)?.[1] : undefined;
     const artifacts =
@@ -183,25 +215,7 @@ export default function trim2Extension(pi: ExtensionApi): void {
             ),
           ]
         : [];
-    let cached = false;
-    for (let length = 8; length <= hash.length; length += 2) {
-      const id = `t2_${hash.slice(0, length)}`;
-      const recover = isOmpHost(pi) ? `trim2_retrieve --args ${id}` : `trim2_retrieve using ${id}`;
-      const spill = artifacts
-        .map((artifactId) => `\n[OMP output artifact (may be capped): local://${artifactId}.log]`)
-        .join('');
-      const marker = `\n[trim-2 elided ${removed} lines (smart_max); recover with ${recover}]${spill}`;
-      if (Buffer.byteLength(result.text + marker) >= originalBytes) return;
-      if (!cached) {
-        if (!cachePut(`trim2.${hash}`, text)) return;
-        cached = true;
-      }
-      const reserved = cachePutIfAbsent(`trim2.id.${id}`, hash);
-      if (reserved === null) return;
-      if (reserved !== hash) continue;
-      if (auditHost) appendUsage('trim2-audit', `${auditHost} ${String(event?.toolName ?? '')}`);
-      appendTrim2Stat(host, originalBytes - Buffer.byteLength(result.text + marker));
-      return { content: [{ type: 'text', text: result.text + marker }] };
-    }
+    const trimmed = await trimToolResult(host, text, lastUserText(sessionEntries(ctx)), auditHost, String(event?.toolName ?? ''), artifacts);
+    if (trimmed !== null) return { content: [{ type: 'text', text: trimmed }] };
   });
 }

@@ -270,8 +270,14 @@ test('dashboard saves OMP Headroom as a session-only default without changing sh
         pi: { bytesSaved: expect.any(Number), calls: expect.any(Number), retrievals: expect.any(Number) },
         pig: { bytesSaved: expect.any(Number), calls: expect.any(Number), retrievals: expect.any(Number) },
         omp: { bytesSaved: expect.any(Number), calls: expect.any(Number), retrievals: expect.any(Number) },
+        opencode: { bytesSaved: expect.any(Number), calls: expect.any(Number), retrievals: expect.any(Number) },
+        dsh: { bytesSaved: expect.any(Number), calls: expect.any(Number), retrievals: expect.any(Number) },
       });
       expect((await save({ host: 'omp', trim2Default: false })).status).toBe(200);
+      expect((await save({ host: 'opencode', trim2Default: true })).status).toBe(200);
+      expect(JSON.parse(readFileSync(file, 'utf8')).hosts.opencode.trim2Default).toBe(true);
+      expect((await save({ host: 'dsh', trim2Default: true })).status).toBe(200);
+      expect(JSON.parse(readFileSync(file, 'utf8')).hosts.dsh.trim2Default).toBe(true);
       expect(JSON.parse(readFileSync(file, 'utf8')).hosts.omp.trim2Default).toBe(false);
 
       expect((await save({ host: 'omp', headroomDefault: 'off' })).status).toBe(200);
@@ -307,9 +313,8 @@ test('dashboard saves OMP Headroom as a session-only default without changing sh
   }
 }, 25_000);
 
-test('dashboard saves CodeGraph defaults only for hosts that load its extension', async () => {
+test('dashboard saves CodeGraph defaults for every host that can reach it', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-codegraph-hosts-'));
-  const settingsFile = path.join(home, '.tersio', 'settings.json');
   try {
     const { child, url } = await startDashboard(home);
     try {
@@ -329,20 +334,13 @@ test('dashboard saves CodeGraph defaults only for hosts that load its extension'
         body: JSON.stringify({ host: 'codex', codegraphDefault: 'on' }),
       });
       expect(await codexResponse.json()).toMatchObject({ ok: true, codegraphDefault: 'on' });
-      for (const host of ['claude']) {
-        const before = readFileSync(settingsFile, 'utf8');
-        const response = await fetch(`${url}/settings`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ host, codegraphDefault: 'on' }),
-        });
-        expect(response.status).toBe(400);
-        expect(await response.json()).toEqual({
-          ok: false,
-          error: `CodeGraph is not supported for ${host}`,
-        });
-        expect(readFileSync(settingsFile, 'utf8')).toBe(before);
-      }
+      // Claude Code reaches CodeGraph through the Tersio MCP tool its plugin bundle mounts.
+      const claudeResponse = await fetch(`${url}/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: 'claude', codegraphDefault: 'on' }),
+      });
+      expect(await claudeResponse.json()).toMatchObject({ ok: true, codegraphDefault: 'on' });
     } finally {
       await stopDashboard(child);
     }

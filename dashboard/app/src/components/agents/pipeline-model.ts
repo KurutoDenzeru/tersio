@@ -375,6 +375,15 @@ export const NO_EXTENSION_HOSTS: Readonly<Record<string, true | undefined>> = {
   claude: true,
 }
 
+/** Hosts that trim tool results with Trim-2; the server gates `trim2Default` on the same set. */
+export const TRIM2_HOSTS: Readonly<Record<string, true | undefined>> = {
+  pi: true,
+  pig: true,
+  opencode: true,
+  omp: true,
+  dsh: true,
+}
+
 const HOST_FIELDS: Record<
   string,
   | "cavemanDefault"
