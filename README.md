@@ -32,10 +32,6 @@ Tersio installs into Oh My Pi, Pi, Pi-in-go, OpenCode, DeepSeek Harness, Codex, 
 | 🧩 **Combo** | One command sets Caveman, RTK, and Ponytail, at three strengths. |
 | 📊 **Dashboard** | What you spent, per model and per day. |
 
-Trim-2 is off by default. The dashboard can save `trim2Default` independently for each supported pi, Pi-in-Go, or OMP host; restart the host to apply changes. `TERSIO_TRIM2=1` in the host process environment always enables it, overriding a saved off setting. When enabled it trims large tool results. The `trim2_retrieve` tool remains available when off, to recover originals by hash, short ID, or upstream CCR handle. Retrieving an upstream handle can start the sidecar even when trimming is off. `GET /api/trim2` reports best-effort cumulative UTF-8 bytes saved, compressed calls, and successful retrievals per host; failed metric writes can undercount. Collection begins when this version runs and cannot reconstruct older activity. Counters persist until Data → Reset; transcript retention does not affect them. Metrics store no original text or private paths. Setting `TERSIO_CAVEMAN_MCP` only selects a sidecar binary; it does not enable Trim-2. Combo presets do not enable it.
-
-With CodeGraph enabled (the default) on OMP, pi, PiG, and OpenCode, Tersio suggests searching for exact symbols or paths and reading relevant lines first, widening as needed. This guidance does not rewrite commands. MCP exposes `tersio_codegraph` for explicit code exploration.
-
 ## ⚡ Getting Started
 
 All install paths in one table, with update and remove commands: [INSTALL.md](./INSTALL.md).
@@ -60,7 +56,7 @@ Then run the CLI. Bare `tersio` opens a menu and asks which host to install into
 | [Claude Code](https://code.claude.com) | `tersio install --host claude` | `/plugin marketplace add KurutoDenzeru/tersio`<br>then `/plugin install tersio@tersio` |
 | [OpenCode](https://opencode.ai) | `tersio install --host opencode` | `opencode plugin add @krtclcdy/tersio` |
 | [Oh My Pi](https://github.com/can1357/oh-my-pi) | `tersio install --host omp` | `omp plugin install @krtclcdy/tersio` |
-| [pi](https://github.com/earendil-works/pi) | `tersio install --host pi` | `pi install npm:@krtclcdy/tersio` |
+| [Pi](https://github.com/earendil-works/pi) | `tersio install --host pi` | `pi install npm:@krtclcdy/tersio` |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | `tersio install --host dsh` | `dsh plugin --profile web add npm:@krtclcdy/tersio` |
 | [Pi-in-Go (PiG)](https://pi-in-go.dev) | `tersio install --host pig` | `pig install npm:@krtclcdy/tersio` |
 
@@ -74,7 +70,7 @@ npm exec --yes --prefer-online --package=@krtclcdy/tersio@latest -- tersio insta
 
 | Need | Detail |
 |---|---|
-| Host | [OMP](https://github.com/can1357/oh-my-pi), [pi](https://github.com/earendil-works/pi), [OpenCode](https://opencode.ai), [PiG](https://pi-in-go.dev), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), Codex, or [Claude Code](https://code.claude.com) — `tersio install --host <omp\|pi\|opencode\|pig\|dsh\|codex\|claude>` |
+| Host | [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://github.com/earendil-works/pi), [OpenCode](https://opencode.ai), [PiG](https://pi-in-go.dev), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), Codex, or [Claude Code](https://code.claude.com) — `tersio install --host <omp\|pi\|opencode\|pig\|dsh\|codex\|claude>` |
 | Node.js | 20.12+ with npm. The installed bin starts with `#!/usr/bin/env node`, so the CLI needs Node.js even when Bun runs it |
 | Bun | Optional. Preferred when on PATH, npm otherwise; also supplies SQLite in process |
 | SQLite | Bun, Node 22.5+ `node:sqlite`, or the `sqlite3` binary on PATH |
