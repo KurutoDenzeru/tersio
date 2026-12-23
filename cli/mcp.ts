@@ -15,7 +15,7 @@ import {
 import {
     CODEGRAPH_SYNC_MODES,
     type CodegraphSyncMode,
-    supportsCodegraph,
+    codegraphReachable,
 } from '../extensions/shared/plugin-settings.ts';
 import {resolveHeadroomBinary} from '../extensions/shared/utils.ts';
 import {formatCurrency, readStoredCurrency} from './currency.ts';
@@ -529,7 +529,7 @@ async function callTool(
       throw new RpcError(-32602, `host must be one of ${tersioMcpHosts().join(', ')}`);
     if (asked !== null && want.codegraphSync !== null)
       throw new RpcError(-32602, 'codegraphSync applies to every agent; omit host');
-    if (asked !== null && want.codegraph !== null && !supportsCodegraph(asked))
+    if (asked !== null && want.codegraph !== null && !codegraphReachable(asked))
       throw new RpcError(-32602, `CodeGraph is not supported for ${asked}`);
     const host = asked as HostId | null;
     return { content: [{ type: 'text', text: await modesText(want, host) }] };

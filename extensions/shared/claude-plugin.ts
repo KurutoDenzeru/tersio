@@ -45,6 +45,10 @@ function cavemanContext(): Record<string, string> {
 const HEADROOM_CONTEXT =
   '🍃 HEADROOM MODE ACTIVE — level: on\nTool outputs, file reads, and history may be compressed before reaching you. A compressed result can elide details; treat its elision markers as real. Recover the original by hash with the tersio_headroom MCP tool ({action:"retrieve", hash:"<HASH>"}). If that tool is not available, re-run the source command or re-read the file.';
 
+/** The search guidance injected when CodeGraph is on; the MCP tool does the work, so no index watcher is promised. */
+const CODEGRAPH_CONTEXT =
+  '🕸️ CODEGRAPH MODE ACTIVE — Search exact symbols or paths first; read matching lines and widen as needed. Prefer CodeGraph for callers and dependencies when available. Use the tersio_codegraph MCP tool (explore, sync, status) for code search.';
+
 /**
  * The mode bodies the Claude plugin injects on every prompt. It ships as JSON beside the mod, so the
  * plugin needs no filesystem import and Tersio can refresh the text at install time.
@@ -68,6 +72,7 @@ function claudeModeContext(): Record<string, unknown> {
     },
     pstack,
     headroom: HEADROOM_CONTEXT,
+    codegraph: CODEGRAPH_CONTEXT,
   };
 }
 

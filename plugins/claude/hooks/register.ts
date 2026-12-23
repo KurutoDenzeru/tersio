@@ -15,6 +15,7 @@ interface TersioSettings {
   headroomDefault?: string;
   ponytailDefault?: string;
   pstackDefault?: string;
+  codegraphDefault?: string;
   /** The per-host section the CLI writes; it wins over the flat keys. */
   hosts?: Record<string, TersioSettings | undefined>;
 }
@@ -45,6 +46,7 @@ interface ModeContext {
   ponytail?: Record<string, string>;
   pstack?: string;
   headroom?: string;
+  codegraph?: string;
 }
 
 let modeContextCache: ModeContext | null = null;
@@ -75,7 +77,9 @@ function comboLine(settings: TersioSettings): string {
   const headroom = modeWord(settings.headroomDefault);
   const ponytail = modeWord(settings.ponytailDefault);
   const pstack = modeWord(settings.pstackDefault);
-  const allOff = caveman === 'OFF' && rtk === 'OFF' && headroom === 'OFF' && ponytail === 'OFF' && pstack === 'OFF';
+  const codegraph = modeWord(settings.codegraphDefault);
+  const allOff =
+    caveman === 'OFF' && rtk === 'OFF' && headroom === 'OFF' && ponytail === 'OFF' && pstack === 'OFF' && codegraph === 'OFF';
   if (allOff) return '';
   const level = String(settings.comboDefault || 'off');
   return [
@@ -85,6 +89,7 @@ function comboLine(settings: TersioSettings): string {
     '🍃 headroom:' + headroom,
     '🧠 ponytail:' + ponytail,
     '🥔 pstack:' + pstack,
+    '🕸️ codegraph:' + codegraph,
   ].join(SEP);
 }
 
@@ -165,6 +170,7 @@ function modeBlocks(settings: TersioSettings, context: ModeContext, routed: bool
         '🍃 HEADROOM MODE REQUESTED — Claude Code is not routed through Headroom. Turn it on from the Tersio dashboard or run `tersio install --host claude`.',
       );
   }
+  if (String(settings.codegraphDefault || 'off') === 'on' && context.codegraph) blocks.push(context.codegraph);
   return blocks;
 }
 

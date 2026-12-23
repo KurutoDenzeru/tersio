@@ -143,7 +143,7 @@ test('OMP headroom activation saves the session gateway default and warns about 
     }
   });
 });
-test('CodeGraph mode is limited to hosts that load its extension', async () => {
+test('CodeGraph mode reaches every host that can reach it, including Claude Code', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-codegraph-hosts-'));
   process.env.HOME = home;
   const tersioHome = path.join(home, '.tersio');
@@ -166,16 +166,22 @@ test('CodeGraph mode is limited to hosts that load its extension', async () => {
         hosts: { [host]: { codegraphDefault: 'off' } },
       });
     }
-    // Codex and DeepSeek Harness reach CodeGraph through the flag or the MCP tool; only Claude has no surface.
-    for (const host of ['claude']) {
-      writeFileSync(settingsFile, '{}', 'utf8');
-      errors.length = 0;
-      process.exitCode = 0;
-      await runModes(['codegraph', 'on', '--host', host]);
-      expect(process.exitCode).toBe(1);
-      expect(errors).toEqual([`[fail] codegraph is not supported for ${host}`]);
-      expect(readFileSync(settingsFile, 'utf8')).toBe('{}');
-    }
+    // DSH reaches CodeGraph through the Tersio MCP tool its bundle mounts.
+    writeFileSync(settingsFile, '{}', 'utf8');
+    process.exitCode = 0;
+    await runModes(['codegraph', 'on', '--host', 'dsh']);
+    expect(process.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(settingsFile, 'utf8'))).toMatchObject({
+      hosts: { dsh: { codegraphDefault: 'on' } },
+    });
+    // Claude Code reaches CodeGraph through the Tersio MCP tool its plugin bundle mounts.
+    writeFileSync(settingsFile, '{}', 'utf8');
+    process.exitCode = 0;
+    await runModes(['codegraph', 'on', '--host', 'claude']);
+    expect(process.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(settingsFile, 'utf8'))).toMatchObject({
+      hosts: { claude: { codegraphDefault: 'on' } },
+    });
 
     // Codex loads no extension, but its edit-sync hook rides the flag, so the mode reaches it.
     writeFileSync(settingsFile, '{}', 'utf8');

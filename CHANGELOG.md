@@ -11,6 +11,7 @@
 - **Smaller prompt overhead.** The RTK guidance injected each turn is about 80% shorter (2,175 to 476 characters), and the MCP tool list is about 40% smaller (4,662 to 2,787 characters). `tersio_modes` now points to `tersio://settings` for the session-only Headroom note.
 
 ### Fixed
+- **Claude Code receives CodeGraph mode guidance.** Its plugin injects the CodeGraph block when the mode is on, and its MCP bundle serves the search.
 - **A linked OMP plugin is never overwritten.** `tersio install`, `doctor --fix`, `update` and the in-session Caveman update no longer write into a source checkout or replace its link with the npm copy.
 - **OMP gets one rtk hook.** Install and `doctor --fix` no longer create `~/.omp/agent/extensions/rtk.ts`, which doctor then reported as a duplicate; a generated copy is removed.
 - **A second OMP session no longer warns about port 8790** when another Tersio session holds it.

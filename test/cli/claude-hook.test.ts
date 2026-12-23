@@ -30,7 +30,7 @@ test('normal mode writes the off defaults and tells the model', async () => {
       [
         key(settingsFile),
         JSON.stringify({
-          hosts: { claude: { cavemanDefault: 'full', ponytailDefault: 'full', pstackDefault: 'on' } },
+          hosts: { claude: { cavemanDefault: 'full', ponytailDefault: 'full', pstackDefault: 'on', codegraphDefault: 'on' } },
         }),
       ],
       [
@@ -39,6 +39,7 @@ test('normal mode writes the off defaults and tells the model', async () => {
           caveman: { full: 'CAVEMAN RULES' },
           ponytail: { full: 'PONYTAIL RULES' },
           pstack: 'PSTACK RULES under {CLAUDE_PLUGIN_ROOT}/skills/pstack',
+          codegraph: 'CODEGRAPH RULES',
         }),
       ],
     ]);
@@ -70,6 +71,7 @@ test('normal mode writes the off defaults and tells the model', async () => {
     ) => Promise<unknown>;
     const first = await prompt(dollar, { text: 'hello' }, (value) => value);
     expect(JSON.stringify(first)).toContain('CAVEMAN RULES');
+    expect(JSON.stringify(first)).toContain('CODEGRAPH RULES');
     expect(JSON.stringify(first)).toContain('/skills/pstack');
     expect(JSON.stringify(first)).not.toContain('{CLAUDE_PLUGIN_ROOT}');
     expect(JSON.stringify(first)).toContain('plug$&in');

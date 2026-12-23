@@ -441,9 +441,9 @@ export function supportsCodegraph(host: string): boolean {
 }
 
 /**
- * Codex loads no CodeGraph extension, but its edit-sync hook rides the same flag; DeepSeek Harness reaches
- * the search through the Tersio MCP tool its bundle mounts. Both answer the mode, so both see the prompt.
+ * Codex loads no CodeGraph extension, but its edit-sync hook rides the same flag; DeepSeek Harness and
+ * Claude Code reach the search through the Tersio MCP tool their bundle mounts. All answer the mode.
  */
 export function codegraphReachable(host: string): boolean {
-  return supportsCodegraph(host) || host === 'codex' || host === 'dsh';
+  return supportsCodegraph(host) || host === 'codex' || host === 'dsh' || host === 'claude';
 }

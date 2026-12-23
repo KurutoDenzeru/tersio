@@ -60,6 +60,6 @@ describe('the codegraph mode reaches every host that answers it', () => {
     for (const host of CODEGRAPH_HOSTS) expect(codegraphReachable(host)).toBe(true);
     expect(codegraphReachable('codex')).toBe(true);
     expect(codegraphReachable('dsh')).toBe(true);
-    expect(codegraphReachable('claude')).toBe(false);
+    expect(codegraphReachable('claude')).toBe(true);
   });
 });
