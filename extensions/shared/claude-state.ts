@@ -1,8 +1,8 @@
 // Claude Code plugin paths and installed state, without the mode bodies or any extension runtime imports.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findPackageRoot, homeDir, isRecord } from './utils.ts';
+import { findPackageRoot, homeDir, isRecord, writeTextAtomic } from './utils.ts';
 
 export const CLAUDE_PLUGIN_NAME = 'tersio';
 /** The directory under plugins/. The plugin's own name is tersio, which the Codex plugin already uses. */
@@ -181,8 +181,7 @@ export function setClaudeRtkHook(enabled: boolean): boolean {
   if (Object.keys(hooks).length > 0) data.hooks = hooks;
   else delete data.hooks;
   try {
-    mkdirSync(claudeHome(), { recursive: true });
-    writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    writeTextAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
     return true;
   } catch {
     return false;
