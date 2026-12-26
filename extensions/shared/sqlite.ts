@@ -11,9 +11,15 @@ const SQLITE_READ_BUFFER = 50 * 1024 * 1024;
 const TIMEOUT = 30_000;
 const requireOptional = createRequire(import.meta.url);
 
+interface ReadHandle {
+  read(sql: string): unknown[][];
+  close(): void;
+}
+
 interface Engine {
   kind: 'bun' | 'node';
   read(db: string, sql: string): unknown[][];
+  openRead(db: string): ReadHandle;
   /** `sql` inside one BEGIN IMMEDIATE transaction; throws, committing nothing, on any failure. */
   write(db: string, sql: string): void;
   exec(db: string, sql: string): void;
@@ -61,6 +67,10 @@ function engine(): Engine | null {
         } finally {
           d.close();
         }
+      },
+      openRead: (db) => {
+        const d = new Database(db, { readonly: true });
+        return { read: (sql) => d.query(sql).values(), close: () => d.close() };
       },
       write: (db, sql) => {
         const d = new Database(db);
@@ -114,6 +124,17 @@ function engine(): Engine | null {
         } finally {
           d.close();
         }
+      },
+      openRead: (db) => {
+        const d = new DatabaseSync(db, { readOnly: true });
+        return {
+          read: (sql) => {
+            const st = d.prepare(sql);
+            st.setReturnArrays?.(true);
+            return st.all();
+          },
+          close: () => d.close(),
+        };
       },
       write: (db, sql) => {
         const d = new DatabaseSync(db);
@@ -243,6 +264,36 @@ export function sqliteRead(db: string, sql: string): string {
     }
   }
   return cliRead(db, sql);
+}
+
+export interface SqliteReadSession {
+  read(sql: string): string;
+  close(): void;
+}
+
+/**
+ * One read connection for a batch of queries, so a page pays one open instead of one per query.
+ * Falls back to the single-query path when the engine cannot hold the file open.
+ */
+export function sqliteReadSession(db: string): SqliteReadSession {
+  if (!fs.existsSync(db)) throw new Error(`missing database: ${db}`);
+  const e = engine();
+  if (e !== null) {
+    let handle: ReadHandle | null = null;
+    try {
+      handle = e.openRead(db);
+      handle.read('SELECT 1');
+      const open = handle;
+      return { read: (sql) => toTsv(open.read(sql)), close: () => open.close() };
+    } catch {
+      try {
+        handle?.close();
+      } catch {
+        /* already closed */
+      }
+    }
+  }
+  return { read: (sql) => sqliteRead(db, sql), close: () => {} };
 }
 
 /** A write waits for the WAL lock instead of failing, and pays one fsync per checkpoint rather than one per commit. */

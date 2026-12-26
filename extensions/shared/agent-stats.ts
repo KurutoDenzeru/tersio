@@ -1,8 +1,8 @@
 // Read-only aggregate over the usage store; missing SQLite, table, or metric reads as zeros.
 import fs from 'node:fs';
 import path from 'node:path';
-import { sqliteRead } from './sqlite.ts';
-import { COL, folderExpr, SOURCE } from './agent-sql.ts';
+import { sqliteRead, sqliteReadSession } from './sqlite.ts';
+import { COL, FILE_PROJECTS_CTE, folderExpr, folderOnFiles, SOURCE } from './agent-sql.ts';
 import type {
   AgentBucket,
   AgentCostMix,
@@ -33,7 +33,8 @@ import type {
   RangeKey,
 } from './agent-types.ts';
 import { homeDir, isRecord } from './utils.ts';
-import { priceFor } from './pricing.ts';
+import { priceResolver } from './pricing.ts';
+import type { PriceHit } from './pricing.ts';
 import { usageDbPath } from './usage-store.ts';
 import { readRtkGainByVerb, rtkGainFailure } from './rtk-gain.ts';
 import { readHeadroomDoctorAsync, readHeadroomSavingsAsync, readHeadroomStats } from './headroom-gain.ts';
@@ -369,14 +370,25 @@ export function sqliteScript(db: string, script: string): string {
   return sqliteRead(db, script);
 }
 
+type SqlRead = (sql: string) => string;
+
+function readerFor(db: string, read?: SqlRead): SqlRead {
+  return read ?? ((sql) => sqliteScript(db, sql));
+}
+
 /** One call per query: an unavailable table leaves its key absent, so a partial schema still reads. */
-function readBlocks(db: string, queries: Array<[name: string, sql: string]>): Map<string, string[][]> {
+function readBlocks(
+  db: string,
+  queries: Array<[name: string, sql: string]>,
+  read?: SqlRead,
+): Map<string, string[][]> {
+  const run = readerFor(db, read);
   const map = new Map<string, string[][]>();
   for (const [name, sql] of queries) {
     try {
       map.set(
         name,
-        sqliteScript(db, sql)
+        run(sql)
           .split('\n')
           .filter((line) => line.trim())
           .map((line) => line.split('\t')),
@@ -389,14 +401,14 @@ function readBlocks(db: string, queries: Array<[name: string, sql: string]>): Ma
 }
 
 /** The reset watermark `clearUsageDb` writes, or 0 before any reset. */
-function resetAt(db: string): number {
-  const at = Number(readBlocks(db, [['reset', `SELECT v FROM meta WHERE k = 'reset_at'`]]).get('reset')?.[0]?.[0]);
+function resetAt(db: string, read?: SqlRead): number {
+  const at = Number(readBlocks(db, [['reset', `SELECT v FROM meta WHERE k = 'reset_at'`]], read).get('reset')?.[0]?.[0]);
   return Number.isFinite(at) && at > 0 ? at : 0;
 }
 
-function tableColumns(db: string, table: string): Set<string> {
+function tableColumns(db: string, table: string, read?: SqlRead): Set<string> {
   try {
-    const out = sqliteScript(db, `SELECT name FROM pragma_table_info('${table}');\n`);
+    const out = readerFor(db, read)(`SELECT name FROM pragma_table_info('${table}');\n`);
     return new Set(
       out
         .split('\n')
@@ -547,10 +559,12 @@ function overallOf(f: Facts, savedCost = 0): AgentOverall {
   };
 }
 
-function rowOf(key: string, f: Facts, models: number, provider = ''): AgentRow {
+type PriceLookup = (model: string) => PriceHit;
+
+function rowOf(key: string, f: Facts, models: number, priceOf: PriceLookup, provider = ''): AgentRow {
   let savedCost = 0;
   if (f.costUsd > 0 && f.cacheRead > 0) {
-    const p = priceFor(key).price;
+    const p = priceOf(key).price;
     savedCost = (f.cacheRead * Math.max(0, p.input - p.cacheRead)) / 1_000_000;
   }
   const unoptimizedCost = f.costUsd + savedCost;
@@ -594,11 +608,11 @@ function bucketSize(range: RangeKey, firstTs: number | null, lastTs: number | nu
 }
 
 /** A request row from its SQL column order. */
-function toRequestRows(rows: string[][]): AgentRequestRow[] {
+function toRequestRows(rows: string[][], priceOf: PriceLookup): AgentRequestRow[] {
   return rows.map((r) => {
     const costUsd = num(r[10]);
     const cacheRead = num(r[7]);
-    const rate = priceFor(r[2] ?? '');
+    const rate = priceOf(r[2] ?? '');
     const savedCost =
       !rate.known || num(r[11]) > 0
         ? null
@@ -638,12 +652,16 @@ function readStatsDb(
   bucketMs: number,
   parts: Set<string>,
   offset = 0,
-  folder = COL.folder,
+  hasCwd = true,
   resetFloor = 0,
+  read?: SqlRead,
 ): Partial<AgentStats> {
   const where = rangeWhere(cutoff, COL.timestamp);
   const errorWhere = `WHERE ${COL.stopReason} = 'error'${cutoff > 0 ? ` AND ${COL.timestamp} >= ${Math.floor(cutoff)}` : ''}`;
   const from = SOURCE;
+  const folder = folderExpr(hasCwd);
+  const folderFromFiles = folderOnFiles(hasCwd);
+  const fromWithProjects = `${from} JOIN file_projects fp ON fp.id = f.id`;
 
   const out = readBlocks(
     db,
@@ -658,7 +676,10 @@ function readStatsDb(
         `SELECT ${COL.provider}, COUNT(DISTINCT ${COL.model}), ${messageFacts()} FROM ${from} ${where} GROUP BY 1 ORDER BY 3 DESC`,
       ],
       ['byAgentType', `SELECT ${COL.agentType}, ${messageFacts()} FROM ${from} ${where} GROUP BY 1 ORDER BY 2 DESC`],
-      ['byProject', `SELECT ${folder}, ${messageFacts()} FROM ${from} ${where} GROUP BY 1 ORDER BY 2 DESC`],
+      [
+        'byProject',
+        `${FILE_PROJECTS_CTE} SELECT ${folderFromFiles}, ${messageFacts()} FROM ${fromWithProjects} ${where} GROUP BY 1 ORDER BY 2 DESC`,
+      ],
       [
         'series',
         `SELECT (${COL.bucket} / ${bucketMs}) * ${bucketMs}, COUNT(*),
@@ -681,43 +702,49 @@ function readStatsDb(
       ],
       [
         'traces',
-        `SELECT ${COL.session}, MAX(${folder}),
+        `${FILE_PROJECTS_CTE} SELECT ${COL.session}, MAX(${folderFromFiles}),
         COUNT(*), SUM(${COL.total}), TOTAL(${COL.costTotal}), SUM(${COL.unpriced}),
         MIN(${COL.timestamp}), MAX(${COL.timestamp} + COALESCE(${COL.duration}, 0))
-        FROM ${from} ${where} GROUP BY 1 ORDER BY 8 DESC LIMIT ${TRACE_LIMIT}`,
+        FROM ${fromWithProjects} ${where} GROUP BY 1 ORDER BY 8 DESC LIMIT ${TRACE_LIMIT}`,
       ],
     ]
       .filter(([name]) => parts.has(name))
       .map(([name, sql]) => [name, sql] as [string, string]),
+    read,
   );
 
   // Models and tools are keyed by root, so a child outside the window still folds into its session; only a reset cuts them.
-  const traceModels = readTraceModels(db, resetFloor);
-  const traceTools = readTraceToolCounts(db, resetFloor);
-  const traces = foldTraces(
-    (out.get('traces') ?? []).map((r) => {
-      // Both readers are keyed by root, so every file of a session reads the session's totals.
-      const root = rootSessionFile(r[0] ?? '');
-      return {
-        sessionFile: r[0] ?? '',
-        project: r[1] ?? '',
-        cwd: '',
-        title: null,
-        requests: num(r[2]),
-        tokens: num(r[3]),
-        costUsd: num(r[4]),
-        unpriced: num(r[5]),
-        models: traceModels.get(root) ?? [],
-        toolCalls: traceTools.get(root) ?? 0,
-        subagents: 0,
-        firstTs: num(r[6]),
-        lastTs: num(r[7]),
-      };
-    }),
-  );
-  applySessionMetadata(traces);
+  const traces: AgentTraceRow[] = [];
+  if (parts.has('traces')) {
+    const traceIndex = readTraceIndex(db, resetFloor, read);
+    traces.push(
+      ...foldTraces(
+        (out.get('traces') ?? []).map((r) => {
+          // Both readers are keyed by root, so every file of a session reads the session's totals.
+          const root = rootSessionFile(r[0] ?? '');
+          return {
+            sessionFile: r[0] ?? '',
+            project: r[1] ?? '',
+            cwd: '',
+            title: null,
+            requests: num(r[2]),
+            tokens: num(r[3]),
+            costUsd: num(r[4]),
+            unpriced: num(r[5]),
+            models: traceIndex.models.get(root) ?? [],
+            toolCalls: traceIndex.toolCounts.get(root) ?? 0,
+            subagents: 0,
+            firstTs: num(r[6]),
+            lastTs: num(r[7]),
+          };
+        }),
+      ),
+    );
+    applySessionMetadata(traces);
+  }
 
-  const errorRows = toRequestRows(out.get('errors') ?? []);
+  const priceOf = priceResolver();
+  const errorRows = toRequestRows(out.get('errors') ?? [], priceOf);
   const errorCounts = new Map<string, AgentErrorModelRow>();
   for (const row of errorRows) {
     const key = `${row.model}\u0000${row.provider}`;
@@ -726,14 +753,16 @@ function readStatsDb(
     else errorCounts.set(key, { model: row.model, provider: row.provider, count: 1 });
   }
 
-  const byModel = (out.get('byModel') ?? []).map((r) => rowOf(r[0] ?? '', parseFacts(r, 2), 0, r[1] ?? ''));
+  const byModel = (out.get('byModel') ?? []).map((r) => rowOf(r[0] ?? '', parseFacts(r, 2), 0, priceOf, r[1] ?? ''));
 
   const savedCost = byModel.reduce((acc, r) => acc + (r.savedCost ?? 0), 0);
   return {
     overall: overallOf(parseFacts(out.get('overall')?.[0], 0), savedCost),
     byModel,
-    byProvider: (out.get('byProvider') ?? []).map((r) => rowOf(r[0] ?? '', parseFacts(r, 2), num(r[1]), r[0] ?? '')),
-    byProject: (out.get('byProject') ?? []).map((r) => rowOf(r[0] ?? '', parseFacts(r, 1), 0)),
+    byProvider: (out.get('byProvider') ?? []).map((r) =>
+      rowOf(r[0] ?? '', parseFacts(r, 2), num(r[1]), priceOf, r[0] ?? ''),
+    ),
+    byProject: (out.get('byProject') ?? []).map((r) => rowOf(r[0] ?? '', parseFacts(r, 1), 0, priceOf)),
     byAgentType: (out.get('byAgentType') ?? []).map((r) => {
       const f = parseFacts(r, 1);
       return { ...mix(f), agentType: r[0] ?? '', requests: f.requests, costUsd: f.costUsd };
@@ -752,7 +781,7 @@ function readStatsDb(
       tokens: num(r[3]),
       costUsd: num(r[4]),
     })),
-    recent: toRequestRows(out.get('recent') ?? []),
+    recent: toRequestRows(out.get('recent') ?? [], priceOf),
     errorGroups: groupErrors(errorRows),
     errors: errorRows,
     errorModels: [...errorCounts.values()].toSorted((a, b) => b.count - a.count),
@@ -854,15 +883,20 @@ function readProviderSeries(
   db: string,
   cutoff: number,
   bucketMs: number,
+  read?: SqlRead,
 ): Array<{ provider: string; points: AgentBucket[] }> {
-  const out = readBlocks(db, [
+  const out = readBlocks(
+    db,
     [
-      'providerSeries',
-      `SELECT ${COL.provider}, (${COL.bucket} / ${bucketMs}) * ${bucketMs},
+      [
+        'providerSeries',
+        `SELECT ${COL.provider}, (${COL.bucket} / ${bucketMs}) * ${bucketMs},
       COUNT(*), SUM(${COL.total}), TOTAL(${COL.costTotal})
       FROM ${SOURCE} ${rangeWhere(cutoff, COL.timestamp)} GROUP BY 1, 2 ORDER BY 1, 2`,
+      ],
     ],
-  ]);
+    read,
+  );
   const perProvider = new Map<string, { cost: number; points: AgentBucket[] }>();
   for (const r of out.get('providerSeries') ?? []) {
     const provider = r[0] ?? '';
@@ -878,26 +912,8 @@ function readProviderSeries(
     .map(([provider, held]) => ({ provider, points: held.points }));
 }
 
-/** A tool row from its SQL column order. */
-function parseToolRow(r: string[]): AgentToolRow {
-  return {
-    tool: r[1] ?? '',
-    calls: num(r[4]),
-    errors: num(r[11]),
-    argsChars: num(r[9]),
-    resultChars: num(r[10]),
-    totalTokensShare: num(r[5]),
-    outputTokensShare: num(r[6]),
-    costShare: num(r[7]),
-    unpricedShare: 0,
-    lastUsed: numOrNull(r[8]),
-    model: r[2] ?? '',
-    provider: r[3] ?? '',
-  };
-}
-
 /** Tool calls per message. A row carrying `tc` holds one fact per call; an older row holds names only. */
-function readToolSeries(db: string, cutoff: number, bucketMs: number): Partial<AgentStats> {
+function readToolSeries(db: string, cutoff: number, bucketMs: number, read?: SqlRead): Partial<AgentStats> {
   const where = `WHERE ${COL.timestamp} >= ${Math.floor(cutoff)}`;
   // `tc` wins when present: it carries the argument and result sizes and the error flag per call.
   const entries = `CASE WHEN m.tc LIKE '[%' THEN m.tc WHEN m.tools LIKE '[%' THEN m.tools ELSE '[]' END`;
@@ -907,84 +923,152 @@ function readToolSeries(db: string, cutoff: number, bucketMs: number): Partial<A
   const args = `CASE WHEN te.type = 'object' THEN COALESCE(json_extract(te.value,'$.a'),0) ELSE 0 END`;
   const result = `CASE WHEN te.type = 'object' THEN COALESCE(json_extract(te.value,'$.r'),0) ELSE 0 END`;
   const failed = `CASE WHEN te.type = 'object' THEN COALESCE(json_extract(te.value,'$.e'),0) ELSE 0 END`;
-  const facts = `
-    ${COL.timestamp},
-    ${name}, ${COL.model}, ${COL.provider},
-    COUNT(*),
-    TOTAL(${COL.total}),
-    TOTAL(${COL.output}),
-    TOTAL(${COL.costTotal}),
-    MAX(${COL.timestamp}),
-    TOTAL(${args}),
-    TOTAL(${result}),
-    TOTAL(${failed})`;
-  const out = readBlocks(db, [
-    ['byTool', `SELECT ${facts} FROM ${from} ${where} GROUP BY 2 ORDER BY 5 DESC`],
+  const out = readBlocks(
+    db,
     [
-      'byToolModel',
-      `SELECT ${facts} FROM ${from} ${where} GROUP BY 2, 3, 4
-      ORDER BY 5 DESC LIMIT ${TOOL_MODEL_LIMIT}`,
+      [
+        'toolRows',
+        `SELECT (${COL.bucket} / ${bucketMs}) * ${bucketMs},
+        ${name}, ${COL.model}, ${COL.provider},
+        COUNT(*), TOTAL(${COL.total}), TOTAL(${COL.output}), TOTAL(${COL.costTotal}),
+        MAX(${COL.timestamp}), TOTAL(${args}), TOTAL(${result}), TOTAL(${failed}), MIN(te.key)
+        FROM ${from} ${where} GROUP BY 1, 2, 3, 4 ORDER BY 1`,
+      ],
     ],
-    [
-      'toolSeries',
-      `SELECT (${COL.bucket} / ${bucketMs}) * ${bucketMs}, ${name}, COUNT(*), TOTAL(${failed})
-      FROM ${from} ${where} GROUP BY 1, 2 ORDER BY 1`,
-    ],
-  ]);
+    read,
+  );
+
+  interface ToolAgg {
+    tool: string;
+    model: string;
+    provider: string;
+    calls: number;
+    totalTokensShare: number;
+    outputTokensShare: number;
+    costShare: number;
+    lastUsed: number | null;
+    argsChars: number;
+    resultChars: number;
+    errors: number;
+    firstSeen: number;
+    order: number;
+  }
+  const aggregate = (
+    map: Map<string, ToolAgg>,
+    key: string,
+    seed: Pick<ToolAgg, 'tool' | 'model' | 'provider'>,
+    r: string[],
+    order: number,
+  ): void => {
+    let row = map.get(key);
+    if (!row) {
+      row = {
+        ...seed,
+        calls: 0,
+        totalTokensShare: 0,
+        outputTokensShare: 0,
+        costShare: 0,
+        lastUsed: null,
+        argsChars: 0,
+        resultChars: 0,
+        errors: 0,
+        firstSeen: num(r[12]),
+        order,
+      };
+      map.set(key, row);
+    }
+    row.calls += num(r[4]);
+    row.totalTokensShare += num(r[5]);
+    row.outputTokensShare += num(r[6]);
+    row.costShare += num(r[7]);
+    const last = numOrNull(r[8]);
+    if (last !== null) row.lastUsed = row.lastUsed === null ? last : Math.max(row.lastUsed, last);
+    row.argsChars += num(r[9]);
+    row.resultChars += num(r[10]);
+    row.errors += num(r[11]);
+  };
+  const asRow = (row: ToolAgg): AgentToolRow => ({
+    tool: row.tool,
+    calls: row.calls,
+    errors: row.errors,
+    argsChars: row.argsChars,
+    resultChars: row.resultChars,
+    totalTokensShare: row.totalTokensShare,
+    outputTokensShare: row.outputTokensShare,
+    costShare: row.costShare,
+    unpricedShare: 0,
+    lastUsed: row.lastUsed,
+    model: row.model,
+    provider: row.provider,
+  });
+  const byTool = new Map<string, ToolAgg>();
+  const byToolModel = new Map<string, ToolAgg>();
+  const series = new Map<string, { ts: number; tool: string; calls: number; errors: number; order: number }>();
+  let order = 0;
+  for (const r of out.get('toolRows') ?? []) {
+    const ts = num(r[0]);
+    const tool = r[1] ?? '';
+    const model = r[2] ?? '';
+    const provider = r[3] ?? '';
+    aggregate(byTool, tool, { tool, model, provider }, r, order);
+    aggregate(byToolModel, `${tool}\u0000${model}\u0000${provider}`, { tool, model, provider }, r, order);
+    const seriesKey = `${ts}\u0000${tool}`;
+    const point = series.get(seriesKey);
+    if (point) {
+      point.calls += num(r[4]);
+      point.errors += num(r[11]);
+    } else {
+      series.set(seriesKey, { ts, tool, calls: num(r[4]), errors: num(r[11]), order });
+    }
+    order += 1;
+  }
   return {
-    tools: (out.get('byTool') ?? []).map(parseToolRow),
-    toolsByModel: (out.get('byToolModel') ?? []).map(parseToolRow),
-    toolSeries: (out.get('toolSeries') ?? []).map((r) => ({
-      ts: num(r[0]),
-      tool: r[1] ?? '',
-      calls: num(r[2]),
-      errors: num(r[3]),
-    })),
+    tools: [...byTool.values()]
+      .toSorted((a, b) => b.calls - a.calls || a.firstSeen - b.firstSeen || a.order - b.order)
+      .map(asRow),
+    toolsByModel: [...byToolModel.values()]
+      .toSorted((a, b) => b.calls - a.calls || a.firstSeen - b.firstSeen || a.order - b.order)
+      .slice(0, TOOL_MODEL_LIMIT)
+      .map(asRow),
+    toolSeries: [...series.values()]
+      .toSorted((a, b) => a.ts - b.ts || a.order - b.order)
+      .map(({ ts, tool, calls, errors }) => ({ ts, tool, calls, errors })),
   };
 }
 
-/** Tool calls per root session, with every child transcript folded in. Rows before the reset watermark stay out. */
-function readTraceToolCounts(db: string, resetFloor: number): Map<string, number> {
-  const counts = new Map<string, number>();
+/** Distinct models and tool calls per root session, folded in one pass; rows before the reset watermark stay out. */
+function readTraceIndex(
+  db: string,
+  resetFloor: number,
+  read?: SqlRead,
+): { models: Map<string, string[]>; toolCounts: Map<string, number> } {
+  const models = new Map<string, Set<string>>();
+  const toolCounts = new Map<string, number>();
   try {
-    const names = `CASE WHEN m.tools LIKE '[%' THEN m.tools ELSE '[]' END`;
-    const out = sqliteScript(
-      db,
-      `SELECT ${COL.session}, COUNT(*) FROM ${SOURCE}, json_each(${names}) te ${rangeWhere(resetFloor, COL.timestamp)} GROUP BY 1;\n`,
+    const out = readerFor(db, read)(
+      `SELECT ${COL.session}, ${COL.model},
+      SUM(CASE WHEN json_valid(m.tools) AND json_type(m.tools) = 'array' THEN json_array_length(m.tools) ELSE 0 END)
+      FROM ${SOURCE} ${rangeWhere(resetFloor, COL.timestamp)} GROUP BY 1, 2;\n`,
     );
     for (const line of out.split('\n')) {
       if (!line.trim()) continue;
-      const [file, count] = line.split('\t');
+      const [file, model, count] = line.split('\t');
       if (!file) continue;
       const root = rootSessionFile(file);
-      counts.set(root, (counts.get(root) ?? 0) + num(count));
+      if (model) {
+        const set = models.get(root) ?? new Set<string>();
+        set.add(model);
+        models.set(root, set);
+      }
+      toolCounts.set(root, (toolCounts.get(root) ?? 0) + num(count));
     }
   } catch {
-    /* no tool rows: keep zero */
+    /* an unreadable table leaves the index empty */
   }
-  return counts;
-}
-
-/** Distinct models per root session, with every child transcript folded in. Rows before the reset watermark stay out. */
-function readTraceModels(db: string, resetFloor: number): Map<string, string[]> {
-  const models = new Map<string, Set<string>>();
-  try {
-    const out = sqliteScript(
-      db,
-      `SELECT ${COL.session}, ${COL.model} FROM ${SOURCE} ${rangeWhere(resetFloor, COL.timestamp)} GROUP BY 1, 2;\n`,
-    );
-    for (const line of out.split('\n')) {
-      if (!line.trim()) continue;
-      const [file, model] = line.split('\t');
-      if (!file || !model) continue;
-      const set = models.get(rootSessionFile(file)) ?? new Set<string>();
-      set.add(model);
-      models.set(rootSessionFile(file), set);
-    }
-  } catch {
-    /* an unreadable table leaves the list empty */
-  }
-  return new Map([...models.entries()].map(([file, set]) => [file, [...set].toSorted()]));
+  return {
+    models: new Map([...models.entries()].map(([file, set]) => [file, [...set].toSorted()])),
+    toolCounts,
+  };
 }
 
 /** A session's title and cwd: the `session` line carries the directory and the `title` line sits above it. */
@@ -1021,17 +1105,22 @@ function readModelSeries(
   db: string,
   cutoff: number,
   bucketMs: number,
+  read?: SqlRead,
 ): Array<{ model: string; points: AgentBucket[] }> {
   const scope = rangeWhere(cutoff, COL.timestamp);
   const top = `${COL.model} IN (SELECT ${COL.model} FROM ${SOURCE} ${scope} GROUP BY ${COL.model} ORDER BY COUNT(*) DESC LIMIT ${SERIES_MODELS})`;
   const clause = scope ? `${scope} AND ${top}` : `WHERE ${top}`;
-  const out = readBlocks(db, [
+  const out = readBlocks(
+    db,
     [
-      'modelSeries',
-      `SELECT ${COL.model}, (${COL.bucket} / ${bucketMs}) * ${bucketMs},
+      [
+        'modelSeries',
+        `SELECT ${COL.model}, (${COL.bucket} / ${bucketMs}) * ${bucketMs},
       COUNT(*), SUM(${COL.total}), TOTAL(${COL.costTotal}) FROM ${SOURCE} ${clause} GROUP BY 1, 2 ORDER BY 1, 2`,
+      ],
     ],
-  ]);
+    read,
+  );
   const perModel = new Map<string, AgentBucket[]>();
   for (const r of out.get('modelSeries') ?? []) {
     const model = r[0] ?? '';
@@ -1047,22 +1136,27 @@ function readModelPerformance(
   db: string,
   cutoff: number,
   bucketMs: number,
+  read?: SqlRead,
 ): Array<{ model: string; provider: string; points: AgentModelPerformancePoint[] }> {
   const scope = rangeWhere(cutoff, COL.timestamp);
   const top = `${COL.model} IN (SELECT ${COL.model} FROM ${SOURCE} ${scope} GROUP BY ${COL.model} ORDER BY COUNT(*) DESC LIMIT ${SERIES_MODELS})`;
   const clause = scope ? `${scope} AND ${top}` : `WHERE ${top}`;
-  const out = readBlocks(db, [
+  const out = readBlocks(
+    db,
     [
-      'modelPerformance',
-      `SELECT ${COL.model}, ${COL.provider}, (${COL.bucket} / ${bucketMs}) * ${bucketMs},
+      [
+        'modelPerformance',
+        `SELECT ${COL.model}, ${COL.provider}, (${COL.bucket} / ${bucketMs}) * ${bucketMs},
       COUNT(*),
       TOTAL(CASE WHEN ${COL.duration} > 0 THEN ${COL.output} * 1000.0 / ${COL.duration} END),
       COUNT(CASE WHEN ${COL.duration} > 0 THEN 1 END),
       TOTAL(${COL.ttft}),
       COUNT(${COL.ttft})
       FROM ${SOURCE} ${clause} GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
+      ],
     ],
-  ]);
+    read,
+  );
   const groups = new Map<string, { model: string; provider: string; points: AgentModelPerformancePoint[] }>();
   for (const r of out.get('modelPerformance') ?? []) {
     const key = `${r[0] ?? ''}\u0000${r[1] ?? ''}`;
@@ -1293,28 +1387,36 @@ function computeWindows(
 }
 
 /** OMP-host tokens per provider over the range: the currency a window insight extrapolates in. */
-function readProviderTokens(db: string, cutoff: number): Map<string, number> {
-  const out = readBlocks(db, [
+function readProviderTokens(db: string, cutoff: number, read?: SqlRead): Map<string, number> {
+  const out = readBlocks(
+    db,
     [
-      'providerTokens',
-      `SELECT ${COL.provider}, SUM(${COL.total})
+      [
+        'providerTokens',
+        `SELECT ${COL.provider}, SUM(${COL.total})
       FROM ${SOURCE} WHERE ${COL.host} = 'omp'${cutoff > 0 ? ` AND ${COL.timestamp} >= ${Math.floor(cutoff)}` : ''} GROUP BY 1`,
+      ],
     ],
-  ]);
+    read,
+  );
   return new Map((out.get('providerTokens') ?? []).map((r) => [r[0] ?? '', num(r[1])]));
 }
 
 /** Peak burn hours: one row per provider per local hour, the shape the reference charts. */
-function readProviderHourly(db: string, cutoff: number): AgentProviderHour[] {
-  const out = readBlocks(db, [
+function readProviderHourly(db: string, cutoff: number, read?: SqlRead): AgentProviderHour[] {
+  const out = readBlocks(
+    db,
     [
-      'providerHourly',
-      `SELECT ${COL.provider},
+      [
+        'providerHourly',
+        `SELECT ${COL.provider},
       CAST(strftime('%H', ${COL.bucket} / 1000, 'unixepoch', 'localtime') AS INTEGER),
       SUM(${COL.total}), SUM(${COL.output}), COUNT(*)
       FROM ${SOURCE} ${rangeWhere(cutoff, COL.timestamp)} GROUP BY 1, 2`,
+      ],
     ],
-  ]);
+    read,
+  );
   return (out.get('providerHourly') ?? []).map((r) => ({
     provider: r[0] ?? '',
     hour: num(r[1]),
@@ -2229,40 +2331,57 @@ export function readAgentStats(
   stats.cutoff = cutoff;
 
   const db = statsDbPath();
-  const cols = fs.existsSync(db) ? tableColumns(db, 'messages') : new Set<string>();
-  if (cols.size === 0) {
+  if (!fs.existsSync(db)) {
     if (parts.has('windows')) Object.assign(stats, computeWindows(readWindowSamples(cutoff), new Map()));
     return stats;
   }
+  const session = sqliteReadSession(db);
+  const read: SqlRead = (sql) => session.read(sql);
+  try {
+    const cols = tableColumns(db, 'messages', read);
+    if (cols.size === 0) {
+      if (parts.has('windows')) Object.assign(stats, computeWindows(readWindowSamples(cutoff), new Map()));
+      return stats;
+    }
 
-  // A reset hides the rows before it from every usage figure. Quota windows and rtk are their own stores and keep the range.
-  const reset = resetAt(db);
-  const since = Math.max(cutoff, reset);
-  // The bucket width depends on the span, so the bounds come first.
-  const bounds = readBlocks(db, [
-    [
-      'bounds',
-      `SELECT MIN(${COL.timestamp}), MAX(${COL.timestamp}) FROM ${SOURCE} ${rangeWhere(since, COL.timestamp)}`,
-    ],
-  ]);
-  const [firstTs, lastTs] = bounds.get('bounds')?.[0] ?? [];
-  stats.bucketMs = bucketSize(range, numOrNull(firstTs), numOrNull(lastTs));
+    // A reset hides the rows before it from every usage figure. Quota windows and rtk are their own stores and keep the range.
+    const reset = resetAt(db, read);
+    const since = Math.max(cutoff, reset);
+    // The bucket width depends on the span, so the bounds come first.
+    const bounds = readBlocks(
+      db,
+      [
+        [
+          'bounds',
+          `SELECT MIN(${COL.timestamp}), MAX(${COL.timestamp}) FROM ${SOURCE} ${rangeWhere(since, COL.timestamp)}`,
+        ],
+      ],
+      read,
+    );
+    const [firstTs, lastTs] = bounds.get('bounds')?.[0] ?? [];
+    stats.bucketMs = bucketSize(range, numOrNull(firstTs), numOrNull(lastTs));
 
-  Object.assign(stats, readStatsDb(db, since, stats.bucketMs, parts, offset, folderExpr(cols.has('cwd')), reset));
-  if (parts.has('seriesByProvider')) stats.seriesByProvider = readProviderSeries(db, since, stats.bucketMs);
-  if (parts.has('modelSeries')) stats.modelSeries = readModelSeries(db, since, stats.bucketMs);
-  if (parts.has('modelPerformance')) stats.modelPerformance = readModelPerformance(db, since, stats.bucketMs);
-  if (parts.has('tools')) {
-    Object.assign(stats, readToolSeries(db, since, stats.bucketMs));
-    // rtk's own database is second, so a Tools page never fails on it.
-    stats.rtk = readRtk(cutoff);
+    Object.assign(
+      stats,
+      readStatsDb(db, since, stats.bucketMs, parts, offset, cols.has('cwd'), reset, read),
+    );
+    if (parts.has('seriesByProvider')) stats.seriesByProvider = readProviderSeries(db, since, stats.bucketMs, read);
+    if (parts.has('modelSeries')) stats.modelSeries = readModelSeries(db, since, stats.bucketMs, read);
+    if (parts.has('modelPerformance')) stats.modelPerformance = readModelPerformance(db, since, stats.bucketMs, read);
+    if (parts.has('tools')) {
+      Object.assign(stats, readToolSeries(db, since, stats.bucketMs, read));
+      // rtk's own database is second, so a Tools page never fails on it.
+      stats.rtk = readRtk(cutoff);
+    }
+    if (stats.byModel.length > 0) stats.topModels = stats.byModel.slice(0, 12);
+    if (parts.has('providerHourly')) stats.providerHourly = readProviderHourly(db, since, read);
+    if (parts.has('recent')) stats.requestStats = computeRequestStats(stats.recent, stats.overall);
+    if (parts.has('windows')) {
+      Object.assign(stats, computeWindows(readWindowSamples(cutoff), readProviderTokens(db, cutoff, read)));
+    }
+    stats.available = true;
+    return stats;
+  } finally {
+    session.close();
   }
-  if (stats.byModel.length > 0) stats.topModels = stats.byModel.slice(0, 12);
-  if (parts.has('providerHourly')) stats.providerHourly = readProviderHourly(db, since);
-  if (parts.has('recent')) stats.requestStats = computeRequestStats(stats.recent, stats.overall);
-  if (parts.has('windows')) {
-    Object.assign(stats, computeWindows(readWindowSamples(cutoff), readProviderTokens(db, cutoff)));
-  }
-  stats.available = true;
-  return stats;
 }

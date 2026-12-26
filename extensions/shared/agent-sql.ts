@@ -54,6 +54,16 @@ export function folderExpr(hasCwd: boolean): string {
     : projectExpr(FILE_KEY);
 }
 
+/** Materialized project per file, so the path parser runs once per file rather than once per message row. */
+export const FILE_PROJECTS_CTE = `WITH file_projects AS MATERIALIZED (SELECT f.id, ${folderExpr(false)} AS project FROM files f)`;
+
+/** The project expression for a query that joins `file_projects`. */
+export function folderOnFiles(hasCwd: boolean): string {
+  return hasCwd
+    ? `CASE WHEN m.cwd IS NOT NULL AND m.cwd <> '' THEN m.cwd ELSE fp.project END`
+    : 'fp.project';
+}
+
 /** Every column a query reads, mapped to the store's schema in one place. */
 export const COL = {
   session: FILE_KEY,

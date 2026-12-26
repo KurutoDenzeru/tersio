@@ -314,6 +314,20 @@ export function priceFor(model: string, live?: LivePrices | null): PriceHit {
   return resolvePrice(model, table, overrideStamp());
 }
 
+/** One live table and override snapshot for a batch of lookups, so a page does not query the cache once per row. */
+export function priceResolver(): (model: string) => PriceHit {
+  const table = loadLivePrices();
+  const stamp = overrideStamp();
+  const memo = new Map<string, PriceHit>();
+  return (model) => {
+    const hit = memo.get(model);
+    if (hit) return hit;
+    const resolved = resolvePrice(model, table, stamp);
+    memo.set(model, resolved);
+    return resolved;
+  };
+}
+
 // Recent rows repeat a few models; the memo turns thousands of lookups into one per model. Cleared on table change.
 let memoTable: LivePrices | null | undefined;
 let memoStamp: string | number = 0;
