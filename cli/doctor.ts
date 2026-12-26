@@ -30,7 +30,7 @@ import type {DetectedHost} from './hosts.ts';
 import {
     detectHosts,
     dshPackageDir,
-    hostAgentInfo,
+    hostAgentInfoAsync,
     hostExtensionsDir,
     ompPackageDir,
     ompPackageLink,
@@ -79,7 +79,7 @@ import {
 } from '../extensions/shared/mcp-config.ts';
 // One definition, in the module that runs the repairs, so the menu and the parser cannot drift.
 import type {FixRequest, FixTarget} from './doctor-fix.ts';
-import {serviceRunning, serviceState} from './doctor-fix.ts';
+import {serviceRunning, serviceStateAsync} from './doctor-fix.ts';
 import {readState} from '../extensions/shared/state.ts';
 import {CAVEMAN_PIN} from './upstream.ts';
 import {newerThan} from './update.ts';
@@ -245,6 +245,8 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
 
   // Probes start concurrently and report in fixed order as data settles; each resolves instead of rejecting.
   const hosts = detectHosts();
+  const hostInfoProbes = hosts.map(async (host) => [host.id, await hostAgentInfoAsync(host.id)] as const);
+  const subagentGapProbe = subagentMarkerStatus(ompBinary());
 
   // Only hosts with their own copy are compared: omp's copy is the reference. Paths hang off the package root.
   const ponytailLoads: Record<string, { dir: string; files: readonly string[] }> = {
@@ -358,7 +360,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     : Promise.resolve(null);
   // A manager that lost its daemonized process reads stopped, while the orphan still holds the port.
   const opencodeServiceProbe: Promise<{ status: string; live: boolean } | null> = opencodeBin
-    ? Promise.resolve(serviceState())
+    ? serviceStateAsync()
     : Promise.resolve(null);
   const [
     [_ompPkgText, configText],
@@ -435,8 +437,9 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   console.log(`  Usage DB: ${usageDbPath()} (local only)`);
 
   section('Hosts');
+  const hostInfo = new Map(await Promise.all(hostInfoProbes));
   for (const host of hosts) {
-    const agent = hostAgentInfo(host.id);
+    const agent = hostInfo.get(host.id) ?? { present: false, version: null };
     const agentDetail = agent.version ? `v${agent.version}` : '';
     if (!host.installed) {
       reportHost(host.label, agentDetail);
@@ -547,7 +550,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     }
   }
   // A verbatim sentence read out of omp's own prompt, so a re-worded release stops Caveman reaching subagents.
-  const subagentGap = await subagentMarkerStatus(ompBinary());
+  const subagentGap = await subagentGapProbe;
   if (subagentGap) warnLine('Caveman subagent marker', subagentGap);
   const rtkAge = rtkMtime ? `(updated ${relTime(Date.now() - rtkMtime.mtimeMs)} · ${absDate(rtkMtime.mtimeMs)})` : '';
   check(

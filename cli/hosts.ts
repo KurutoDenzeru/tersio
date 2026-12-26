@@ -1,7 +1,8 @@
 // cli/hosts.ts — agent hosts Tersio installs into, and what is on disk. One detector shared by doctor and menus.
-import {execFileSync} from 'node:child_process';
+import {execFile, execFileSync} from 'node:child_process';
 import {existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
+import {promisify} from 'node:util';
 import {getOmpAgentDir, getOmpPluginsDir, HOME, PACKAGE_NAME, PACKAGE_VERSION} from './common.ts';
 import {treeFilesFor} from './manifest.ts';
 import {
@@ -137,21 +138,41 @@ function agentVersionOf(raw: string): string | null {
   return line.match(/\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?/)?.[0] ?? line;
 }
 
+const execFileP = promisify(execFile);
+
+function hostAgentBinary(id: HostId): string | null {
+  return id === 'dsh'
+    ? dshVersionBinary()
+    : id === 'codex'
+      ? resolveCodexBinary()
+      : id === 'opencode'
+        ? resolveHostBinary('opencode', path.join(HOME, '.opencode', 'bin'))
+        : resolveHostBinary(HOST_CAPS[id].bin);
+}
+
 /** Whether the agent itself is on this machine, and the version its own binary reports. */
 export function hostAgentInfo(id: HostId): { present: boolean; version: string | null } {
-  const bin =
-    id === 'dsh'
-      ? dshVersionBinary()
-      : id === 'codex'
-        ? resolveCodexBinary()
-        : id === 'opencode'
-          ? resolveHostBinary('opencode', path.join(HOME, '.opencode', 'bin'))
-          : resolveHostBinary(HOST_CAPS[id].bin);
+  const bin = hostAgentBinary(id);
   const present = id === 'dsh' ? dshPresent() : bin !== null;
   if (!bin) return { present, version: null };
   try {
     const shim = shimCommand(bin, ['--version']);
     const out = execFileSync(shim.cmd, shim.args, { encoding: 'utf8', timeout: 5000, windowsHide: true });
+    return { present, version: agentVersionOf(out) };
+  } catch {
+    return { present, version: null };
+  }
+}
+
+/** The same probe without blocking the caller, so doctor can run every host at once. */
+export async function hostAgentInfoAsync(id: HostId): Promise<{ present: boolean; version: string | null }> {
+  const bin = hostAgentBinary(id);
+  const present = id === 'dsh' ? dshPresent() : bin !== null;
+  if (!bin) return { present, version: null };
+  try {
+    const shim = shimCommand(bin, ['--version']);
+    const out = (await execFileP(shim.cmd, shim.args, { encoding: 'utf8', timeout: 5000, windowsHide: true }))
+      .stdout;
     return { present, version: agentVersionOf(out) };
   } catch {
     return { present, version: null };
