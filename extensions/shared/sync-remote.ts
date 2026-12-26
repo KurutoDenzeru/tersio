@@ -59,6 +59,13 @@ export interface Remote {
   remove(name: string): Promise<void>;
 }
 
+const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.tsb$/;
+
+/** A safe backup basename: no slashes, no traversal, and one `.tsb` suffix. */
+export function isRemoteBackupName(name: string): boolean {
+  return REMOTE_NAME.test(name);
+}
+
 /** Transient answers worth one more try; a 403 or a 404 is not. */
 const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
 const ATTEMPTS = 3;
@@ -183,7 +190,7 @@ function webdav(config: WebDavConfig): Remote {
         const href = block.match(/<[^>]*href>([^<]+)</)?.[1];
         if (!href) continue;
         const name = decodeURIComponent(href.split('/').filter(Boolean).at(-1) ?? '');
-        if (!name.endsWith(REMOTE_EXT)) continue;
+        if (!isRemoteBackupName(name)) continue;
         const bytes = Number(block.match(/<[^>]*getcontentlength>(\d+)</)?.[1] ?? 0);
         const when = block.match(/<[^>]*getlastmodified>([^<]+)</)?.[1];
         entries.push({ name, bytes, mtime: when ? Date.parse(when) : 0 });
@@ -330,7 +337,7 @@ function s3(config: S3Config): Remote {
         for (const block of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
           const key = block[1].match(/<Key>([^<]+)<\/Key>/)?.[1] ?? '';
           const name = key.split('/').filter(Boolean).at(-1) ?? '';
-          if (!name.endsWith(REMOTE_EXT)) continue;
+          if (!isRemoteBackupName(name)) continue;
           entries.push({
             name,
             bytes: Number(block[1].match(/<Size>(\d+)<\/Size>/)?.[1] ?? 0),
@@ -395,7 +402,7 @@ function github(config: GithubConfig): Remote {
       const rows = (await answer.json()) as Array<{ name?: string; size?: number; type?: string }>;
       // The contents API carries no per-file date; the timestamped name is the only order there is.
       return rows
-        .filter((row) => row.type === 'file' && (row.name ?? '').endsWith(REMOTE_EXT))
+        .filter((row) => row.type === 'file' && isRemoteBackupName(row.name ?? ''))
         .map((row) => ({ name: row.name ?? '', bytes: row.size ?? 0, mtime: 0 }))
         .toSorted((a, b) => b.name.localeCompare(a.name));
     },

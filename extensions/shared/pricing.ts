@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { cacheGet, cachePut, cacheStamp } from './cache-store.ts';
-import { readPluginSettings, tersioSettingsFile } from './plugin-settings.ts';
+import { readPluginSettings, tersioSettingsFile, updateSettings } from './plugin-settings.ts';
 import { tersioDataPath, tersioHome } from './utils.ts';
 
 export interface ModelPrice {
@@ -144,10 +144,7 @@ function overrideSource(): { text: string | null; stamp: string | number } {
 /** Writes the `prices` block the settings file owns, so an operator edits one store, not a second file. */
 export function savePricesOverride(prices: Record<string, unknown>): boolean {
   try {
-    const file = tersioSettingsFile();
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const stored = readPluginSettings();
-    fs.writeFileSync(file, `${JSON.stringify({ ...stored, prices }, null, 2)}\n`, 'utf8');
+    updateSettings((stored) => ({ ...stored, prices }));
     return true;
   } catch {
     return false;
