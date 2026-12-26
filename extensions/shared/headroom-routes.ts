@@ -1,7 +1,7 @@
 // The endpoints Tersio writes itself, for every agent it can route. Only the active provider's
 // endpoint changes, so a later model edit stays intact and the off switch puts the old URL back.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -40,7 +40,7 @@ import { HOST_CAPS, hostCap, OMP_HEADROOM_DISABLED } from './host-caps.ts';
 import { readLitellmCompression } from './plugin-settings.ts';
 import type { HeadroomRouteRecord } from './state.ts';
 import { patchState, readState } from './state.ts';
-import { homeDir, piAgentDir, pigAgentDir, resolveHeadroomBinary, tersioHome } from './utils.ts';
+import { homeDir, piAgentDir, pigAgentDir, resolveHeadroomBinary, tersioHome, writeTextAtomic } from './utils.ts';
 
 export type NativeRouteHost = 'pi' | 'pig' | 'dsh' | 'opencode';
 export const NATIVE_ROUTE_HOSTS: ReadonlyArray<NativeRouteHost> = ['pi', 'pig', 'dsh', 'opencode'];
@@ -135,8 +135,7 @@ function readCodexBackup(): CodexRootBackup | null {
 function writeCodexBackup(backup: CodexRootBackup): boolean {
   try {
     const root = tersioHome();
-    mkdirSync(root, { recursive: true });
-    writeFileSync(path.join(root, CODEX_HEADROOM_BACKUP), `${JSON.stringify(backup, null, 2)}\n`, 'utf8');
+    writeTextAtomic(path.join(root, CODEX_HEADROOM_BACKUP), `${JSON.stringify(backup, null, 2)}\n`);
     return true;
   } catch {
     return false;
@@ -298,7 +297,7 @@ export async function routeCodexHeadroom(proxyUrl: string = headroomProxyUrl()):
     const original = inferCodexRootBackup(clean, proxyUrl);
     // A stale backup would write one provider's URL back under another's key, so the current config wins.
     if (!held || JSON.stringify(original) !== JSON.stringify(held)) {
-      if (clean !== before) writeFileSync(codexConfigFile(), clean, 'utf8');
+      if (clean !== before) writeTextAtomic(codexConfigFile(), clean);
       if (!writeCodexBackup(original)) return { ok: false, detail: 'codex: the backup could not be saved; not routed' };
     }
   }
@@ -318,7 +317,7 @@ export async function routeCodexHeadroom(proxyUrl: string = headroomProxyUrl()):
     if (backup.provider && backup.provider !== 'headroom') {
       routed = setTomlSectionValue(routed, `model_providers.${backup.provider}`, 'base_url', openaiBase);
     }
-    writeFileSync(codexConfigFile(), routed, 'utf8');
+    writeTextAtomic(codexConfigFile(), routed);
   }
   const route = readHeadroomRoute('codex', proxyUrl);
   return route.routed
@@ -337,7 +336,7 @@ export async function unwrapCodexHeadroom(): Promise<NativeRouteResult> {
     if (text !== null) {
       let restored = restoreCodexRoot(removeTomlSection(text, 'model_providers.openai'), backup);
       if (held) restored = restoreCodexProvider(restored, held, headroomProxyUrl());
-      writeFileSync(codexConfigFile(), restored, 'utf8');
+      writeTextAtomic(codexConfigFile(), restored);
     }
     removeCodexBackup();
   }
@@ -387,7 +386,7 @@ export async function unwrapClaudeHeadroom(): Promise<NativeRouteResult> {
       const data = existsSync(file) ? readJson(file) : {};
       if (!data) throw new Error('settings.json is not valid JSON');
       data.env = { ...(data.env as Record<string, unknown> | undefined), ANTHROPIC_BASE_URL: keep };
-      writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+      writeTextAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
     } catch (e) {
       return { ok: false, detail: `claude: ANTHROPIC_BASE_URL could not be restored: ${(e as Error).message}` };
     }
@@ -495,7 +494,7 @@ function writeJsonEndpoint(file: string, provider: string, model: string | null,
     : (block as Record<string, unknown>);
   if (!target) throw new Error(`${model} is not in ${file}`);
   target[key] = url;
-  writeFileSync(file, `${JSON.stringify(fresh, null, 2)}\n`, 'utf8');
+  writeTextAtomic(file, `${JSON.stringify(fresh, null, 2)}\n`);
 }
 
 function piTargets(host: 'pi' | 'pig'): Target[] {
@@ -583,7 +582,7 @@ function dshTargets(): Target[] {
         const indent = line.match(/^\s*/)?.[0] ?? '';
         const comment = line.match(/\s+#.*$/)?.[0] ?? '';
         lines[freshBlock.baseLine] = `${indent}baseURL: ${url}${comment}`;
-        writeFileSync(file, lines.join(fresh.includes('\r\n') ? '\r\n' : '\n'), 'utf8');
+        writeTextAtomic(file, lines.join(fresh.includes('\r\n') ? '\r\n' : '\n'));
       },
     });
   }
@@ -652,12 +651,12 @@ function writeOpencodeEndpoint(file: string, key: string, url: string): void {
     const next = splicePath(readFileSync(file, 'utf8'), key.split('.'), url);
     if (next === null)
       throw new Error(`${key} is not in ${file}; add it by hand or run tersio install --host opencode`);
-    writeFileSync(file, next, 'utf8');
+    writeTextAtomic(file, next);
     return;
   }
   const data = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
   writeDotted(data, key, url);
-  writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  writeTextAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
 }
 function opencodeApi(data: Record<string, unknown>, provider: string): string {
   const map = data.providers ?? data.provider;
@@ -1056,7 +1055,7 @@ export function removeNativeRoute(host: NativeRouteHost): NativeRouteResult {
         const indent = line.match(/^\s*/)?.[0] ?? '';
         const comment = line.match(/\s+#.*$/)?.[0] ?? '';
         lines[block.baseLine] = `${indent}baseURL: ${record.original}${comment}`;
-        writeFileSync(record.file, lines.join(text.includes('\r\n') ? '\r\n' : '\n'), 'utf8');
+        writeTextAtomic(record.file, lines.join(text.includes('\r\n') ? '\r\n' : '\n'));
       } else if (host === 'opencode') {
         if (!record.key) continue;
         const current = readDotted(JSON.parse(stripJsonComments(text)) as Record<string, unknown>, record.key);
@@ -1075,7 +1074,7 @@ export function removeNativeRoute(host: NativeRouteHost): NativeRouteResult {
         const current = key ? jsonBaseUrl(target) : null;
         if (typeof current !== 'string' || !sameProxyEndpoint(current, record.written)) continue;
         target[key] = record.original;
-        writeFileSync(record.file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+        writeTextAtomic(record.file, `${JSON.stringify(data, null, 2)}\n`);
       }
     } catch {
       failed.push(record);

@@ -412,6 +412,14 @@ test('saving an Azure sync target stores the SAS token and rejects invalid targe
         ).status,
       ).toBe(400);
       expect(JSON.parse(readFileSync(syncFile, 'utf8')).config.azure.sas).toBe('sv=1&sig=abc');
+      for (const route of ['/api/sync/restore', '/api/sync/delete']) {
+        const unsafe = await fetch(`${url}${route}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: '../evil.tsb' }),
+        });
+        expect(unsafe.status).toBe(400);
+      }
     } finally {
       await stopDashboard(child);
     }

@@ -101,13 +101,14 @@ import {
     listSyncVersions,
     publicFields,
     readSync,
+    removeSyncVersion,
     restoreSync,
     runSync,
     saveSync,
     syncTarget,
     testTarget,
 } from './dashboard-sync.ts';
-import {isSyncMode, remoteFor} from '../extensions/shared/sync-remote.ts';
+import {isRemoteBackupName, isSyncMode, remoteFor} from '../extensions/shared/sync-remote.ts';
 import {
     cachedScorecard,
     cachedScorecardSync,
@@ -118,7 +119,7 @@ import {
 } from './upstream.ts';
 import {resetCounts, resetStatistics} from './reset.ts';
 
-import {readBackupSchedule} from '../extensions/shared/usage-store.ts';
+import {maybeScheduledBackup, readBackupSchedule} from '../extensions/shared/usage-store.ts';
 import {
     emptyRequestEntry,
     isAgentView,
@@ -1285,6 +1286,14 @@ function runEmbeddedDoctorRepairs(): Promise<string[]> {
   return promise;
 }
 
+function scheduledBackupTick(): void {
+  try {
+    maybeScheduledBackup();
+  } catch {
+    /* a scheduled snapshot is best effort */
+  }
+}
+
 async function runDashboard(options: DashboardOptions): Promise<void> {
   const hasSource = existsSync(path.join(findPackageRoot(path.dirname(fileURLToPath(import.meta.url))), 'tersio.ts'));
   const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -1479,13 +1488,28 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
     if (req.url === '/api/sync/restore' && req.method === 'POST') {
       const body = await bodyOf(req);
       const name = String(body.name ?? '');
-      if (!name.endsWith('.tsb')) {
+      if (!isRemoteBackupName(name)) {
         json(res, 400, { ok: false, error: 'unknown backup name' });
         return;
       }
       try {
         const restored = await restoreSync(name);
         json(res, 200, { ok: true, ...restored });
+      } catch (caught) {
+        json(res, 400, { ok: false, error: (caught as Error).message });
+      }
+      return;
+    }
+    if (req.url === '/api/sync/delete' && req.method === 'POST') {
+      const body = await bodyOf(req);
+      const name = String(body.name ?? '');
+      if (!isRemoteBackupName(name)) {
+        json(res, 400, { ok: false, error: 'unknown backup name' });
+        return;
+      }
+      try {
+        await removeSyncVersion(name);
+        json(res, 200, { ok: true, name });
       } catch (caught) {
         json(res, 400, { ok: false, error: (caught as Error).message });
       }
@@ -1750,11 +1774,13 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
     let stopping = false;
     let signals = 0;
     let settled = false;
+    let backupTimer: NodeJS.Timeout | undefined;
     // A browser tab holds keep-alive sockets, and a close that waits for them never releases the port.
     const sockets = new Set<Socket>();
     const settle = (): void => {
       if (!settled) {
         settled = true;
+        clearInterval(backupTimer);
         resolve();
       }
     };
@@ -1867,6 +1893,9 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       const address = server.address();
       const port = typeof address === 'object' && address ? address.port : options.port;
       onListening(port);
+      scheduledBackupTick();
+      backupTimer = setInterval(scheduledBackupTick, 60 * 60 * 1000);
+      backupTimer.unref();
     });
     // Only the requested port: a busy one is a reported failure, not a reason to move.
     server.on('error', rejectOnce);

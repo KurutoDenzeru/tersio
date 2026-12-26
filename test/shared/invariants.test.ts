@@ -1,7 +1,7 @@
 // Property tests for the invariant classes behind the fixed-bug history. Each generator is seeded, so a
 // failure names a reproducible case instead of a one-off machine state.
 import { afterEach, expect, test, vi } from 'vitest';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { errorSignature, foldTraces, readAgentStats, rootSessionFile } from '../../extensions/shared/agent-stats.ts';
@@ -9,12 +9,12 @@ import type { AgentTraceRow } from '../../extensions/shared/agent-types.ts';
 import { cacheDelete, cacheGet, cacheKeys, cachePut } from '../../extensions/shared/cache-store.ts';
 import { sameProxyEndpoint, stripJsonComments } from '../../extensions/shared/headroom-routing.ts';
 import { spliceNestedKey, spliceTopLevelKey } from '../../extensions/shared/jsonc-edit.ts';
-import { priceFor, priceResolver } from '../../extensions/shared/pricing.ts';
+import { priceFor, priceResolver, savePricesOverride } from '../../extensions/shared/pricing.ts';
 import { readPluginSettings, tersioSettingsFile, updateSettings } from '../../extensions/shared/plugin-settings.ts';
 import { createDataBackup, listDataBackups, restoreDataBackup } from '../../extensions/shared/snapshots.ts';
 import { sqliteEngine } from '../../extensions/shared/sqlite.ts';
 import { convertUsd, formatCurrency, FX_SNAPSHOT_RATES, CURRENCY_CODES } from '../../cli/currency.ts';
-import { normalizeRtkVersion } from '../../extensions/shared/utils.ts';
+import { normalizeRtkVersion, withFileLock, writeTextAtomic } from '../../extensions/shared/utils.ts';
 import { newerThan } from '../../cli/update.ts';
 import { shareOf } from '../../dashboard/app/src/lib/format.ts';
 import { hasSqlite, withHome } from '../helpers/env.ts';
@@ -243,6 +243,40 @@ test('updateSettings preserves unrelated keys and refuses malformed JSON', () =>
     writeFileSync(file, malformed);
     expect(() => updateSettings((stored) => ({ ...stored, x: 1 }))).toThrow(/not a JSON object/);
     expect(readFileSync(file, 'utf8')).toBe(malformed);
+  });
+});
+
+test('savePricesOverride refuses malformed settings and preserves other keys', () => {
+  withHome(() => {
+    const file = tersioSettingsFile();
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ keep: 1 }));
+    expect(savePricesOverride({ m: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 1 } })).toBe(true);
+    const saved = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    expect(saved.keep).toBe(1);
+    expect(saved.prices).toEqual({ m: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 1 } });
+    writeFileSync(file, '{ bad');
+    expect(savePricesOverride({ m: {} })).toBe(false);
+    expect(readFileSync(file, 'utf8')).toBe('{ bad');
+  });
+});
+
+test('writeTextAtomic and withFileLock leave no debris', () => {
+  withHome((home) => {
+    const file = path.join(home, 'file.txt');
+    writeFileSync(file, 'old', { mode: 0o600 });
+    const beforeMode = statSync(file).mode & 0o777;
+    writeTextAtomic(file, 'new');
+    expect(readFileSync(file, 'utf8')).toBe('new');
+    // Windows derives mode from the read-only bit, so only POSIX preserves the exact mode bits.
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(beforeMode);
+    expect(readdirSync(home).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock'))).toEqual([]);
+    expect(withFileLock(file, () => 42)).toBe(42);
+    expect(existsSync(`${file}.lock`)).toBe(false);
+    writeFileSync(`${file}.lock`, '999999\n');
+    utimesSync(`${file}.lock`, new Date(Date.now() - 20_000), new Date(Date.now() - 20_000));
+    expect(withFileLock(file, () => 7)).toBe(7);
+    expect(existsSync(`${file}.lock`)).toBe(false);
   });
 });
 

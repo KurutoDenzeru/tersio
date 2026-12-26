@@ -1,16 +1,18 @@
 // Remote backups: seal a local snapshot, upload it to the configured home, and put one back on request.
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { open, seal } from '../extensions/shared/sync-seal.ts';
 import {
   REMOTE_EXT,
+  isRemoteBackupName,
   isSyncMode,
   normalizeAzureSas,
   remoteFor,
 } from '../extensions/shared/sync-remote.ts';
 import type { RemoteEntry, SyncConfig, SyncMode } from '../extensions/shared/sync-remote.ts';
 import { backupDir, createDataBackup, listDataBackups, restoreDataBackup } from '../extensions/shared/snapshots.ts';
-import { tersioHome } from '../extensions/shared/utils.ts';
+import { tersioHome, withFileLock, writeTextAtomic } from '../extensions/shared/utils.ts';
 
 export interface StoredSync {
   config: SyncConfig | null;
@@ -155,17 +157,16 @@ export function readSync(): StoredSync {
 }
 
 export function saveSync(next: StoredSync): void {
-  fs.mkdirSync(tersioHome(), { recursive: true });
-  // Temp file then rename, so a crash cannot leave a half-written config or lose the passphrase.
   const target = syncFile();
-  const tmp = `${target}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, target);
-  try {
-    fs.chmodSync(target, 0o600);
-  } catch {
-    /* a filesystem without modes still wrote the file */
-  }
+  // One lock and one unique sibling: concurrent saves cannot share a temp file or lose a passphrase.
+  withFileLock(target, () => {
+    writeTextAtomic(target, `${JSON.stringify(next, null, 2)}\n`);
+    try {
+      fs.chmodSync(target, 0o600);
+    } catch {
+      /* a filesystem without modes still wrote the file */
+    }
+  });
 }
 
 /** Everything the panel may prefill. Passwords and tokens stay out: the panel only learns they are saved. */
@@ -221,7 +222,18 @@ export async function testTarget(
 ): Promise<{ ok: true; count: number } | { ok: false; error: string }> {
   try {
     const remote = remoteFor(config);
-    await remote.put(FOLDER_PROBE, Buffer.from('tersio write probe'));
+    const probe = Buffer.from('tersio write probe');
+    await remote.put(FOLDER_PROBE, probe);
+    try {
+      const echoed = await remote.get(FOLDER_PROBE);
+      if (!echoed.equals(probe)) {
+        await remote.remove(FOLDER_PROBE).catch(() => undefined);
+        return { ok: false, error: 'the remote returned different bytes for the write probe' };
+      }
+    } catch (caught) {
+      await remote.remove(FOLDER_PROBE).catch(() => undefined);
+      return { ok: false, error: `the backup uploaded, but reading it failed: ${(caught as Error).message}` };
+    }
     try {
       await remote.remove(FOLDER_PROBE);
     } catch (caught) {
@@ -242,20 +254,32 @@ export async function listSyncVersions(): Promise<RemoteEntry[]> {
 
 /** Keep the current state as a local snapshot first, so a restore is never a one-way door. */
 export async function restoreSync(name: string): Promise<{ backup: string }> {
+  if (!isRemoteBackupName(name)) throw new Error('unknown backup name');
   const saved = readSync();
   const config = requireReady(saved);
   const sealed = await remoteFor(config).get(name);
   const body = open(sealed, saved.passphrase);
-  const local = name.replace(/\.tsb$/, '') + '.snap';
+  const local = `data-restore-${randomUUID()}.snap`;
   const target = path.join(backupDir(), local);
   fs.mkdirSync(backupDir(), { recursive: true });
-  fs.writeFileSync(target, body, { mode: 0o600 });
-  // The backup list reads each file header, so membership is the validity check before anything is overwritten.
-  if (!listDataBackups().some((entry) => entry.name === local)) {
+  try {
+    fs.writeFileSync(target, body, { mode: 0o600 });
+    // The backup list reads each file header, so membership is the validity check before anything is overwritten.
+    if (!listDataBackups().some((entry) => entry.name === local)) {
+      throw new Error('that backup is not a Tersio snapshot');
+    }
+    const safety = createDataBackup();
+    if (!restoreDataBackup(local)) throw new Error('the snapshot could not be restored');
+    return { backup: safety.name };
+  } finally {
     fs.rmSync(target, { force: true });
-    throw new Error('that backup is not a Tersio snapshot');
   }
-  const safety = createDataBackup();
-  if (!restoreDataBackup(local)) throw new Error('the snapshot could not be restored');
-  return { backup: safety.name };
+}
+
+/** Delete one remote backup after name validation. */
+export async function removeSyncVersion(name: string): Promise<void> {
+  if (!isRemoteBackupName(name)) throw new Error('unknown backup name');
+  const saved = readSync();
+  if (!saved.config) throw new Error('no sync target is set up yet');
+  await remoteFor(saved.config).remove(name);
 }

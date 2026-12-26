@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
-import { normalizeAzureSas, remoteFor, sigV4 } from '../../extensions/shared/sync-remote.ts';
+import { isRemoteBackupName, normalizeAzureSas, remoteFor, sigV4 } from '../../extensions/shared/sync-remote.ts';
 import type { SyncConfig } from '../../extensions/shared/sync-remote.ts';
 
 const servers: Server[] = [];
@@ -202,6 +202,16 @@ describe('GitHub remote', () => {
     expect(() =>
       remoteFor(config({ mode: 'github', github: { repository: 'me/backups', branch: '', folder: '', token: '' } })),
     ).toThrow(/token/);
+  });
+});
+
+describe('remote backup names', () => {
+  test('accepts a plain .tsb basename and rejects traversal', () => {
+    expect(isRemoteBackupName('data-20260101000000000.tsb')).toBe(true);
+    expect(isRemoteBackupName('data-1.tsb')).toBe(true);
+    for (const name of ['../evil.tsb', 'data/evil.tsb', 'data\\evil.tsb', '.hidden.tsb', 'data.tsb.tmp', '']) {
+      expect(isRemoteBackupName(name)).toBe(false);
+    }
   });
 });
 

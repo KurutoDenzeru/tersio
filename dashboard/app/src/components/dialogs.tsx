@@ -203,6 +203,7 @@ function SyncPanel() {
   const [passphrase, setPassphrase] = useState("")
   const [busy, setBusy] = useState<string | null>(null)
   const [asking, setAsking] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<string | null>(null)
   /** Which secret inputs are shown in clear; a revealed value is never sent anywhere different. */
   const [revealed, setRevealed] = useState<Record<string, boolean>>({})
 
@@ -340,6 +341,24 @@ function SyncPanel() {
           toast(
             "Restore failed",
             d?.error ?? "The backup could not be opened.",
+            "circle-exclamation-point",
+          )
+      })
+      .finally(() => setBusy(null))
+  }
+
+  const remove = (name: string): void => {
+    setBusy("delete")
+    setDeleting(null)
+    void post("/api/sync/delete", { name })
+      .then((d) => {
+        if (d?.ok) {
+          toast("Remote backup deleted", "The copy on the remote was removed.", "check")
+          load()
+        } else
+          toast(
+            "Delete failed",
+            d?.error ?? "The remote did not answer.",
             "circle-exclamation-point",
           )
       })
@@ -555,15 +574,45 @@ function SyncPanel() {
                         Cancel
                       </Button>
                     </>
+                  ) : deleting === version.name ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        className="h-7 rounded-lg"
+                        disabled={busy !== null}
+                        onClick={() => remove(version.name)}
+                      >
+                        Delete
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 rounded-lg"
+                        onClick={() => setDeleting(null)}
+                      >
+                        Cancel
+                      </Button>
+                    </>
                   ) : (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-7 rounded-lg"
-                      onClick={() => setAsking(version.name)}
-                    >
-                      Restore…
-                    </Button>
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 rounded-lg"
+                        onClick={() => setAsking(version.name)}
+                      >
+                        Restore…
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 rounded-lg"
+                        onClick={() => setDeleting(version.name)}
+                      >
+                        Delete…
+                      </Button>
+                    </>
                   )}
                 </div>
               ))}
@@ -836,9 +885,9 @@ function DataPane() {
     <section aria-label="Data" className="grid gap-4">
       <SyncPanel />
       <Card
-        title="Backup schedule"
+        title="Local backup schedule"
         icon="clock"
-        description={`Every file Tersio keeps. The newest ${keep} are kept, then one a day for ${keepDaily} days, then one a month for ${keepMonthly} months, then one a year for ${keepYearly} years.`}
+        description={`Local snapshots while the dashboard is open. The newest ${keep} are kept, then one a day for ${keepDaily} days, then one a month for ${keepMonthly} months, then one a year for ${keepYearly} years. Remote upload stays manual.`}
         actions={
           <Select value={schedule} onValueChange={(v) => saveSchedule(v ?? "monthly")}>
             <SelectTrigger size="sm" className="w-[132px]" aria-label="Snapshot schedule">

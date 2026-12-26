@@ -15,7 +15,7 @@ import {
     spliceTopLevelKey,
     withoutStringArrayValue,
 } from './jsonc-edit.ts';
-import {findPackageRoot, ompMcpProfile, resolveHostBinary} from './utils.ts';
+import {findPackageRoot, ompMcpProfile, resolveHostBinary, writeTextAtomic} from './utils.ts';
 
 const SERVER = 'tersio';
 const IS_WINDOWS = process.platform === 'win32';
@@ -111,8 +111,7 @@ export function tersioMcpLaunch(): { command: string; args: string[] } {
 function writeIfChanged(file: string, next: string): boolean {
   try {
     if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === next) return true;
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, next, 'utf8');
+    writeTextAtomic(file, next);
     return true;
   } catch {
     return false;
