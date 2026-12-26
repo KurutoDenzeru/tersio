@@ -102,6 +102,7 @@ function valueEnd(text: string, start: number): number {
       i = end;
       continue;
     }
+    if (depth === 0 && /\s/.test(char)) return i;
     if (char === '{' || char === '[') {
       depth++;
       i++;
@@ -185,7 +186,7 @@ export function spliceTopLevelKey(text: string, key: string, value: unknown): st
   if (found) {
     const end = valueEnd(text, found.valueStart);
     if (end < 0) return null;
-    return `${text.slice(0, found.valueStart)}${indentBody(text, found.keyStart, JSON.stringify(value, null, 2))}${text.slice(end)}`;
+    return `${text.slice(0, found.valueStart)}${indentBody(text, found.keyStart, JSON.stringify(value, null, 2))}${keepComment(text, found.valueStart, end)}`;
   }
   // No key yet: insert it right after the root brace, where a comment above the first property
   // can never end up between the brace and the comma.
@@ -209,8 +210,13 @@ export function spliceTopLevelKey(text: string, key: string, value: unknown): st
     while (probe < text.length && /\s/.test(text[probe]!)) probe++;
     empty = text[probe] === '}';
   }
-  const block = `${JSON.stringify(key)}: ${indentBody(text, open, JSON.stringify(value, null, 2)).replace(/^/, '')}`;
-  return `${text.slice(0, open + 1)}\n  ${block}${empty ? '' : ','}${text.slice(open + 1)}`;
+  const pad = `${indentAt(text, open)}  `;
+  const body = JSON.stringify(value, null, 2)
+    .split('\n')
+    .map((line, n) => (n === 0 ? line : pad + line))
+    .join('\n');
+  const block = `${JSON.stringify(key)}: ${body}`;
+  return `${text.slice(0, open + 1)}\n${pad}${block}${empty ? '' : ','}${text.slice(open + 1)}`;
 }
 
 /**

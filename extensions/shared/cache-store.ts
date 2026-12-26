@@ -164,7 +164,7 @@ export function cacheKeys(prefix: string): string[] {
     return rows
       .split('\n')
       .map((row) => row.split('\t')[0])
-      .filter((name) => name !== '');
+      .filter((name): name is string => name !== '' && name.startsWith(prefix));
   } catch {
     return [...fallback().keys()].filter((name) => name.startsWith(prefix));
   }
