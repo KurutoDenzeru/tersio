@@ -12,6 +12,9 @@ Everything runs on your machine.
 
 ## Unreleased
 
+### Added
+- **Azure Blob Storage remote backups.** Settings → Data offers Azure beside WebDAV, S3, and GitHub. Enter the storage account, container, optional prefix, and a container SAS token with read, write, list, and delete permissions.
+
 ### Changed
 - **Usage views load faster.** One read connection replaces a connection per query, tool and trace aggregates run in fewer scans, and a stats read snapshots prices once instead of stamping the cache per row.
 - **Doctor probes run together.** Host versions and the OpenCode service check no longer run one after another.

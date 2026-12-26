@@ -87,7 +87,7 @@ function dataSize(bytes: number): string {
 
 /** The restore snapshots and their schedule; the list never restores alone, so a stray click cannot overwrite. */
 
-type SyncMode = "webdav" | "s3" | "github"
+type SyncMode = "webdav" | "s3" | "github" | "azure"
 interface SyncVersion {
   name: string
   bytes: number
@@ -118,6 +118,12 @@ const SYNC_MODES: Array<{ id: SyncMode; label: string; icon?: string; hint: stri
   },
   // No lucide brand mark, so the tab renders GithubMark instead of an Icon name.
   { id: "github", label: "GitHub", hint: "A private repository. Each backup is one commit." },
+  {
+    id: "azure",
+    label: "Azure",
+    icon: "cloud",
+    hint: "Azure Blob Storage container with a SAS token that can read, write, list, and delete.",
+  },
 ]
 
 /** Lucide dropped brand marks, so the GitHub tab carries the mark itself. */
@@ -164,6 +170,17 @@ const SYNC_FIELDS: Record<
       key: "token",
       label: "Token",
       placeholder: "fine-grained token with contents write",
+      secret: true,
+    },
+  ],
+  azure: [
+    { key: "account", label: "Storage account", placeholder: "mystorageaccount" },
+    { key: "container", label: "Container", placeholder: "backups" },
+    { key: "prefix", label: "Prefix", placeholder: "optional" },
+    {
+      key: "sas",
+      label: "SAS token",
+      placeholder: "paste container SAS token",
       secret: true,
     },
   ],

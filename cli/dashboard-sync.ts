@@ -2,7 +2,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { open, seal } from '../extensions/shared/sync-seal.ts';
-import { REMOTE_EXT, remoteFor } from '../extensions/shared/sync-remote.ts';
+import {
+  REMOTE_EXT,
+  isSyncMode,
+  normalizeAzureSas,
+  remoteFor,
+} from '../extensions/shared/sync-remote.ts';
 import type { RemoteEntry, SyncConfig, SyncMode } from '../extensions/shared/sync-remote.ts';
 import { backupDir, createDataBackup, listDataBackups, restoreDataBackup } from '../extensions/shared/snapshots.ts';
 import { tersioHome } from '../extensions/shared/utils.ts';
@@ -43,6 +48,57 @@ export function emptyConfig(): SyncConfig {
       pathStyle: false,
     },
     github: { repository: '', branch: '', folder: '', token: '' },
+    azure: { account: '', container: '', prefix: '', sas: '' },
+  };
+}
+
+function configText(source: Record<string, unknown>, key: string, fallback = ''): string {
+  return typeof source[key] === 'string' ? (source[key] as string) : fallback;
+}
+
+/** Fill missing sections from the current shape, so a saved file from an older build still opens. */
+function normalizeConfig(raw: unknown): SyncConfig | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const input = raw as Record<string, unknown>;
+  if (!isSyncMode(input.mode)) return null;
+  const defaults = emptyConfig();
+  const section = (key: 'webdav' | 's3' | 'github' | 'azure'): Record<string, unknown> => {
+    const value = input[key];
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  };
+  const webdav = section('webdav');
+  const s3 = section('s3');
+  const github = section('github');
+  const azure = section('azure');
+  return {
+    mode: input.mode,
+    webdav: {
+      address: configText(webdav, 'address'),
+      user: configText(webdav, 'user'),
+      password: configText(webdav, 'password'),
+    },
+    s3: {
+      endpoint: configText(s3, 'endpoint'),
+      bucket: configText(s3, 'bucket'),
+      prefix: configText(s3, 'prefix'),
+      region: configText(s3, 'region', defaults.s3.region),
+      accessKey: configText(s3, 'accessKey'),
+      secret: configText(s3, 'secret'),
+      sessionToken: configText(s3, 'sessionToken'),
+      pathStyle: typeof s3.pathStyle === 'boolean' ? s3.pathStyle : defaults.s3.pathStyle,
+    },
+    github: {
+      repository: configText(github, 'repository'),
+      branch: configText(github, 'branch'),
+      folder: configText(github, 'folder'),
+      token: configText(github, 'token'),
+    },
+    azure: {
+      account: configText(azure, 'account'),
+      container: configText(azure, 'container'),
+      prefix: configText(azure, 'prefix'),
+      sas: configText(azure, 'sas'),
+    },
   };
 }
 
@@ -71,6 +127,13 @@ export function applyTarget(mode: SyncMode, input: Record<string, unknown>, base
       folder: text('folder'),
       token: text('token') || base.github.token,
     };
+  if (mode === 'azure')
+    next.azure = {
+      account: text('account').toLowerCase(),
+      container: text('container').toLowerCase(),
+      prefix: text('prefix'),
+      sas: normalizeAzureSas(text('sas')) || base.azure.sas,
+    };
   return next;
 }
 
@@ -85,8 +148,7 @@ function empty(): StoredSync {
 export function readSync(): StoredSync {
   try {
     const raw = JSON.parse(fs.readFileSync(syncFile(), 'utf8')) as Partial<StoredSync>;
-    const config = raw.config && typeof raw.config === 'object' ? (raw.config as SyncConfig) : null;
-    return { config, passphrase: typeof raw.passphrase === 'string' ? raw.passphrase : '' };
+    return { config: normalizeConfig(raw.config), passphrase: typeof raw.passphrase === 'string' ? raw.passphrase : '' };
   } catch {
     return empty();
   }
@@ -109,7 +171,7 @@ export function saveSync(next: StoredSync): void {
 /** Everything the panel may prefill. Passwords and tokens stay out: the panel only learns they are saved. */
 export function publicFields(config: SyncConfig | null): Record<string, unknown> {
   if (!config) return {};
-  const { mode, webdav, s3, github } = config;
+  const { mode, webdav, s3, github, azure } = config;
   return {
     mode,
     webdav: { address: webdav.address, user: webdav.user },
@@ -122,6 +184,7 @@ export function publicFields(config: SyncConfig | null): Record<string, unknown>
       pathStyle: s3.pathStyle,
     },
     github: { repository: github.repository, branch: github.branch, folder: github.folder },
+    azure: { account: azure.account, container: azure.container, prefix: azure.prefix },
   };
 }
 
@@ -130,6 +193,8 @@ export function syncTarget(config: SyncConfig | null): string {
   if (!config) return '';
   if (config.mode === 'webdav') return config.webdav.address;
   if (config.mode === 's3') return [config.s3.endpoint, config.s3.bucket].filter(Boolean).join(' · ');
+  if (config.mode === 'azure')
+    return [config.azure.account, config.azure.container, config.azure.prefix].filter(Boolean).join(' · ');
   return [config.github.repository, config.github.folder || 'tersio'].filter(Boolean).join(' · ');
 }
 

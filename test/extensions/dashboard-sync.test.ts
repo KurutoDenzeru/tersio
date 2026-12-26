@@ -1,7 +1,18 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
-import { applyTarget, emptyConfig, publicFields, testTarget } from '../../cli/dashboard-sync.ts';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import {
+  applyTarget,
+  emptyConfig,
+  publicFields,
+  readSync,
+  syncFile,
+  syncTarget,
+  testTarget,
+} from '../../cli/dashboard-sync.ts';
+import { withHome } from '../helpers/env.ts';
 
 describe('sync configuration', () => {
   test('a blank secret keeps the saved one, so the panel can save without echoing it', () => {
@@ -46,11 +57,53 @@ describe('sync configuration', () => {
     const webdav = applyTarget('webdav', { address: 'https://x', user: 'u', password: 'pw' }, config);
     expect(JSON.stringify(publicFields(webdav))).not.toContain('pw');
   });
+
+  test('Azure keeps a saved SAS token, normalizes names, and never exposes the token', () => {
+    const saved = applyTarget(
+      'azure',
+      { account: ' Acct ', container: ' Backups ', prefix: 'nightly', sas: '?sv=1&sig=secret' },
+      emptyConfig(),
+    );
+    expect(saved.azure).toEqual({
+      account: 'acct',
+      container: 'backups',
+      prefix: 'nightly',
+      sas: 'sv=1&sig=secret',
+    });
+    const kept = applyTarget('azure', { account: 'acct', container: 'backups', sas: '' }, saved);
+    expect(kept.azure.sas).toBe('sv=1&sig=secret');
+    const fields = publicFields(saved);
+    expect(JSON.stringify(fields)).not.toContain('secret');
+    expect(fields.azure).toEqual({ account: 'acct', container: 'backups', prefix: 'nightly' });
+    expect(syncTarget(saved)).toBe('acct · backups · nightly');
+    const smuggled = applyTarget('azure', { account: 'acct', container: 'backups', token: 'ghp' }, saved);
+    expect(smuggled.github.token).toBe('');
+  });
+
+  test('an older saved config opens with empty Azure fields', () => {
+    withHome(() => {
+      mkdirSync(path.dirname(syncFile()), { recursive: true });
+      writeFileSync(
+        syncFile(),
+        JSON.stringify({
+          config: { mode: 'webdav', webdav: { address: 'https://dav.example.com', user: 'me', password: 'pw' } },
+          passphrase: 'secret',
+        }),
+      );
+      const saved = readSync();
+      expect(saved.config?.webdav.address).toBe('https://dav.example.com');
+      expect(saved.config?.azure).toEqual({ account: '', container: '', prefix: '', sas: '' });
+      expect(saved.passphrase).toBe('secret');
+      writeFileSync(syncFile(), JSON.stringify({ config: { mode: 'unknown' }, passphrase: '' }));
+      expect(readSync().config).toBeNull();
+    });
+  });
 });
 
 const servers: Server[] = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.close();
+  delete process.env.TERSIO_AZURE_BLOB_API;
 });
 
 describe('connection test', () => {
@@ -100,5 +153,41 @@ describe('connection test', () => {
     const answer = await testTarget(config);
     expect(answer.ok).toBe(false);
     if (!answer.ok) expect(answer.error).toMatch(/token/);
+  });
+
+  test('a usable Azure container reports its backup count', async () => {
+    const writes: string[] = [];
+    const server = createServer((req, res) => {
+      if (req.method === 'PUT' || req.method === 'DELETE') {
+        writes.push(`${req.method} ${req.url}`);
+        res.writeHead(req.method === 'PUT' ? 201 : 202);
+        res.end();
+        return;
+      }
+      if (req.method !== 'GET') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/xml' });
+      res.end(
+        `<?xml version="1.0"?><EnumerationResults><Blobs><Blob><Name>tersio/data-1.tsb</Name><Properties><Last-Modified>Wed, 04 Nov 2026 14:00:00 GMT</Last-Modified><Content-Length>10</Content-Length></Properties></Blob></Blobs><NextMarker /></EnumerationResults>`,
+      );
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('no port');
+    process.env.TERSIO_AZURE_BLOB_API = `http://127.0.0.1:${address.port}`;
+    const config = applyTarget(
+      'azure',
+      { account: 'acct', container: 'backups', prefix: '', sas: 'sv=2024-01-01&sig=abc' },
+      emptyConfig(),
+    );
+    await expect(testTarget(config)).resolves.toEqual({ ok: true, count: 1 });
+    expect(writes.some((line) => line.includes('PUT /backups/tersio/tersio-write-probe.tmp?sv=2024-01-01&sig=abc'))).toBe(
+      true,
+    );
+    expect(writes.some((line) => line.startsWith('DELETE /backups/tersio/tersio-write-probe.tmp?'))).toBe(true);
   });
 });

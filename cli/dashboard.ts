@@ -107,7 +107,7 @@ import {
     syncTarget,
     testTarget,
 } from './dashboard-sync.ts';
-import {remoteFor} from '../extensions/shared/sync-remote.ts';
+import {isSyncMode, remoteFor} from '../extensions/shared/sync-remote.ts';
 import {
     cachedScorecard,
     cachedScorecardSync,
@@ -1435,7 +1435,7 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
     if (req.url === '/api/sync' && req.method === 'POST') {
       const body = await bodyOf(req);
       const mode = String(body.mode ?? '');
-      if (mode !== 'webdav' && mode !== 's3' && mode !== 'github') {
+      if (!isSyncMode(mode)) {
         json(res, 400, { ok: false, error: 'unknown sync target' });
         return;
       }
@@ -1457,7 +1457,7 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
     if (req.url === '/api/sync/test' && req.method === 'POST') {
       const body = await bodyOf(req);
       const mode = String(body.mode ?? '');
-      if (mode !== 'webdav' && mode !== 's3' && mode !== 'github') {
+      if (!isSyncMode(mode)) {
         json(res, 400, { ok: false, error: 'unknown sync target' });
         return;
       }
