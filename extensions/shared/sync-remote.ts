@@ -1,7 +1,12 @@
-// The three remote homes a sealed backup can live in: one interface, three wire formats.
+// The four remote homes a sealed backup can live in: one interface, four wire formats.
 import { createHash, createHmac } from 'node:crypto';
 
-export type SyncMode = 'webdav' | 's3' | 'github';
+const SYNC_MODES = ['webdav', 's3', 'github', 'azure'] as const;
+export type SyncMode = (typeof SYNC_MODES)[number];
+
+export function isSyncMode(value: unknown): value is SyncMode {
+  return typeof value === 'string' && (SYNC_MODES as readonly string[]).includes(value);
+}
 
 export interface WebDavConfig {
   address: string;
@@ -24,12 +29,19 @@ export interface GithubConfig {
   folder: string;
   token: string;
 }
+export interface AzureConfig {
+  account: string;
+  container: string;
+  prefix: string;
+  sas: string;
+}
 
 export interface SyncConfig {
   mode: SyncMode;
   webdav: WebDavConfig;
   s3: S3Config;
   github: GithubConfig;
+  azure: AzureConfig;
 }
 
 export interface RemoteEntry {
@@ -45,6 +57,13 @@ export interface Remote {
   get(name: string): Promise<Buffer>;
   /** Delete one file; used by the write probe and by pruning. A missing file is not an error. */
   remove(name: string): Promise<void>;
+}
+
+const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.tsb$/;
+
+/** A safe backup basename: no slashes, no traversal, and one `.tsb` suffix. */
+export function isRemoteBackupName(name: string): boolean {
+  return REMOTE_NAME.test(name);
 }
 
 /** Transient answers worth one more try; a 403 or a 404 is not. */
@@ -84,6 +103,37 @@ function fail(what: string, status: number, body: string): Error {
 
 function newestFirst(a: RemoteEntry, b: RemoteEntry): number {
   return b.mtime - a.mtime;
+}
+
+function decodeXml(text: string): string {
+  return text.replace(/&(amp|lt|gt|quot|apos);/g, (_match, entity: string) => {
+    if (entity === 'amp') return '&';
+    if (entity === 'lt') return '<';
+    if (entity === 'gt') return '>';
+    if (entity === 'quot') return '"';
+    return "'";
+  });
+}
+
+function azurePath(value: string): string {
+  return value
+    .split('/')
+    .filter(Boolean)
+    .map((part) => encodeURIComponent(part))
+    .join('/');
+}
+
+/** Accept a raw SAS token, a leading `?`, or a full container SAS URL. */
+export function normalizeAzureSas(raw: string): string {
+  const text = raw.trim();
+  if (/^https?:\/\//i.test(text)) {
+    try {
+      return new URL(text).search.replace(/^\?/, '');
+    } catch {
+      /* fall through to the raw token */
+    }
+  }
+  return text.replace(/^\?/, '');
 }
 
 function webdav(config: WebDavConfig): Remote {
@@ -140,7 +190,7 @@ function webdav(config: WebDavConfig): Remote {
         const href = block.match(/<[^>]*href>([^<]+)</)?.[1];
         if (!href) continue;
         const name = decodeURIComponent(href.split('/').filter(Boolean).at(-1) ?? '');
-        if (!name.endsWith(REMOTE_EXT)) continue;
+        if (!isRemoteBackupName(name)) continue;
         const bytes = Number(block.match(/<[^>]*getcontentlength>(\d+)</)?.[1] ?? 0);
         const when = block.match(/<[^>]*getlastmodified>([^<]+)</)?.[1];
         entries.push({ name, bytes, mtime: when ? Date.parse(when) : 0 });
@@ -287,7 +337,7 @@ function s3(config: S3Config): Remote {
         for (const block of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
           const key = block[1].match(/<Key>([^<]+)<\/Key>/)?.[1] ?? '';
           const name = key.split('/').filter(Boolean).at(-1) ?? '';
-          if (!name.endsWith(REMOTE_EXT)) continue;
+          if (!isRemoteBackupName(name)) continue;
           entries.push({
             name,
             bytes: Number(block[1].match(/<Size>(\d+)<\/Size>/)?.[1] ?? 0),
@@ -352,7 +402,7 @@ function github(config: GithubConfig): Remote {
       const rows = (await answer.json()) as Array<{ name?: string; size?: number; type?: string }>;
       // The contents API carries no per-file date; the timestamped name is the only order there is.
       return rows
-        .filter((row) => row.type === 'file' && (row.name ?? '').endsWith(REMOTE_EXT))
+        .filter((row) => row.type === 'file' && isRemoteBackupName(row.name ?? ''))
         .map((row) => ({ name: row.name ?? '', bytes: row.size ?? 0, mtime: 0 }))
         .toSorted((a, b) => b.name.localeCompare(a.name));
     },
@@ -405,10 +455,98 @@ function github(config: GithubConfig): Remote {
   };
 }
 
+function azure(config: AzureConfig): Remote {
+  const account = config.account.trim().toLowerCase();
+  const container = config.container.trim().toLowerCase();
+  const sas = normalizeAzureSas(config.sas);
+  if (!/^[a-z0-9]{3,24}$/.test(account))
+    throw new Error('Azure needs a storage account name with 3-24 lowercase letters or numbers');
+  if (
+    container.length < 3 ||
+    container.length > 63 ||
+    !/^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(container) ||
+    container.includes('--')
+  )
+    throw new Error('Azure needs a valid container name');
+  if (!sas || !/(?:^|&)sig=/.test(sas))
+    throw new Error('Azure needs a container SAS token with read, write, list, and delete');
+
+  // TERSIO_AZURE_BLOB_API is a test seam: the shipped value is the account's real Blob endpoint.
+  const endpoint = (process.env.TERSIO_AZURE_BLOB_API ?? `https://${account}.blob.core.windows.net`).replace(
+    /\/+$/,
+    '',
+  );
+  const base = `${endpoint}/${encodeURIComponent(container)}`;
+  const prefix = config.prefix.trim().replace(/^\/+|\/+$/g, '').replace(/\/{2,}/g, '/');
+  const prefixPath = [prefix, FOLDER].filter(Boolean).map(azurePath).join('/');
+  const blobPrefix = `${prefix ? `${prefix}/` : ''}${FOLDER}/`;
+  const headers = { 'x-ms-version': '2021-12-02' };
+  const withSas = (url: string, query = ''): string => {
+    const parts = [query, sas].filter(Boolean).join('&');
+    return parts ? `${url}?${parts}` : url;
+  };
+  const blobUrl = (name: string): string => `${base}/${prefixPath}/${encodeURIComponent(name)}`;
+
+  return {
+    async list() {
+      const entries: RemoteEntry[] = [];
+      let marker = '';
+      // A container can paginate; stop at 100 pages or a repeated marker so a broken server cannot loop.
+      for (let page = 0; page < 100; page += 1) {
+        const query = new URLSearchParams({ restype: 'container', comp: 'list', prefix: blobPrefix });
+        if (marker) query.set('marker', marker);
+        const answer = await request(withSas(base, query.toString()), { headers });
+        if (!answer.ok) throw fail('Azure listing', answer.status, await answer.text());
+        const xml = await answer.text();
+        for (const block of xml.matchAll(/<Blob>([\s\S]*?)<\/Blob>/g)) {
+          const name = decodeXml(block[1].match(/<Name>([\s\S]*?)<\/Name>/)?.[1] ?? '');
+          const leaf = name.split('/').filter(Boolean).at(-1) ?? '';
+          if (!leaf.endsWith(REMOTE_EXT)) continue;
+          entries.push({
+            name: leaf,
+            bytes: Number(block[1].match(/<Content-Length>(\d+)<\/Content-Length>/)?.[1] ?? 0),
+            mtime: Date.parse(decodeXml(block[1].match(/<Last-Modified>([^<]+)<\/Last-Modified>/)?.[1] ?? '')) || 0,
+          });
+        }
+        const next = decodeXml(xml.match(/<NextMarker>([\s\S]*?)<\/NextMarker>/)?.[1] ?? '').trim();
+        if (!next || next === marker) break;
+        marker = next;
+      }
+      return entries.toSorted(newestFirst);
+    },
+    async put(name, body) {
+      const answer = await request(
+        withSas(blobUrl(name)),
+        {
+          method: 'PUT',
+          body: body as unknown as BodyInit,
+          headers: {
+            ...headers,
+            'x-ms-blob-type': 'BlockBlob',
+            'content-type': 'application/octet-stream',
+          },
+        },
+        120_000,
+      );
+      if (!answer.ok) throw fail('Azure upload', answer.status, await answer.text());
+    },
+    async get(name) {
+      const answer = await request(withSas(blobUrl(name)), { headers }, 120_000);
+      if (!answer.ok) throw fail('Azure download', answer.status, await answer.text());
+      return Buffer.from(await answer.arrayBuffer());
+    },
+    async remove(name) {
+      const answer = await request(withSas(blobUrl(name)), { method: 'DELETE', headers });
+      if (!answer.ok && answer.status !== 404) throw fail('Azure delete', answer.status, await answer.text());
+    },
+  };
+}
+
 /** The remote a saved configuration names; a missing field throws before any request is made. */
 export function remoteFor(config: SyncConfig): Remote {
   if (config.mode === 'webdav') return webdav(config.webdav);
   if (config.mode === 's3') return s3(config.s3);
   if (config.mode === 'github') return github(config.github);
+  if (config.mode === 'azure') return azure(config.azure);
   throw new Error(`unknown sync target: ${String(config.mode)}`);
 }

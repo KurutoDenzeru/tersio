@@ -1,6 +1,7 @@
 import {existsSync, promises as fs} from 'node:fs';
-import {spawnSync} from 'node:child_process';
+import {execFile, spawnSync} from 'node:child_process';
 import path from 'node:path';
+import {promisify} from 'node:util';
 import {
     dryRun,
     getOmpAgentDir,
@@ -79,14 +80,16 @@ export function serviceOrphanPids(): string[] {
     .map((line: string) => line.trim());
 }
 
+const execFileP = promisify(execFile);
+
 /** Whether OpenCode reports its service running, and whether a serve process is alive. */
-export function serviceState(): { status: string; live: boolean } | null {
+export async function serviceStateAsync(): Promise<{ status: string; live: boolean } | null> {
   const bin = resolveHostBinary('opencode', path.join(HOME, '.opencode', 'bin'));
   if (!bin) return null;
   const shim = shimCommand(bin, ['service', 'status']);
   let status = '';
   try {
-    status = spawnSync(shim.cmd, shim.args, { encoding: 'utf8' }).stdout.trim().toLowerCase();
+    status = (await execFileP(shim.cmd, shim.args, { encoding: 'utf8' })).stdout.trim().toLowerCase();
   } catch {
     return null;
   }
@@ -94,7 +97,7 @@ export function serviceState(): { status: string; live: boolean } | null {
   let live = false;
   try {
     const grepShim = shimCommand('pgrep', ['-f', 'opencode serve --service']);
-    const out = spawnSync(grepShim.cmd, grepShim.args, { encoding: 'utf8' }).stdout ?? '';
+    const out = (await execFileP(grepShim.cmd, grepShim.args, { encoding: 'utf8' })).stdout ?? '';
     live = out.split(/[\s,]+/).some((line: string) => /^\d+$/.test(line.trim()));
   } catch {
     live = false;

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
-import { remoteFor, sigV4 } from '../../extensions/shared/sync-remote.ts';
+import { isRemoteBackupName, normalizeAzureSas, remoteFor, sigV4 } from '../../extensions/shared/sync-remote.ts';
 import type { SyncConfig } from '../../extensions/shared/sync-remote.ts';
 
 const servers: Server[] = [];
@@ -9,6 +9,7 @@ const servers: Server[] = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.close();
   delete process.env.TERSIO_GITHUB_API;
+  delete process.env.TERSIO_AZURE_BLOB_API;
 });
 
 /** One tiny HTTP host that answers the two wire formats the browser cannot fake. */
@@ -40,6 +41,7 @@ function config(patch: Partial<SyncConfig>): SyncConfig {
     webdav: { address: '', user: '', password: '' },
     s3: { endpoint: '', bucket: '', prefix: '', region: 'us-east-1', accessKey: '', secret: '', sessionToken: '', pathStyle: false },
     github: { repository: '', branch: '', folder: '', token: '' },
+    azure: { account: '', container: '', prefix: '', sas: '' },
     ...patch,
   };
 }
@@ -200,6 +202,100 @@ describe('GitHub remote', () => {
     expect(() =>
       remoteFor(config({ mode: 'github', github: { repository: 'me/backups', branch: '', folder: '', token: '' } })),
     ).toThrow(/token/);
+  });
+});
+
+describe('remote backup names', () => {
+  test('accepts a plain .tsb basename and rejects traversal', () => {
+    expect(isRemoteBackupName('data-20260101000000000.tsb')).toBe(true);
+    expect(isRemoteBackupName('data-1.tsb')).toBe(true);
+    for (const name of ['../evil.tsb', 'data/evil.tsb', 'data\\evil.tsb', '.hidden.tsb', 'data.tsb.tmp', '']) {
+      expect(isRemoteBackupName(name)).toBe(false);
+    }
+  });
+});
+
+describe('Azure Blob remote', () => {
+  test('uploads, lists across pages, reads, and deletes under the prefix', async () => {
+    const files = new Map<string, Buffer>([
+      ['/backups/nightly/tersio/data-1.tsb', Buffer.from('sealed')],
+      ['/backups/nightly/tersio/data-2.tsb', Buffer.from('sealed-2')],
+    ]);
+    const seen: Array<{ method: string; path: string; marker: string; sig: string }> = [];
+    const base = await wireServer((req, body) => {
+      const url = new URL(req.url ?? '/', 'http://x');
+      const pathName = decodeURIComponent(url.pathname);
+      seen.push({
+        method: req.method ?? '',
+        path: pathName,
+        marker: url.searchParams.get('marker') ?? '',
+        sig: url.searchParams.get('sig') ?? '',
+      });
+      if (url.searchParams.get('sig') !== 'abc') return { status: 403, body: 'missing sig' };
+      if (req.method === 'GET' && url.searchParams.get('comp') === 'list') {
+        if (url.searchParams.get('restype') !== 'container') return { status: 400, body: 'bad restype' };
+        if (url.searchParams.get('prefix') !== 'nightly/tersio/') return { status: 400, body: 'bad prefix' };
+        const marker = url.searchParams.get('marker') ?? '';
+        const bodyXml = marker
+          ? `<EnumerationResults><Blobs><Blob><Name>nightly/tersio/data-2.tsb</Name><Properties><Last-Modified>Thu, 05 Nov 2026 14:00:00 GMT</Last-Modified><Content-Length>8</Content-Length></Properties></Blob></Blobs><NextMarker /></EnumerationResults>`
+          : `<EnumerationResults><Blobs><Blob><Name>nightly/tersio/data-1.tsb</Name><Properties><Last-Modified>Wed, 04 Nov 2026 14:00:00 GMT</Last-Modified><Content-Length>6</Content-Length></Properties></Blob></Blobs><NextMarker>page-2</NextMarker></EnumerationResults>`;
+        return { status: 200, body: bodyXml, headers: { 'content-type': 'application/xml' } };
+      }
+      if (req.method === 'PUT') {
+        if (req.headers['x-ms-blob-type'] !== 'BlockBlob') return { status: 400, body: 'bad blob type' };
+        files.set(pathName, body);
+        return { status: 201 };
+      }
+      if (req.method === 'GET') {
+        const found = files.get(pathName);
+        return found ? { status: 200, body: found } : { status: 404 };
+      }
+      if (req.method === 'DELETE') {
+        files.delete(pathName);
+        return { status: 202 };
+      }
+      return { status: 405 };
+    });
+    process.env.TERSIO_AZURE_BLOB_API = base;
+    const remote = remoteFor(
+      config({
+        mode: 'azure',
+        azure: {
+          account: 'acct',
+          container: 'backups',
+          prefix: 'nightly',
+          sas: '?sv=2024-01-01&sig=abc',
+        },
+      }),
+    );
+
+    await remote.put('data-3.tsb', Buffer.from('sealed-3'));
+    expect(files.get('/backups/nightly/tersio/data-3.tsb')?.toString()).toBe('sealed-3');
+    const listed = await remote.list();
+    expect(listed.map((entry) => entry.name)).toEqual(['data-2.tsb', 'data-1.tsb']);
+    expect(listed.map((entry) => entry.bytes)).toEqual([8, 6]);
+    expect((await remote.get('data-1.tsb')).toString()).toBe('sealed');
+    await remote.remove('data-3.tsb');
+    expect(files.has('/backups/nightly/tersio/data-3.tsb')).toBe(false);
+    expect(seen.some((entry) => entry.method === 'PUT' && entry.sig === 'abc')).toBe(true);
+    expect(seen.some((entry) => entry.method === 'GET' && entry.marker === 'page-2')).toBe(true);
+  });
+
+  test('validates account, container, and SAS before any request', () => {
+    const cases = [
+      [{ account: 'ab', container: 'backups', prefix: '', sas: 'sig=x' }, /storage account/],
+      [{ account: 'acct', container: 'ab', prefix: '', sas: 'sig=x' }, /container/],
+      [{ account: 'acct', container: 'backups', prefix: '', sas: 'sv=2024-01-01' }, /SAS token/],
+      [{ account: 'acct', container: 'backups', prefix: '', sas: '' }, /SAS token/],
+    ] as const;
+    for (const [azure, expected] of cases) {
+      expect(() => remoteFor(config({ mode: 'azure', azure }))).toThrow(expected);
+    }
+  });
+
+  test('accepts a leading question mark or a full container SAS URL', () => {
+    expect(normalizeAzureSas('?sv=1&sig=abc')).toBe('sv=1&sig=abc');
+    expect(normalizeAzureSas('https://acct.blob.core.windows.net/backups?sv=1&sig=abc')).toBe('sv=1&sig=abc');
   });
 });
 

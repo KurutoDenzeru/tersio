@@ -12,6 +12,18 @@ Everything runs on your machine.
 
 ## Unreleased
 
+### Added
+- **Azure Blob Storage remote backups.** Settings → Data offers Azure beside WebDAV, S3, and GitHub. Enter the storage account, container, optional prefix, and a container SAS token with read, write, list, and delete permissions.
+
+### Changed
+- **Usage views load faster.** One read connection replaces a connection per query, tool and trace aggregates run in fewer scans, and a stats read snapshots prices once instead of stamping the cache per row.
+- **Doctor probes run together.** Host versions and the OpenCode service check no longer run one after another.
+
+### Fixed
+- **JSONC edits keep comments and layout.** Replacing a top-level value keeps its trailing comment, and replacing a nested scalar keeps the newline and indentation before its closing brace.
+- **Cache prefix scans are literal.** `cacheKeys` no longer treats `%` or `_` in a prefix as SQL wildcards.
+- **A busy MCP dashboard port reports the requested port** on every Node version.
+
 ## v2.25.31
 
 ### Added

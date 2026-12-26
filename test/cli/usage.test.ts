@@ -2308,10 +2308,10 @@ test('dashboard persists display currency across restarts', async () => {
     } finally {
       await stopDashboard(first.child);
     }
-    const stored = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8')) as {
+    const savedSettings = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8')) as {
       currency?: string;
     };
-    expect(stored.currency).toBe('PHP');
+    expect(savedSettings.currency).toBe('PHP');
 
     const second = await startDashboard(home);
     try {

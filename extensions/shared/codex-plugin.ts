@@ -1,5 +1,5 @@
 // Codex loads Tersio as a plugin; this module owns its paths, installed state, and mode context.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getPonytailInstructions } from '../ponytail/hooks/ponytail-instructions.ts';
@@ -7,7 +7,7 @@ import { deriveLevel, normalizeInputCommand, normalizeMode } from './session-sta
 import { formatStatus } from './status.ts';
 import { readCodegraphDefault, readPluginSettings } from './plugin-settings.ts';
 import { CODEX_PLUGIN_FILES, codexHome, codexPackagedPluginDir } from './codex-state.ts';
-import { isRecord, ruleDir, tersioHome } from './utils.ts';
+import { isRecord, ruleDir, tersioHome, writeTextAtomic } from './utils.ts';
 
 export {
   CODEX_MARKETPLACE_NAME,
@@ -287,8 +287,7 @@ export function applyCodexModePatch(sessionId: unknown, patch: CodexModePatch): 
   sessions[id] = { ...(sessions[id] ?? { updatedAt: now }), ...patch, updatedAt: now };
   pruneCodexSessions(sessions, now);
   try {
-    mkdirSync(tersioHome(), { recursive: true });
-    writeFileSync(codexSessionFile(), `${JSON.stringify(sessions, null, 2)}\n`, 'utf8');
+    writeTextAtomic(codexSessionFile(), `${JSON.stringify(sessions, null, 2)}\n`);
     return true;
   } catch {
     return false;
@@ -488,8 +487,7 @@ export function ensureCodexUserHook(command: string, file = codexUserHooksFile()
     kept.push({ hooks: [{ type: 'command', command, statusMessage: 'Refreshing Tersio modes' }] });
     const next = `${JSON.stringify({ ...data, hooks: { ...hooks, UserPromptSubmit: kept } }, null, 2)}\n`;
     if (text === next || dryRun) return { ok: true, changed: false, detail: file };
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, next, 'utf8');
+    writeTextAtomic(file, next);
     return { ok: true, changed: true, detail: file };
   } catch (error) {
     return { ok: false, changed: false, detail: (error as Error).message };
@@ -505,7 +503,7 @@ export function removeCodexUserHook(file = codexUserHooksFile(), dryRun = false)
     const nextHooks: Record<string, unknown> = { ...hooks };
     if (kept.length > 0) nextHooks.UserPromptSubmit = kept;
     else delete nextHooks.UserPromptSubmit;
-    writeFileSync(file, `${JSON.stringify({ ...data, hooks: nextHooks }, null, 2)}\n`, 'utf8');
+    writeTextAtomic(file, `${JSON.stringify({ ...data, hooks: nextHooks }, null, 2)}\n`);
     return { ok: true, changed: true, detail: file };
   } catch (error) {
     return { ok: false, changed: false, detail: (error as Error).message };

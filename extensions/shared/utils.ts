@@ -1,8 +1,21 @@
 // Shared helpers for the installer and AI add-ons updater. Node built-ins only — must stay dependency-free.
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { accessSync, constants, createWriteStream, existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
+import {
+  accessSync,
+  closeSync,
+  constants,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import fs from 'node:fs/promises';
 import https from 'node:https';
 import os from 'node:os';
@@ -31,6 +44,62 @@ export function withResolvers<T>(): PromiseWithResolvers<T> {
 /** True for a non-null, non-array object from JSON; fields stay `unknown`. */
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Replace a text file through a unique sibling, keeping its mode and following symlinks. */
+export function writeTextAtomic(file: string, text: string): void {
+  const target = existsSync(file) ? realpathSync(file) : file;
+  mkdirSync(path.dirname(target), { recursive: true });
+  const temporary = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  try {
+    const previous = statSync(target, { throwIfNoEntry: false });
+    // rename() can replace a read-only file on Unix, so check the target mode before the swap.
+    if (previous) accessSync(target, constants.W_OK);
+    writeFileSync(temporary, text, {
+      encoding: 'utf8',
+      ...(previous === undefined ? {} : { mode: previous.mode & 0o777 }),
+    });
+    renameSync(temporary, target);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+/** Serialize short read-modify-write work across processes sharing one file. */
+export function withFileLock<T>(target: string, work: () => T): T {
+  const lock = `${target}.lock`;
+  mkdirSync(path.dirname(lock), { recursive: true });
+  const deadline = Date.now() + 5000;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      const fd = openSync(lock, 'wx', 0o600);
+      try {
+        writeFileSync(fd, `${process.pid}\n`);
+      } finally {
+        closeSync(fd);
+      }
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > 10_000) {
+          rmSync(lock, { force: true });
+          continue;
+        }
+      } catch {
+        /* the holder removed it */
+      }
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lock}`, { cause: error });
+      Atomics.wait(pause, 0, 0, 25);
+    }
+  }
+  try {
+    return work();
+  } finally {
+    rmSync(lock, { force: true });
+  }
 }
 
 // os.homedir() can ignore a runtime HOME, so a redirected home would read the real one.

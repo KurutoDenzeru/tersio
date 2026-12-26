@@ -378,6 +378,56 @@ test('saving the sync target with a blank passphrase keeps the saved one', async
   }
 }, 25_000);
 
+test('saving an Azure sync target stores the SAS token and rejects invalid targets', async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-sync-azure-'));
+  const syncFile = path.join(home, '.tersio', 'sync.json');
+  try {
+    const { child, url } = await startDashboard(home, serverEnv(home), Boolean(bunRuntime()));
+    try {
+      const save = (body: unknown) =>
+        fetch(`${url}/api/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      const valid = await save({
+        mode: 'azure',
+        passphrase: 'secret',
+        target: { account: 'acct', container: 'backups', prefix: 'nightly', sas: 'sv=1&sig=abc' },
+      });
+      expect(valid.status).toBe(200);
+      expect(JSON.parse(readFileSync(syncFile, 'utf8')).config.azure).toMatchObject({
+        account: 'acct',
+        container: 'backups',
+        prefix: 'nightly',
+        sas: 'sv=1&sig=abc',
+      });
+      expect((await save({ mode: 'dropbox', target: {} })).status).toBe(400);
+      expect(
+        (
+          await save({
+            mode: 'azure',
+            target: { account: 'acct', container: 'backups', sas: 'sv=1' },
+          })
+        ).status,
+      ).toBe(400);
+      expect(JSON.parse(readFileSync(syncFile, 'utf8')).config.azure.sas).toBe('sv=1&sig=abc');
+      for (const route of ['/api/sync/restore', '/api/sync/delete']) {
+        const unsafe = await fetch(`${url}${route}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: '../evil.tsb' }),
+        });
+        expect(unsafe.status).toBe(400);
+      }
+    } finally {
+      await stopDashboard(child);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 25_000);
+
 type McpScenario = 'dashboard' | 'plain' | 'unavailable';
 
 async function exerciseMcp(

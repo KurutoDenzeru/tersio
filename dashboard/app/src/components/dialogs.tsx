@@ -87,7 +87,7 @@ function dataSize(bytes: number): string {
 
 /** The restore snapshots and their schedule; the list never restores alone, so a stray click cannot overwrite. */
 
-type SyncMode = "webdav" | "s3" | "github"
+type SyncMode = "webdav" | "s3" | "github" | "azure"
 interface SyncVersion {
   name: string
   bytes: number
@@ -118,6 +118,12 @@ const SYNC_MODES: Array<{ id: SyncMode; label: string; icon?: string; hint: stri
   },
   // No lucide brand mark, so the tab renders GithubMark instead of an Icon name.
   { id: "github", label: "GitHub", hint: "A private repository. Each backup is one commit." },
+  {
+    id: "azure",
+    label: "Azure",
+    icon: "cloud",
+    hint: "Azure Blob Storage container with a SAS token that can read, write, list, and delete.",
+  },
 ]
 
 /** Lucide dropped brand marks, so the GitHub tab carries the mark itself. */
@@ -167,6 +173,17 @@ const SYNC_FIELDS: Record<
       secret: true,
     },
   ],
+  azure: [
+    { key: "account", label: "Storage account", placeholder: "mystorageaccount" },
+    { key: "container", label: "Container", placeholder: "backups" },
+    { key: "prefix", label: "Prefix", placeholder: "optional" },
+    {
+      key: "sas",
+      label: "SAS token",
+      placeholder: "paste container SAS token",
+      secret: true,
+    },
+  ],
 }
 
 function sizeText(bytes: number): string {
@@ -186,6 +203,7 @@ function SyncPanel() {
   const [passphrase, setPassphrase] = useState("")
   const [busy, setBusy] = useState<string | null>(null)
   const [asking, setAsking] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<string | null>(null)
   /** Which secret inputs are shown in clear; a revealed value is never sent anywhere different. */
   const [revealed, setRevealed] = useState<Record<string, boolean>>({})
 
@@ -323,6 +341,24 @@ function SyncPanel() {
           toast(
             "Restore failed",
             d?.error ?? "The backup could not be opened.",
+            "circle-exclamation-point",
+          )
+      })
+      .finally(() => setBusy(null))
+  }
+
+  const remove = (name: string): void => {
+    setBusy("delete")
+    setDeleting(null)
+    void post("/api/sync/delete", { name })
+      .then((d) => {
+        if (d?.ok) {
+          toast("Remote backup deleted", "The copy on the remote was removed.", "check")
+          load()
+        } else
+          toast(
+            "Delete failed",
+            d?.error ?? "The remote did not answer.",
             "circle-exclamation-point",
           )
       })
@@ -538,15 +574,45 @@ function SyncPanel() {
                         Cancel
                       </Button>
                     </>
+                  ) : deleting === version.name ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        className="h-7 rounded-lg"
+                        disabled={busy !== null}
+                        onClick={() => remove(version.name)}
+                      >
+                        Delete
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 rounded-lg"
+                        onClick={() => setDeleting(null)}
+                      >
+                        Cancel
+                      </Button>
+                    </>
                   ) : (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-7 rounded-lg"
-                      onClick={() => setAsking(version.name)}
-                    >
-                      Restore…
-                    </Button>
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 rounded-lg"
+                        onClick={() => setAsking(version.name)}
+                      >
+                        Restore…
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 rounded-lg"
+                        onClick={() => setDeleting(version.name)}
+                      >
+                        Delete…
+                      </Button>
+                    </>
                   )}
                 </div>
               ))}
@@ -819,9 +885,9 @@ function DataPane() {
     <section aria-label="Data" className="grid gap-4">
       <SyncPanel />
       <Card
-        title="Backup schedule"
+        title="Local backup schedule"
         icon="clock"
-        description={`Every file Tersio keeps. The newest ${keep} are kept, then one a day for ${keepDaily} days, then one a month for ${keepMonthly} months, then one a year for ${keepYearly} years.`}
+        description={`Local snapshots while the dashboard is open. The newest ${keep} are kept, then one a day for ${keepDaily} days, then one a month for ${keepMonthly} months, then one a year for ${keepYearly} years. Remote upload stays manual.`}
         actions={
           <Select value={schedule} onValueChange={(v) => saveSchedule(v ?? "monthly")}>
             <SelectTrigger size="sm" className="w-[132px]" aria-label="Snapshot schedule">
