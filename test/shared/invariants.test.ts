@@ -265,9 +265,11 @@ test('writeTextAtomic and withFileLock leave no debris', () => {
   withHome((home) => {
     const file = path.join(home, 'file.txt');
     writeFileSync(file, 'old', { mode: 0o600 });
+    const beforeMode = statSync(file).mode & 0o777;
     writeTextAtomic(file, 'new');
     expect(readFileSync(file, 'utf8')).toBe('new');
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    // Windows derives mode from the read-only bit, so only POSIX preserves the exact mode bits.
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(beforeMode);
     expect(readdirSync(home).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock'))).toEqual([]);
     expect(withFileLock(file, () => 42)).toBe(42);
     expect(existsSync(`${file}.lock`)).toBe(false);
