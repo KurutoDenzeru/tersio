@@ -1759,7 +1759,12 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       }
     };
     const rejectOnce = (err: Error): void => {
-      if (!stopping) reject(err);
+      if (stopping) return;
+      if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+        reject(new Error(`Failed to start server. Is port ${options.port} in use?`));
+        return;
+      }
+      reject(err);
     };
     const stop = (): void => {
       signals += 1;
