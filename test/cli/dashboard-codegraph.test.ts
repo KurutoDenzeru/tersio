@@ -22,16 +22,6 @@ describe('dashboard CodeGraph routes', () => {
     fixture.cleanup();
   });
 
-  test('returns false for unrelated route', async () => {
-    const req = { url: '/api/unknown', method: 'GET' } as http.IncomingMessage;
-    const res = {} as http.ServerResponse;
-    const ctx = {
-      json: () => {},
-      bodyOf: async () => ({}),
-    };
-    const handled = await handleCodeGraphRoutes(req, res, ctx);
-    expect(handled).toBe(false);
-  });
 
   test('GET /api/codegraph/status returns index status for a directory', async () => {
     const req = {

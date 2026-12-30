@@ -230,7 +230,7 @@ test('a malformed settings file fails the save and keeps the dashboard running',
   }
 }, 25_000);
 
-test('dashboard saves OMP Tokenfold as a session-only default without changing shared or other host defaults', async () => {
+test('dashboard saves the OMP Tokenfold default without changing shared or other host defaults', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-omp-mode-'));
   const file = path.join(home, '.tersio', 'settings.json');
   mkdirSync(path.dirname(file), { recursive: true });
@@ -255,7 +255,6 @@ test('dashboard saves OMP Tokenfold as a session-only default without changing s
       expect(await accepted.json()).toMatchObject({
         ok: true,
         tokenfoldDefault: 'on',
-        warning: expect.stringContaining('session-only transport'),
       });
       const afterOn = JSON.parse(readFileSync(file, 'utf8'));
       expect(afterOn.tokenfoldDefault).toBe('off');
@@ -288,13 +287,7 @@ test('dashboard saves OMP Tokenfold as a session-only default without changing s
       expect((await save({ host: 'omp', tokenfoldDefault: 'inherit' })).status).toBe(200);
       const shared = await save({ tokenfoldDefault: 'on' });
       expect(shared.status).toBe(200);
-      expect(await shared.json()).toMatchObject({
-        ok: true,
-        tokenfoldDefault: 'on',
-        warning: expect.stringContaining(
-          'discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it',
-        ),
-      });
+      expect(await shared.json()).toMatchObject({ ok: true, tokenfoldDefault: 'on' });
       expect(JSON.parse(readFileSync(file, 'utf8')).tokenfoldDefault).toBe('on');
       expect((await save({ host: 'omp', tokenfoldDefault: 'off' })).status).toBe(200);
       expect(JSON.parse(readFileSync(file, 'utf8')).hosts.omp.tokenfoldDefault).toBe('off');

@@ -480,7 +480,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
             },
           ]
         : []),
-      { value: 'tokenfold', label: 'Tokenfold binary', hint: 'uninstalls tokenfold-ai through uv or pip' },
+      { value: 'tokenfold', label: 'Tokenfold binary', hint: 'removes the Tokenfold bundle' },
     ];
     const pick = await askInteractiveChoice('What should Tersio remove?', targets, targets[0].value);
     if (pick.status !== 'selected') {

@@ -73,7 +73,6 @@ import {
     resolveRtkBinary,
     RTK_INSTALL_DOCS,
     RTK_REPO,
-    shimCommand,
 } from '../extensions/shared/utils.ts';
 import {patchState} from '../extensions/shared/state.ts';
 import {CAVEMAN_PIN} from './upstream.ts';
@@ -84,13 +83,12 @@ import {
     tersioMcpConfigured,
     tersioMcpSupported,
 } from '../extensions/shared/mcp-config.ts';
-import {ensureTokenfoldRuntime, tokenfoldFitsMachine} from '../extensions/shared/tokenfold-runtime.ts';
+import {ensureTokenfoldRuntime} from '../extensions/shared/tokenfold-runtime.ts';
 import {resolveCodeGraphLibrary} from '../extensions/codegraph/shared.ts';
 import {disableCodeGraphTelemetry, installCodeGraphBundle} from '../extensions/codegraph/install.ts';
-import {tokenfoldRoutePreflight, routedTokenfoldUpstreams, routeHostOn} from '../extensions/shared/tokenfold-routes.ts';
+import {routedTokenfoldUpstreams, routeHostOn} from '../extensions/shared/tokenfold-routes.ts';
 import type {HostDefaultField, Profile} from './profile.ts';
 import {formatCliStatus, saveHostDefaults, storedProfile, storedProfileSync, writePluginSettings} from './profile.ts';
-import {OMP_SESSION_TOKENFOLD_NOTE} from './modes.ts';
 import type {CodegraphSyncMode} from '../extensions/shared/plugin-settings.ts';
 import {
     codegraphReachable,
@@ -598,57 +596,25 @@ async function resolveProfile(
 async function maybeInstallTokenfold(profile: Profile, quiet: boolean, host: HostId): Promise<boolean> {
   // Every Tersio host has a model route Tokenfold can take, with or without its own writer.
   if (!tokenfoldHostSupported(host)) return false;
-  // A proxy that cannot fit is not offered: the measured floor is the reason, and it is printed.
-  const machine = tokenfoldFitsMachine();
-  if (!machine.fits) {
-    if (!quiet)
-      sayTagged(`  [note] Tokenfold skipped — ${machine.detail}. Set TERSIO_TOKENFOLD_FORCE=1 to install it anyway`);
-    return false;
-  }
-  if (!tty() || dryRun || applyUpdate || assumeYes) {
-    // No prompt to answer, but a fresh install still gets one line about the optional mode.
-    if (!quiet && !dryRun && !applyUpdate && profile.tokenfoldDefault !== 'on') {
-      sayTagged('  [note] Tokenfold is optional: enable it later with /tokenfold on, or from the dashboard');
-    }
-    return false;
-  }
-  if (resolveTokenfoldBinary() !== null) {
-    const answer = await askInteractiveConfirm(
-      'Tokenfold is already installed — enable it for new sessions? (optional)',
-    );
-    if (answer.status !== 'confirmed' || !answer.value) return false;
-    console.log('  🍃 Tokenfold — enabled');
-    return true;
-  }
-  // The prompt names the tool that will actually run, so the optional step has no surprises. The hint is built from the same argv the executor uses — `python3 -m pip` on POSIX, `pip` on Windows.
-  const uv = resolveHostBinary('uv');
-  const via = uv ? 'uv' : 'pip';
-  const cmd = uv ? 'uv' : IS_WINDOWS ? 'pip' : 'python3';
-  const installArgs = uv
-    ? ['tool', 'install', 'tokenfold-ai[all]']
-    : IS_WINDOWS
-      ? ['install', '--user', 'tokenfold-ai[all]']
-      : ['-m', 'pip', 'install', '--user', 'tokenfold-ai[all]'];
-  const installCommand = [cmd, ...installArgs].join(' ');
-  const answer = await askInteractiveChoice(
-    '🍃 Tokenfold — optional token-saver (compresses tool output and history)',
-    [
-      { value: 'install', label: `Install now (${via})`, hint: `runs: ${installCommand}` },
-      { value: 'skip', label: 'Skip (optional)', hint: 'enable later with /tokenfold on or the dashboard' },
-    ],
-    'skip',
+  const already = resolveTokenfoldBinary() !== null;
+  const answer = await askInteractiveConfirm(
+    already
+      ? '🍃 Tokenfold — already installed. Enable it for new sessions?'
+      : '🍃 Tokenfold — optional token-saver. Download the bundled proxy and enable it?',
   );
-  if (answer.status !== 'selected' || answer.value !== 'install') return false;
-  console.log(`  🍃 Tokenfold — installing with ${via} (this can take a minute)…`);
-  try {
-    const shim = shimCommand(cmd, installArgs);
-    await execP(shim.cmd, shim.args, { timeout: 300_000 });
-  } catch {
-    sayTagged('  [warn] Tokenfold install failed — set it up later: pip install "tokenfold-ai[all]"');
-    return false;
+  if (answer.status !== 'confirmed' || !answer.value) return false;
+  if (!already) {
+    console.log('  🍃 Tokenfold — downloading the bundled proxy…');
+    try {
+      const { installTokenfoldBundle } = await import('../extensions/tokenfold/install.ts');
+      await installTokenfoldBundle();
+    } catch (error) {
+      sayTagged(`  [warn] Tokenfold download failed: ${shortError(error)}`);
+      return false;
+    }
   }
   if (resolveTokenfoldBinary() === null) {
-    sayTagged('  [warn] Tokenfold installed, but its command is not reachable yet — enable it once it is on PATH');
+    sayTagged('  [warn] Tokenfold installed, but its binary is not reachable — enable it later with /tokenfold on');
     return false;
   }
   console.log('  🍃 Tokenfold — installed and enabled');
@@ -763,16 +729,9 @@ async function lifecycleTokenfold(host: HostId, enabled: boolean, profile: Profi
       sayTagged(`  [warn] Tokenfold update failed: ${shortError(e)} — run: tokenfold update`);
     }
   }
-  if (hostCap(host)?.tokenfoldGateway) {
-    if (!quiet && !dryRun && (enabled || profile.tokenfoldDefault === 'on'))
-      sayTagged(`  🍃 Tokenfold — ${hostEntry(host).label}: ${OMP_SESSION_TOKENFOLD_NOTE}`);
-    return;
-  }
   if (dryRun || !tokenfoldHostSupported(host) || (!enabled && profile.tokenfoldDefault !== 'on')) return;
   try {
     const proxyUrl = tokenfoldProxyUrl();
-    const preflight = tokenfoldRoutePreflight(host);
-    if (preflight && !preflight.ok) throw new Error(preflight.detail);
     // The config points the agent at the proxy, so the runtime starts first, forwarding what the route needs.
     const needs = routedTokenfoldUpstreams(host);
     if (needs.conflict) throw new Error(needs.conflict);
@@ -1314,19 +1273,6 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   }
   // A default the run actually chose (flag, pinned host, or an interactive pick) belongs to that agent; a bare reinstall keeps the shared store.
   const hostExplicit = forcedHost !== undefined || pinned !== undefined || hostChosen;
-  // A gateway host has no durable route to write, so its preflight refusal must not block the saved default.
-  const tokenfoldRefusal = hostCap(targetHost)?.tokenfoldGateway ? null : tokenfoldRoutePreflight(targetHost);
-  if (
-    tokenfoldRefusal &&
-    !tokenfoldRefusal.ok &&
-    (tokenfoldDefaultFlag === 'on' ||
-      (hostExplicit && tokenfoldDefaultFlag === 'inherit' && storedProfileSync().tokenfoldDefault === 'on'))
-  ) {
-    console.error(`[fail] Cannot enable Tokenfold: ${tokenfoldRefusal.detail}`);
-    process.exitCode = 1;
-    closeRL();
-    return;
-  }
   if (targetHost === 'omp') {
     getOmpAgentDir();
     getOmpPluginsDir();
@@ -1375,10 +1321,8 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     host: hostExplicit ? targetHost : null,
   });
   // The optional Tokenfold prompt comes right after the combo preset. With a chosen host the enable rides that agent's own section; a bare install has no section to ride, so the shared default carries it.
-  if (tokenfoldRefusal && !tokenfoldRefusal.ok && tty() && !quiet)
-    sayTagged(`  [note] Tokenfold — ${tokenfoldRefusal.detail}`);
   const tokenfoldEnabled =
-    tokenfoldRefusal && !tokenfoldRefusal.ok ? false : await maybeInstallTokenfold(profile, quiet, targetHost);
+    await maybeInstallTokenfold(profile, quiet, targetHost);
   if (tokenfoldEnabled) {
     if (!chosenFields.includes('tokenfoldDefault')) chosenFields.push('tokenfoldDefault');
     if (!hostExplicit) profile.tokenfoldDefault = 'on';

@@ -552,7 +552,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     const effect = await tokenfoldEffect(tokenfoldProxyUrl());
     if (effect.kind === 'skip') console.log(`  —  tokenfold-effect: skipped: ${effect.reason}`);
     else check('tokenfold-effect', effect.kind === 'ok', effect.detail, true);
-  } else console.log('  —  Tokenfold: not installed · optional: pip install "tokenfold-ai[all]", then /tokenfold on');
+  } else console.log('  —  Tokenfold: not installed · optional: run /tokenfold on, or open the dashboard Tools page');
   // Who compresses a litellm model. Native models are never part of this decision.
   const litellmPolicy = effectiveLitellmCompression();
   // The probe phase already read config.yml, and it guards the profile the same way.

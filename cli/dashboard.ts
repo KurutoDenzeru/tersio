@@ -63,7 +63,6 @@ import {REMOTE_MARKS} from '../extensions/shared/brand-marks.ts';
 import type {UpdatePrefs} from './dashboard-update.ts';
 import {setUpdatePrefs, startApply, startCheck, startUpdateWatch, updateView} from './dashboard-update.ts';
 import {normalizeComboLevel} from '../extensions/shared/session-state.ts';
-import {OMP_SESSION_TOKENFOLD_NOTE} from './modes.ts';
 import {detectHosts, dshHome, dshPresent, dshVersionBinary, hostAgentInfo} from './hosts.ts';
 import {checkHostTrees} from './host-tree.ts';
 import {
@@ -970,9 +969,6 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
       recordActivity('mode', title, hostScope ? `Applies to new ${hostScope} sessions.` : 'Applies to new sessions.');
     return {
       ok: true,
-      ...(body.tokenfoldDefault === 'on' && (!hostScope || hostScope === 'omp')
-        ? { warning: OMP_SESSION_TOKENFOLD_NOTE }
-        : {}),
       profile: {
         comboDefault: profile.comboDefault,
         cavemanDefault: profile.cavemanDefault,

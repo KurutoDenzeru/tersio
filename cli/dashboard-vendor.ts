@@ -89,7 +89,7 @@ export async function handleVendorRoutes(
       res,
       removed ? 200 : 409,
       removed
-        ? { ok: true, detail: 'tokenfold-ai uninstalled' }
+        ? { ok: true, detail: 'Tokenfold bundle removed' }
         : { ok: false, error: 'Tokenfold was not removed; check the server log for the reason' },
     );
     return true;

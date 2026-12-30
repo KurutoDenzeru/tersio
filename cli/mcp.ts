@@ -22,7 +22,7 @@ import {agentStats} from '../extensions/shared/agent-snapshot.ts';
 import {detectHosts} from './hosts.ts';
 import type {HostDefaultField} from './profile.ts';
 import {applyComboPreset, saveHostDefaults, storedProfile, writePluginSettings} from './profile.ts';
-import {formatModesProfile, OMP_SESSION_TOKENFOLD_NOTE} from './modes.ts';
+import {formatModesProfile} from './modes.ts';
 import {isRangeKey, RANGES} from '../extensions/shared/agent-stats.ts';
 import type {RangeKey} from '../extensions/shared/agent-types.ts';
 import {readTokenfoldSavings, readTokenfoldStats} from '../extensions/shared/tokenfold-gain.ts';
@@ -546,7 +546,7 @@ async function callTool(
           content: [
             {
               type: 'text',
-              text: 'Tokenfold: not installed — install it from the dashboard Tools page, or run pip install "tokenfold-ai[all]".',
+              text: 'Tokenfold: not installed — install it from the dashboard Tools page, or run /tokenfold on.',
             },
           ],
         };
@@ -615,7 +615,7 @@ const RESOURCES = [
   {
     uri: 'tersio://settings',
     name: 'Session defaults',
-    description: `Stored mode defaults, currency, and dashboard preferences, not current session state. ${OMP_SESSION_TOKENFOLD_NOTE}.`,
+    description: `Stored mode defaults, currency, and dashboard preferences, not current session state.`,
     mimeType: 'application/json',
   },
   {

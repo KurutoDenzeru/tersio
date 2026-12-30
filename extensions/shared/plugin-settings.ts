@@ -179,9 +179,6 @@ export function readPonytailDefault(host?: HostScope | null): string {
   return readStringDefault('ponytailDefault', PONYTAIL_MODES, host);
 }
 
-export function readPstackDefault(_host?: HostScope | null): string {
-  return 'off';
-}
 
 export function readTokenfoldDefault(host?: HostScope | null): string {
   return readStringDefault('tokenfoldDefault', TOKENFOLD_MODES, host);

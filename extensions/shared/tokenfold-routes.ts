@@ -2,9 +2,7 @@
 // endpoint changes, so a later model edit stays intact and the off switch puts the old URL back.
 
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { execFile } from 'node:child_process';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import type { TokenfoldUpstreams, UpstreamDialect } from './tokenfold-proxy.ts';
 import {
   TOKENFOLD_PUBLIC_UPSTREAM,
@@ -12,9 +10,10 @@ import {
   tokenfoldProxyUpstream,
   tokenfoldProxyUrl,
   liveUpstream,
+  ompModelsFile,
+  ompConfigFile,
   ompRoutedModelsFiles,
   opencodeConfigFiles,
-  restoreOmpGateway,
   sameUpstream,
   upstreamEntries,
   upstreamMismatches,
@@ -36,21 +35,20 @@ import {
   stripJsonComments,
 } from './tokenfold-routing.ts';
 import { splicePath } from './jsonc-edit.ts';
-import { HOST_CAPS, hostCap, OMP_TOKENFOLD_DISABLED } from './host-caps.ts';
+import { HOST_CAPS } from './host-caps.ts';
 import { readLitellmCompression } from './plugin-settings.ts';
 import type { TokenfoldRouteRecord } from './state.ts';
 import { patchState, readState } from './state.ts';
-import { homeDir, piAgentDir, pigAgentDir, resolveTokenfoldBinary, tersioHome, writeTextAtomic } from './utils.ts';
+import { homeDir, piAgentDir, pigAgentDir, tersioHome, writeTextAtomic } from './utils.ts';
 
-export type NativeRouteHost = 'pi' | 'pig' | 'dsh' | 'opencode';
-export const NATIVE_ROUTE_HOSTS: ReadonlyArray<NativeRouteHost> = ['pi', 'pig', 'dsh', 'opencode'];
+export type NativeRouteHost = 'pi' | 'pig' | 'dsh' | 'opencode' | 'omp';
+export const NATIVE_ROUTE_HOSTS: ReadonlyArray<NativeRouteHost> = ['pi', 'pig', 'dsh', 'opencode', 'omp'];
 
 export interface NativeRouteResult {
   ok: boolean;
   detail: string;
 }
 
-const runTokenfold = promisify(execFile);
 const CODEX_TOKENFOLD_BACKUP = 'tokenfold-codex.json';
 // Codex refuses a user block with this ID; the built-in provider is routed through `openai_base_url`.
 const CODEX_RESERVED_PROVIDERS = new Set(['openai']);
@@ -273,74 +271,44 @@ function codexOriginal(proxyUrl: string = tokenfoldProxyUrl()): CodexRootBackup 
   return held && text !== null ? inferCodexRootBackup(undoCodexRoute(text, held, proxyUrl), proxyUrl) : held;
 }
 
-async function tokenfoldCommand(args: string[]): Promise<{ ok: boolean; detail: string }> {
-  const bin = resolveTokenfoldBinary();
-  if (!bin) return { ok: false, detail: 'tokenfold is not installed' };
-  try {
-    const result = await runTokenfold(bin, args, { timeout: 120_000, maxBuffer: 1024 * 1024 });
-    return { ok: true, detail: result.stdout.trim() || result.stderr.trim() || `tokenfold ${args.join(' ')}` };
-  } catch (e) {
-    const error = e as { stdout?: string; stderr?: string; message?: string };
-    return {
-      ok: false,
-      detail: (error.stderr || error.stdout || error.message || `tokenfold ${args.join(' ')} failed`).trim(),
-    };
-  }
-}
 
-/** Tokenfold owns Codex's provider block and hooks, so its own init/unwrap commands write them. */
+/** Point Codex's active provider at the proxy. Tersio writes the TOML itself and records the original. */
 export async function routeCodexTokenfold(proxyUrl: string = tokenfoldProxyUrl()): Promise<NativeRouteResult> {
   const before = codexConfigText();
   if (before !== null) {
-    const held = readCodexBackup();
+    const held = readCodexBackup?.() ?? null;
     const clean = held ? undoCodexRoute(before, held, proxyUrl) : before;
     const original = inferCodexRootBackup(clean, proxyUrl);
-    // A stale backup would write one provider's URL back under another's key, so the current config wins.
     if (!held || JSON.stringify(original) !== JSON.stringify(held)) {
       if (clean !== before) writeTextAtomic(codexConfigFile(), clean);
       if (!writeCodexBackup(original)) return { ok: false, detail: 'codex: the backup could not be saved; not routed' };
     }
   }
-  const installed = await tokenfoldCommand(['init', '-g', '--port', String(tokenfoldProxyPort(proxyUrl)), 'codex']);
-  if (!installed.ok) {
-    if (!readTokenfoldRoute('codex', proxyUrl).routed) removeCodexBackup();
-    return installed;
-  }
+  const after = codexConfigText() ?? '';
   const backup = readCodexBackup();
-  const after = codexConfigText();
-  // Codex appends `/responses` to this URL, and the proxy only upgrades the `/v1` path to a
-  // WebSocket. A root URL answers 403 on the upgrade before Codex falls back to HTTPS.
   const openaiBase = nativeProxyUrl('openai', proxyUrl);
-  if (backup && after !== null) {
-    let routed = removeTomlSection(after, 'model_providers.openai');
-    routed = restoreCodexRoot(routed, { ...backup, openaiBaseUrl: openaiBase, openaiBaseUrlPresent: true });
-    if (backup.provider && backup.provider !== 'tokenfold') {
-      routed = setTomlSectionValue(routed, `model_providers.${backup.provider}`, 'base_url', openaiBase);
-    }
-    writeTextAtomic(codexConfigFile(), routed);
-  }
+  const provider = backup?.provider ?? 'openai';
+  const routed = provider === 'openai'
+    ? restoreCodexRoot(after, {
+        ...(backup ?? { modelProvider: null, modelProviderPresent: false, openaiBaseUrl: null, openaiBaseUrlPresent: false }),
+        openaiBaseUrl: openaiBase,
+        openaiBaseUrlPresent: true,
+      })
+    : setTomlSectionValue(after, 'model_providers.' + provider, 'base_url', openaiBase);
+  writeTextAtomic(codexConfigFile(), routed);
   const route = readTokenfoldRoute('codex', proxyUrl);
-  return route.routed
-    ? { ok: true, detail: `codex: ${describeTokenfoldRoute(route)}` }
-    : { ok: false, detail: `codex: ${describeTokenfoldRoute(route)}` };
+  return { ok: route.routed, detail: 'codex: ' + describeTokenfoldRoute(route) };
 }
 
 export async function unwrapCodexTokenfold(): Promise<NativeRouteResult> {
-  const before = codexConfigText();
+  const text = codexConfigText();
   const held = readCodexBackup();
-  // Read before the unwrap command rewrites the config.
-  const backup = codexOriginal() ?? (before ? inferCodexRootBackup(before) : null);
-  const result = await tokenfoldCommand(['unwrap', 'codex', '--no-stop-proxy']);
-  if (result.ok && backup) {
-    const text = codexConfigText();
-    if (text !== null) {
-      let restored = restoreCodexRoot(removeTomlSection(text, 'model_providers.openai'), backup);
-      if (held) restored = restoreCodexProvider(restored, held, tokenfoldProxyUrl());
-      writeTextAtomic(codexConfigFile(), restored);
-    }
-    removeCodexBackup();
-  }
-  return result;
+  if (text === null || held === null) return { ok: true, detail: 'codex: no Tokenfold route recorded' };
+  let restored = restoreCodexRoot(text, held);
+  restored = restoreCodexProvider(restored, held, tokenfoldProxyUrl());
+  writeTextAtomic(codexConfigFile(), restored);
+  removeCodexBackup();
+  return { ok: true, detail: 'codex: endpoint restored' };
 }
 
 function claudeFileBaseUrl(): string {
@@ -348,13 +316,16 @@ function claudeFileBaseUrl(): string {
   return typeof env?.ANTHROPIC_BASE_URL === 'string' ? env.ANTHROPIC_BASE_URL : '';
 }
 
-/** Claude Code has a durable Tokenfold init: its own hooks and provider routing in settings.json. */
+/** Point Claude Code at the proxy by writing ANTHROPIC_BASE_URL and recording the original. */
 export async function routeClaudeTokenfold(proxyUrl: string = tokenfoldProxyUrl()): Promise<NativeRouteResult> {
+  const file = path.join(claudeHome(), 'settings.json');
+  const data = existsSync(file) ? readJson(file) : {};
+  if (!data) return { ok: false, detail: 'claude: settings.json is not valid JSON' };
   const before = readTokenfoldRoute('claude', proxyUrl);
   const held = nativeRouteRecords('claude');
   if (!before.routed) {
     const record: TokenfoldRouteRecord = {
-      file: path.join(claudeHome(), 'settings.json'),
+      file,
       provider: 'anthropic',
       original: before.baseUrl ?? '',
       written: nativeProxyUrl('anthropic', proxyUrl),
@@ -363,40 +334,36 @@ export async function routeClaudeTokenfold(proxyUrl: string = tokenfoldProxyUrl(
     if (!saveRecords('claude', [record]))
       return { ok: false, detail: 'claude: the route record could not be saved; nothing was changed' };
   }
-  const installed = await tokenfoldCommand(['init', '-g', '--port', String(tokenfoldProxyPort(proxyUrl)), 'claude']);
+  data.env = { ...(data.env as Record<string, unknown> | undefined), ANTHROPIC_BASE_URL: nativeProxyUrl('anthropic', proxyUrl) };
+  try {
+    writeTextAtomic(file, JSON.stringify(data, null, 2) + '\n');
+  } catch (e) {
+    saveRecords('claude', held);
+    return { ok: false, detail: 'claude: ANTHROPIC_BASE_URL could not be written: ' + (e as Error).message };
+  }
   const route = readTokenfoldRoute('claude', proxyUrl);
-  if (!route.routed) saveRecords('claude', held);
-  if (!installed.ok) return installed;
-  return { ok: route.routed, detail: `claude: ${describeTokenfoldRoute(route)}` };
+  return { ok: route.routed, detail: 'claude: ' + describeTokenfoldRoute(route) };
 }
 
-/** Undo Tokenfold's Claude setup, but leave the proxy running: the caller stops it when no route is left. */
 export async function unwrapClaudeTokenfold(): Promise<NativeRouteResult> {
   const current = claudeFileBaseUrl();
   const record = nativeRouteRecords('claude')[0];
-  // A URL the user set after routing wins over the recorded one.
-  const keep =
-    current && !sameProxyEndpoint(current, tokenfoldProxyUrl()) ? current : record?.key ? record.original : '';
-  const result = await tokenfoldCommand(['unwrap', 'claude', '--no-stop-proxy']);
-  if (!result.ok) return result;
-  // Tokenfold's unwrap deletes ANTHROPIC_BASE_URL without restoring it.
-  if (keep && !claudeFileBaseUrl()) {
-    try {
-      const file = path.join(claudeHome(), 'settings.json');
-      const data = existsSync(file) ? readJson(file) : {};
-      if (!data) throw new Error('settings.json is not valid JSON');
-      data.env = { ...(data.env as Record<string, unknown> | undefined), ANTHROPIC_BASE_URL: keep };
-      writeTextAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
-    } catch (e) {
-      return { ok: false, detail: `claude: ANTHROPIC_BASE_URL could not be restored: ${(e as Error).message}` };
-    }
+  const keep = current && !sameProxyEndpoint(current, tokenfoldProxyUrl()) ? current : record?.key ? record.original : '';
+  try {
+    const file = path.join(claudeHome(), 'settings.json');
+    const data = existsSync(file) ? readJson(file) : {};
+    if (!data) throw new Error('settings.json is not valid JSON');
+    const env = { ...(data.env as Record<string, unknown> | undefined) };
+    if (keep) env.ANTHROPIC_BASE_URL = keep;
+    else delete env.ANTHROPIC_BASE_URL;
+    data.env = env;
+    writeTextAtomic(file, JSON.stringify(data, null, 2) + '\n');
+  } catch (e) {
+    return { ok: false, detail: 'claude: ANTHROPIC_BASE_URL could not be restored: ' + (e as Error).message };
   }
-  const route = readTokenfoldRoute('claude');
-  if (route.routed) return { ok: false, detail: `claude: ${describeTokenfoldRoute(route)}` };
   saveRecords('claude', []);
-  return { ok: true, detail: 'claude: Tokenfold routing removed' };
+  return { ok: true, detail: 'claude: endpoint restored' };
 }
-
 export function isNativeRouteHost(host: string): host is NativeRouteHost {
   return (NATIVE_ROUTE_HOSTS as ReadonlyArray<string>).includes(host);
 }
@@ -705,11 +672,83 @@ function opencodeTargets(): Target[] {
   return [];
 }
 
+/** omp's default provider, read from config.yml's modelRoles.default. */
+function ompDefaultProvider(): string {
+  try {
+    const lines = readFileSync(ompConfigFile(), 'utf8').split(/\r?\n/);
+    let inRoles = false;
+    for (const line of lines) {
+      if (/^modelRoles:\s*$/.test(line)) {
+        inRoles = true;
+        continue;
+      }
+      if (!inRoles) continue;
+      if (!/^\s/.test(line)) break;
+      const m = line.match(/^\s+default:\s*([^\s#]+)/);
+      if (!m) continue;
+      const bare = m[1]!.replace(/:[^:]+$/, '');
+      const slash = bare.indexOf('/');
+      return slash > 0 ? bare.slice(0, slash) : '';
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function ompTargets(): Target[] {
+  const provider = ompDefaultProvider();
+  if (!provider) return [];
+  const file = ompModelsFile();
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const lines = text.split(/\r?\n/);
+  let inProvider = false;
+  let baseLine = -1;
+  let original = '';
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 2 && /^[^:\s][^:]*:\s*$/.test(line.trim())) {
+      inProvider = line.trim().slice(0, -1) === provider;
+      continue;
+    }
+    if (!inProvider || indent !== 4) continue;
+    if (line.trim().startsWith('baseUrl:')) {
+      baseLine = i;
+      original = line.trim().slice('baseUrl:'.length).trim().replace(/^['"]|['"]$/g, '');
+      break;
+    }
+  }
+  if (baseLine < 0 || !original) return [];
+  return [
+    {
+      file,
+      provider,
+      api: 'openai-completions',
+      original,
+      write: (url: string) => {
+        const fresh = readFileSync(file, 'utf8');
+        const freshLines = fresh.split(/\r?\n/);
+        const line = freshLines[baseLine] ?? '';
+        const indent = line.match(/^\s*/)?.[0] ?? '    ';
+        freshLines[baseLine] = indent + 'baseUrl: ' + url;
+        writeTextAtomic(file, freshLines.join(fresh.includes('\r\n') ? '\r\n' : '\n'));
+      },
+    },
+  ];
+}
+
 const TARGET_PLANNERS: Record<NativeRouteHost, () => Target[]> = {
   pi: () => piTargets('pi'),
   pig: () => piTargets('pig'),
   dsh: dshTargets,
   opencode: opencodeTargets,
+  omp: ompTargets,
 };
 
 /** Point the active provider at Tokenfold and keep the URL it replaced. */
@@ -895,7 +934,6 @@ function recordedUpstreams(host: string): TokenfoldUpstreams | null {
 
 /** The upstreams one host needs from the shared proxy, routed or not. */
 export function tokenfoldRouteUpstreams(host: string): TokenfoldUpstreams {
-  if (hostCap(host)?.tokenfoldGateway) return {};
   const route = readTokenfoldRoute(host);
   if (route.routed) return recordedUpstreams(host) ?? {};
   if (host === 'claude') return { anthropic: route.baseUrl || TOKENFOLD_PUBLIC_UPSTREAM.anthropic };
@@ -932,7 +970,6 @@ export function routedTokenfoldUpstreams(joining?: string): RoutedUpstreams {
   const owner: Partial<Record<UpstreamDialect, string>> = {};
   const unknown: string[] = [];
   for (const host of new Set([...(joining ? [joining] : []), ...tokenfoldRoutedHosts()])) {
-    if (hostCap(host)?.tokenfoldGateway) continue;
     const needs = readTokenfoldRoute(host).routed ? recordedUpstreams(host) : tokenfoldRouteUpstreams(host);
     if (!needs) {
       unknown.push(host);
@@ -972,16 +1009,12 @@ export function tokenfoldRestartConflict(
   // Gateway hosts name their upstream per request, so a proxy restart cannot strand their models.
   // omp also writes static routes in models files, so it strands like a durable-route host.
   const others = tokenfoldRoutedHosts(host).filter(
-    (id) => id !== host && (id === 'omp' || hostCap(id)?.tokenfoldGateway !== true),
+    (id) => id !== host,
   );
   if (others.length === 0) return null;
   return `${host}: the running Tokenfold forwards ${forwardsOf(live, mismatched)}; repointing it would break ${others.join(', ')}.`;
 }
 
-/** Check a gateway route before starting a shared proxy. */
-export function tokenfoldRoutePreflight(host: string): NativeRouteResult | null {
-  return hostCap(host)?.tokenfoldGateway ? { ok: false, detail: OMP_TOKENFOLD_DISABLED } : null;
-}
 
 /** Point one agent at the proxy, through whichever writer that agent's config needs. */
 export async function routeHostOn(host: string, proxyUrl: string = tokenfoldProxyUrl()): Promise<NativeRouteResult> {
@@ -993,8 +1026,6 @@ export async function routeHostOn(host: string, proxyUrl: string = tokenfoldProx
     }
     return routed;
   }
-  const gateway = tokenfoldRoutePreflight(host);
-  if (gateway) return gateway;
   // A provider the host keeps in its own catalog needs a block before the endpoint can move.
   const ensured = ensureAgentProviderRoute(host);
   if (!ensured.ok) return { ok: false, detail: ensured.detail };
@@ -1007,11 +1038,6 @@ export async function routeHostOff(host: string): Promise<NativeRouteResult> {
   if (host === 'codex') return unwrapCodexTokenfold();
   if (host === 'claude') return unwrapClaudeTokenfold();
   if (isNativeRouteHost(host)) return removeNativeRoute(host);
-  if (hostCap(host)?.tokenfoldGateway) {
-    return restoreOmpGateway(tokenfoldProxyPort())
-      ? { ok: true, detail: `${host}: gateway endpoint restored` }
-      : { ok: false, detail: `${host} has no Tersio route to put back` };
-  }
   return { ok: false, detail: `${host} has no Tersio route to put back` };
 }
 
@@ -1024,8 +1050,6 @@ export async function repairTokenfoldRoute(
   host: string,
   proxyUrl: string = tokenfoldProxyUrl(),
 ): Promise<NativeRouteResult> {
-  const gateway = tokenfoldRoutePreflight(host);
-  if (gateway) return gateway;
   const route = readTokenfoldRoute(host, proxyUrl);
   if (!route.measured) return { ok: false, detail: describeTokenfoldRoute(route) };
   if (route.routed) return { ok: true, detail: `${host} already reaches Tokenfold` };
@@ -1045,7 +1069,26 @@ export function removeNativeRoute(host: NativeRouteHost): NativeRouteResult {
   for (const record of records) {
     try {
       const text = readFileSync(record.file, 'utf8');
-      if (host === 'dsh') {
+      if (host === 'omp') {
+        const lines = text.split(/\r?\n/);
+        let inProvider = false;
+        let restored = false;
+        for (let i = 0; i < lines.length; i += 1) {
+          const line = lines[i]!;
+          const indent = line.length - line.trimStart().length;
+          if (indent === 2 && /^[^:\s][^:]*:\s*$/.test(line.trim())) {
+            inProvider = line.trim().slice(0, -1) === record.provider;
+            continue;
+          }
+          if (!inProvider || indent !== 4 || !line.trim().startsWith('baseUrl:')) continue;
+          const current = line.trim().slice('baseUrl:'.length).trim().replace(/^['"]|['"]$/g, '');
+          if (!sameProxyEndpoint(current, record.written)) continue;
+          lines[i] = (line.match(/^\s*/)?.[0] ?? '    ') + 'baseUrl: ' + record.original;
+          restored = true;
+          break;
+        }
+        if (restored) writeTextAtomic(record.file, lines.join(text.includes('\r\n') ? '\r\n' : '\n'));
+      } else if (host === 'dsh') {
         const block = dshProviders(text).find((entry) => entry.name === record.provider && entry.baseLine >= 0);
         if (!block) continue;
         if (!sameProxyEndpoint(block.baseUrl, record.written)) continue;

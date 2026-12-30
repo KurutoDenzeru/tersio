@@ -7,8 +7,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import {hostCap, type HostId, OMP_TOKENFOLD_DISABLED} from './host-caps.ts';
-import {tokenfoldHostGateway, isTokenfoldCompatibleApi} from './tokenfold-proxy.ts';
+import {hostCap, type HostId} from './host-caps.ts';
+import {isTokenfoldCompatibleApi} from './tokenfold-proxy.ts';
 import {piAgentDir, pigAgentDir} from './utils.ts';
 
 /** The endpoint an agent's own catalog records for a provider the agent keeps built in. */
@@ -153,7 +153,6 @@ export function agentProviderRoute(host: string): AgentProviderRoute | null {
  * `ok` with nothing to do, so the switch never invents an endpoint.
  */
 export function ensureAgentProviderRoute(host: string): AgentRouteResult {
-  if (tokenfoldHostGateway(host)) return { ok: false, detail: OMP_TOKENFOLD_DISABLED };
   const route = agentProviderRoute(host);
   if (!route) return { ok: true, detail: '' };
   if (route.configured) return { ok: true, detail: '' };

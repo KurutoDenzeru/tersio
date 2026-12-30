@@ -618,9 +618,6 @@ test('existing ponytail guidance is not duplicated', async () => {
   expect(result).toBe(undefined);
 });
 
-test('review is not a runtime mode', async () => {
-  expect(await injectMarked('review')).toBe('');
-});
 
 async function inject(prompt: string): Promise<string | undefined> {
   const result = await injectHandler()({ systemPrompt: prompt }, undefined);

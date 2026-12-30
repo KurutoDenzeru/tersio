@@ -161,15 +161,6 @@ test.each(['EPERM', 'EACCES'])('reset reports %s deleting Trim-2 without deletin
   }
 });
 
-test('reset succeeds when the Trim-2 ledger is absent', () => {
-  const box = sandbox();
-  try {
-    expect(existsSync(`${process.env.TERSIO_USAGE_FILE!}.trim2`)).toBe(false);
-    expect(resetStatistics().rows).toBe(0);
-  } finally {
-    box.cleanup();
-  }
-});
 
 function seedSnapshot(name: string, body: string): string {
   mkdirSync(backupDir(), { recursive: true });

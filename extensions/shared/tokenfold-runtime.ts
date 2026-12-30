@@ -159,10 +159,6 @@ export function tokenfoldBundlePresent(): boolean {
   return existsSync(path.join(tersioHome(), 'tokenfold', 'bundles'));
 }
 
-/** The proxy is a small native binary, so every supported machine fits it. */
-export function tokenfoldFitsMachine(): { fits: boolean; detail: string; totalMb: number | null } {
-  return { fits: true, detail: 'tokenfold is a native binary with no Python runtime', totalMb: null };
-}
 
 /** Pids of running tokenfold proxies, or null when the platform cannot be inspected. */
 export function inspectTokenfoldProxyPids(): number[] | null {
@@ -170,10 +166,6 @@ export function inspectTokenfoldProxyPids(): number[] | null {
   return pid === null ? [] : [pid];
 }
 
-/** The session bridge is retired with the Headroom gateway; tokenfold needs no per-session child. */
-export async function tersioBridgeOn(_port: number): Promise<boolean> {
-  return false;
-}
 
 let lock: Promise<unknown> = Promise.resolve();
 

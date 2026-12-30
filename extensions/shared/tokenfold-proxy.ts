@@ -123,10 +123,6 @@ export function tokenfoldHostDurable(host: string): boolean {
   return hostCap(host)?.tokenfoldDurable === true;
 }
 
-/** True when Tokenfold reaches the host through a session-scoped local gateway, so no provider line moves. */
-export function tokenfoldHostGateway(host: string): boolean {
-  return hostCap(host)?.tokenfoldGateway === true;
-}
 
 /** omp's agent state directory, honoring the relocation variable tokenfold's own helper reads. */
 export function ompAgentDir(): string {

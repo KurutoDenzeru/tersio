@@ -230,7 +230,8 @@ export function sessionsDirs(): string[] {
   dirs.push(path.join(codexHome(), 'sessions'));
   // Claude Code writes one JSONL per session under a per-project slug; CLAUDE_CONFIG_DIR may relocate it.
   dirs.push(path.join(claudeHome(), 'projects'));
-  const found = dirs.filter((dir) => fs.existsSync(dir));
+  // Pi and PiG can resolve to the same tree (PIG_USE_PI_DIRS=1), so one walk never reads a file twice.
+  const found = [...new Set(dirs.filter((dir) => fs.existsSync(dir)))];
   return found.length > 0 ? found : [dirs[0]];
 }
 

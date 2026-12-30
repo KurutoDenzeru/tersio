@@ -50,16 +50,9 @@ function booleanMode(value: string): 'on' | 'off' | null {
   return null;
 }
 
-/** OMP uses a session-only transport, not a durable route; unsupported traffic can bypass it. */
-export const OMP_SESSION_TOKENFOLD_NOTE =
-  'OMP Tokenfold uses a session-only transport for payload compression without replacing providers: OpenAI Completions and Responses, Anthropic Messages, Google Generative AI, Codex and OpenRouter; custom providers without payload events, discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it; response-dependent streaming features are limited; permanent OMP routes stay disabled, and existing routes may still send traffic';
 
-/** Configured defaults are not evidence that an OMP session enabled Tokenfold. */
-export function formatModesProfile(profile: Profile, host: HostId | null | undefined): string {
-  const formatted = formatProfile(profile);
-  return profile.tokenfoldDefault === 'on' && (!host || host === 'omp')
-    ? `${formatted}; configured default only, not current session state; ${OMP_SESSION_TOKENFOLD_NOTE}`
-    : formatted;
+export function formatModesProfile(profile: Parameters<typeof formatProfile>[0], _host: unknown): string {
+  return formatProfile(profile);
 }
 
 export async function runModes(argv: string[]): Promise<void> {

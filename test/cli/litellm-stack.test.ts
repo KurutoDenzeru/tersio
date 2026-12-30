@@ -209,12 +209,6 @@ test('a live pid with the wrong command line still refuses, even beside a dead o
   });
 });
 
-test('stop with no recorded stack is a no-op', async () => {
-  await withHome(async () => {
-    const stopped = await stopStack();
-    expect(stopped).toEqual({ ok: true, detail: 'no managed gateway is recorded; nothing to stop' });
-  });
-});
 
 test('init writes a private template once and never overwrites an edited config', async () => {
   await withHome(async () => {

@@ -76,7 +76,6 @@ describe('the MCP server protocol', () => {
     expect(codegraphDescription).toContain('symbol definitions');
     expect(codegraphDescription).toContain('exact paths or strings');
     const modesDescription = answer.result.tools.find((tool) => tool.name === 'tersio_modes')?.description;
-    expect(modesDescription).toContain('Tokenfold is session-only');
     expect(modesDescription).toContain('tersio://settings');
   });
 
@@ -89,8 +88,6 @@ describe('the MCP server protocol', () => {
       (resource) => resource.uri === 'tersio://settings',
     )?.description;
     expect(settingsDescription).toContain('not current session state');
-    expect(settingsDescription).toContain('OMP Tokenfold uses a session-only transport');
-    expect(settingsDescription).toContain('permanent OMP routes stay disabled');
     await handleMessage(call(21, 'resources/read', { uri: 'tersio://hosts' }), send);
     const read = sent[1] as { result: { contents: Array<{ mimeType: string; text: string }> } };
     expect(read.result.contents[0]?.mimeType).toBe('application/json');
@@ -257,7 +254,7 @@ describe('the MCP modes tool', () => {
     expect(error?.message).toContain('caveman must be one of');
   });
 
-  test('saves the OMP session gateway default while preserving shared defaults', async () => {
+  test('saves the OMP Tokenfold default while preserving shared defaults', async () => {
     await withHome(async (home) => {
       const dir = path.join(home, '.tersio');
       const file = path.join(dir, 'settings.json');
@@ -276,21 +273,14 @@ describe('the MCP modes tool', () => {
         expect(afterOn.tokenfoldDefault).toBe('off');
         expect(afterOn.hosts?.omp?.tokenfoldDefault).toBe('on');
         expect(afterOn.hosts?.pi?.tokenfoldDefault).toBe('on');
-        expect(accepted.text).toContain('session-only transport');
-        expect(accepted.text).toContain(
-          'discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it',
-        );
+
 
         const configured = await modes({ host: 'omp' });
         expect(configured.text).toContain('tokenfold=on');
-        expect(configured.text).toContain('session-only transport');
-        expect(configured.text).toContain('configured default only, not current session state');
-        expect(configured.text).toContain(
-          'discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it',
-        );
+
+
         const pi = await modes({ host: 'pi' });
         expect(pi.text).toContain('tokenfold=on');
-        expect(pi.text).not.toContain('session-only transport');
         expect((await modes({ host: 'omp', tokenfold: 'off' })).error).toBeUndefined();
         const afterOff = JSON.parse(readFileSync(file, 'utf8'));
         expect(afterOff.tokenfoldDefault).toBe('off');
@@ -299,14 +289,11 @@ describe('the MCP modes tool', () => {
 
         const shared = await modes({ tokenfold: 'on' });
         expect(shared.error).toBeUndefined();
-        expect(shared.text).toContain('session-only transport');
-        expect(shared.text).toContain('configured default only, not current session state');
-        expect(shared.text).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
+
+
         expect(JSON.parse(readFileSync(file, 'utf8')).tokenfoldDefault).toBe('on');
         const inherited = await modes({ host: 'omp' });
         expect(inherited.text).toContain('tokenfold=on');
-        expect(inherited.text).toContain('configured default only, not current session state');
-        expect(inherited.text).toContain('session-only transport');
       } finally {
         if (oldXdg === undefined) delete process.env.XDG_CONFIG_HOME;
         else process.env.XDG_CONFIG_HOME = oldXdg;

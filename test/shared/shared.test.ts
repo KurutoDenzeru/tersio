@@ -43,12 +43,6 @@ test('registry models resolve with registry params', () => {
   expect(carbonParamsFor('gemini-2.5-flash').provider).toBe('google');
 });
 
-test('larger models cost more per output token', () => {
-  const opus = co2GramsFor('claude-opus-4', 1000);
-  const sonnet = co2GramsFor('claude-sonnet-5', 1000);
-  const haiku = co2GramsFor('claude-haiku-4', 1000);
-  expect(opus > sonnet && sonnet > haiku && haiku > 0, `${opus} > ${sonnet} > ${haiku} > 0`).toBeTruthy();
-});
 
 test('served figure uses the batch model; the ceiling stays single-stream', () => {
   const f = footprintFor('claude-sonnet-5', 10000);

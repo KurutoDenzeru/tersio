@@ -8,19 +8,17 @@ import {
     tokenfoldProxyPort,
     tokenfoldProxyUrl,
     type TokenfoldUpstreams,
-    ompDashboardPort,
 } from '../extensions/shared/tokenfold-proxy.ts';
 import {describeTokenfoldRoute, readTokenfoldRoute} from '../extensions/shared/tokenfold-routing.ts';
 import {
     tokenfoldRestartConflict,
-    tokenfoldRoutePreflight,
     tokenfoldRouteUpstreams,
     routeHostOff,
     routeHostOn,
     routedTokenfoldUpstreams,
     type RoutedUpstreams,
 } from '../extensions/shared/tokenfold-routes.ts';
-import {liveTokenfoldUpstreams, tersioBridgeOn, tokenfoldRuntimeUp} from '../extensions/shared/tokenfold-runtime.ts';
+import {liveTokenfoldUpstreams, tokenfoldRuntimeUp} from '../extensions/shared/tokenfold-runtime.ts';
 import {readTokenfoldReport} from '../extensions/shared/agent-stats.ts';
 import {detectHosts} from './hosts.ts';
 import {codexPresent, resolveTokenfoldBinary, resolveHostBinary} from '../extensions/shared/utils.ts';
@@ -56,7 +54,7 @@ export async function handleTokenfoldRoutes(
       return true;
     }
     if (!ctx.spawnTokenfoldInstall()) {
-      ctx.json(res, 500, { ok: false, error: 'cannot start the install here — run: pip install "tokenfold-ai[all]"' });
+      ctx.json(res, 500, { ok: false, error: 'cannot start the install here — run /tokenfold on' });
       return true;
     }
     ctx.json(res, 202, { ok: true, pending: true });
@@ -121,9 +119,6 @@ export async function handleTokenfoldRoutes(
     // The port travels with the route list: one line states where agents point and where the
     // OMP session bridge answers. The bridge exists only while an OMP session runs, so its port
     // is reported only when something actually answers there.
-    const bridgePort = ompDashboardPort(tokenfoldProxyPort());
-    // Identity comes from the bridge's own header: a bare TCP answer proves only that something listens.
-    const bridgeUp = await tersioBridgeOn(bridgePort);
     // LiteLLM ownership is reported next to the route: policy always, liveness only when the
     // user enabled the managed stack (a probe to a stopped gateway buys nothing).
     const litellmSettings = litellmGatewaySettings();
@@ -142,7 +137,6 @@ export async function handleTokenfoldRoutes(
       ok: bin !== null,
       endpoint: tokenfoldProxyUrl(),
       port: tokenfoldProxyPort(),
-      sessionBridgePort: bridgeUp ? bridgePort : null,
       targets,
       litellm,
     });
@@ -178,11 +172,6 @@ export async function handleTokenfoldRoutes(
     }
     // A route points the agent at the proxy, so the proxy answers before the config is written.
     if (body.on !== false) {
-      const preflight = tokenfoldRoutePreflight(name);
-      if (preflight && !preflight.ok) {
-        ctx.json(res, 200, { ok: false, error: preflight.detail });
-        return true;
-      }
       // Tokenfold forwards each dialect to one upstream; a restart that would strand another routed agent is refused first.
       let wanted: TokenfoldUpstreams;
       let conflict: string | null;

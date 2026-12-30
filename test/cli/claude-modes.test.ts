@@ -79,7 +79,7 @@ describe('Claude mode output', () => {
   });
 });
 
-test('OMP tokenfold activation saves the session gateway default and warns about fallback coverage', async () => {
+test('OMP tokenfold activation saves the host default and leaves other hosts alone', async () => {
   await withHome(async (home) => {
     const dir = path.join(home, '.tersio');
     const file = path.join(dir, 'settings.json');
@@ -106,17 +106,12 @@ test('OMP tokenfold activation saves the session gateway default and warns about
       expect(afterOn.tokenfoldDefault).toBe('off');
       expect(afterOn.hosts?.omp?.tokenfoldDefault).toBe('on');
       expect(afterOn.hosts?.pi?.tokenfoldDefault).toBe('on');
-      expect(lines.at(-1)).toContain('session-only transport');
-      expect(lines.at(-1)).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
 
       process.exitCode = 0;
       await runModes(['tokenfold', 'status', '--host', 'omp']);
       expect(lines.at(-1)).toContain('tokenfold=on');
-      expect(lines.at(-1)).toContain('session-only transport');
-      expect(lines.at(-1)).toContain('configured default only, not current session state');
       await runModes(['tokenfold', 'status', '--host', 'pi']);
       expect(lines.at(-1)).toContain('tokenfold=on');
-      expect(lines.at(-1)).not.toContain('session-only transport');
       await runModes(['tokenfold', 'off', '--host', 'omp']);
       const afterOff = JSON.parse(readFileSync(file, 'utf8'));
       expect(afterOff.tokenfoldDefault).toBe('off');
@@ -126,13 +121,8 @@ test('OMP tokenfold activation saves the session gateway default and warns about
       await runModes(['tokenfold', 'on']);
       expect(process.exitCode).toBe(0);
       expect(JSON.parse(readFileSync(file, 'utf8')).tokenfoldDefault).toBe('on');
-      expect(lines.at(-1)).toContain('session-only transport');
-      expect(lines.at(-1)).toContain('configured default only, not current session state');
-      expect(lines.at(-1)).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
       await runModes(['tokenfold', 'status', '--host', 'omp']);
       expect(lines.at(-1)).toContain('tokenfold=on');
-      expect(lines.at(-1)).toContain('configured default only, not current session state');
-      expect(lines.at(-1)).toContain('session-only transport');
     } finally {
       console.log = oldLog;
       console.error = oldError;

@@ -9,9 +9,6 @@ import {claudeMcpConfigured} from './claude-state.ts';
 
 export type HostId = 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh' | 'codex' | 'claude';
 
-export const OMP_TOKENFOLD_DISABLED =
-  'Tokenfold for OMP runs through the session path; its models.yml route stays disabled because the upstream cannot be verified before sending';
-
 type McpShape = 'mcpServers' | 'mcp' | 'plugin';
 
 export interface HostCap {
@@ -36,8 +33,6 @@ export interface HostCap {
   tokenfold: boolean;
   /** The Tokenfold route is written to this host's config and survives a restart. */
   tokenfoldDurable?: boolean;
-  /** Tokenfold reaches this host through a local gateway, so its provider line moves too. */
-  tokenfoldGateway?: boolean;
   /** Trim-2 trims tool results on this host, so it saves its own per-host default. */
   trim2?: boolean;
 }
@@ -92,7 +87,6 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     tokenfold: true,
     tokenfoldDurable: true,
     trim2: true,
-    tokenfoldGateway: true,
   },
   pi: {
     id: 'pi',
