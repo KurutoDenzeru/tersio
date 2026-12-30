@@ -417,7 +417,7 @@ test('install --host pi writes the pi tree and no OMP files', () => {
     expect(result.status, result.stderr).toBe(0);
     // pi auto-discovers <agent-dir>/extensions, so the tree is the install.
     expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pi[\\/]agent[\\/]extensions[\\/]caveman[\\/]index\.ts/);
-    expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pi[\\/]agent[\\/]extensions[\\/]pstack[\\/]rule\.md/);
+    expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pi[\\/]agent[\\/]extensions[\\/]caveman[\\/]rule\.md/);
     expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pi[\\/]agent[\\/]extensions[\\/]rtk[\\/]session\.ts/);
     // pi reaches rtk/ only through this manifest: without it both files stay dead on disk.
     expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pi[\\/]agent[\\/]extensions[\\/]rtk[\\/]package\.json/);
@@ -438,7 +438,7 @@ test('install --host pig writes the pig tree and no OMP files', () => {
     const result = run(home, ['install', '--host', 'pig', '--dry-run', '--verbose']);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pig[\\/]agent[\\/]extensions[\\/]caveman[\\/]index\.ts/);
-    expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pig[\\/]agent[\\/]extensions[\\/]pstack[\\/]rule\.md/);
+    expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pig[\\/]agent[\\/]extensions[\\/]caveman[\\/]rule\.md/);
     expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pig[\\/]agent[\\/]extensions[\\/]rtk[\\/]session\.ts/);
     expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pig[\\/]agent[\\/]extensions[\\/]rtk[\\/]package\.json/);
     expect(result.stdout).toMatch(
@@ -588,7 +588,7 @@ test('install --host opencode writes the plugin tree and registers it', () => {
       /\[dry-run\] would write .*\.config[\\/]opencode[\\/]plugins[\\/]tersio[\\/]combo[\\/]index\.ts/,
     );
     expect(result.stdout).toMatch(
-      /\[dry-run\] would write .*\.config[\\/]opencode[\\/]plugins[\\/]tersio[\\/]pstack[\\/]rule\.md/,
+      /\[dry-run\] would write .*\.config[\\/]opencode[\\/]plugins[\\/]tersio[\\/]caveman[\\/]rule\.md/,
     );
     expect(result.stdout, 'OMP extension tree must stay untouched').not.toMatch(/\.omp[\\/]agent[\\/]extensions/);
     expect(result.stdout, 'pi tree must stay untouched').not.toMatch(/\.pi[\\/]agent[\\/]extensions/);
@@ -647,7 +647,7 @@ test('uninstall --host pi clears the pi tree, the package, and the shared defaul
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/\[dry-run\] would run: pi remove npm:@krtclcdy\/tersio/);
     expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.pi[\\/]agent[\\/]extensions[\\/]caveman\b/);
-    expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.pi[\\/]agent[\\/]extensions[\\/]pstack\b/);
+    expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.pi[\\/]agent[\\/]extensions[\\/]caveman\b/);
     expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.tersio[\\/]settings\.json/);
     expect(result.stdout, 'OMP targets stay out of a pi uninstall').not.toMatch(/\.omp[\\/]agent[\\/]extensions/);
     // Ponytail now lives in a local package dir we wrote, not in pi's skills dir.
@@ -668,7 +668,7 @@ test('uninstall --host pig clears the pig tree, the package, and the shared defa
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/\[dry-run\] would run: pig remove npm:@krtclcdy\/tersio/);
     expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.pig[\\/]agent[\\/]extensions[\\/]caveman\b/);
-    expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.pig[\\/]agent[\\/]extensions[\\/]pstack\b/);
+    expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.pig[\\/]agent[\\/]extensions[\\/]caveman\b/);
     expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.tersio[\\/]settings\.json/);
     expect(result.stdout, 'OMP targets stay out of a pig uninstall').not.toMatch(/\.omp[\\/]agent[\\/]extensions/);
     expect(result.stdout).toMatch(/\[dry-run\] would run: pig remove npm:@dietrichgebert\/ponytail/);
@@ -725,22 +725,22 @@ test('uninstall --host opencode removes the plugin entries it wrote', () => {
   }
 });
 
-test.skipIf(process.platform === 'win32')('uninstall never asks headroom to unwrap a route', () => {
+test.skipIf(process.platform === 'win32')('uninstall never asks tokenfold to unwrap a route', () => {
   const home = tempHome();
   try {
     const dir = path.join(home, '.config', 'opencode', 'plugins', 'tersio');
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'server.ts'), '// stale', 'utf8');
     writeFileSync(path.join(home, '.config', 'opencode', 'opencode.json'), JSON.stringify({ plugins: [dir] }), 'utf8');
-    const log = path.join(home, 'headroom.log');
+    const log = path.join(home, 'tokenfold.log');
     const binDir = path.join(home, 'empty-bin');
     mkdirSync(binDir, { recursive: true });
-    const bin = path.join(binDir, 'headroom');
+    const bin = path.join(binDir, 'tokenfold');
     writeFileSync(bin, `#!/bin/sh\necho "$@" >> "${log}"\n`, 'utf8');
     chmodSync(bin, 0o755);
     const result = run(home, ['uninstall', '--host', 'opencode', '--yes']);
     expect(result.status, result.stderr).toBe(0);
-    // Every endpoint Tersio wrote is one Tersio puts back; headroom is never asked to remove one.
+    // Every endpoint Tersio wrote is one Tersio puts back; tokenfold is never asked to remove one.
     const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
     expect(calls).not.toContain('unwrap');
     expect(result.stdout).not.toMatch(/unwrap/i);
@@ -1505,7 +1505,7 @@ test.skipIf(!hasBun())('an invalid OMP profile leaves help and other hosts usabl
     const help = runCli('--help');
     expect(help.status, help.stderr).toBe(0);
     expect(help.stdout).toContain('Usage:');
-    const pi = runCli('install', '--host', 'pi', '--dry-run', '--yes', '--headroom-default', 'off');
+    const pi = runCli('install', '--host', 'pi', '--dry-run', '--yes', '--tokenfold-default', 'off');
     expect(pi.status, pi.stderr).toBe(0);
     const omp = runCli('install', '--host', 'omp', '--dry-run', '--yes');
     expect(omp.status).not.toBe(0);

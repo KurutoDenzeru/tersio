@@ -1,4 +1,4 @@
-// One table of what each agent host supports. Install, MCP, RTK, and Headroom read this
+// One table of what each agent host supports. Install, MCP, RTK, and Tokenfold read this
 // instead of repeating the same host conditionals.
 
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
@@ -9,8 +9,8 @@ import {claudeMcpConfigured} from './claude-state.ts';
 
 export type HostId = 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh' | 'codex' | 'claude';
 
-export const OMP_HEADROOM_DISABLED =
-  'Headroom is disabled for OMP models.yml routing because its upstream cannot be verified before sending; use the Headroom session gateway instead';
+export const OMP_TOKENFOLD_DISABLED =
+  'Tokenfold is disabled for OMP models.yml routing because its upstream cannot be verified before sending; use the Tokenfold session gateway instead';
 
 type McpShape = 'mcpServers' | 'mcp' | 'plugin';
 
@@ -32,12 +32,12 @@ export interface HostCap {
   rtkPlugin?: boolean;
   /** rtk has no agent for this host, so copy the named host's hook. */
   rtkCopyFrom?: HostId;
-  /** Headroom can route this host when its provider endpoint points at the proxy. */
-  headroom: boolean;
-  /** The Headroom route is written to this host's config and survives a restart. */
-  headroomDurable?: boolean;
-  /** Headroom reaches this host through a local gateway, so its provider line moves too. */
-  headroomGateway?: boolean;
+  /** Tokenfold can route this host when its provider endpoint points at the proxy. */
+  tokenfold: boolean;
+  /** The Tokenfold route is written to this host's config and survives a restart. */
+  tokenfoldDurable?: boolean;
+  /** Tokenfold reaches this host through a local gateway, so its provider line moves too. */
+  tokenfoldGateway?: boolean;
   /** Trim-2 trims tool results on this host, so it saves its own per-host default. */
   trim2?: boolean;
 }
@@ -89,10 +89,10 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     },
     rtkAgent: null,
     rtkPlugin: true,
-    headroom: true,
-    headroomDurable: true,
+    tokenfold: true,
+    tokenfoldDurable: true,
     trim2: true,
-    headroomGateway: true,
+    tokenfoldGateway: true,
   },
   pi: {
     id: 'pi',
@@ -103,7 +103,7 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     mcp: 'mcpServers',
     mcpFile: () => path.join(piAgentDir(), 'mcp.json'),
     rtkAgent: 'pi',
-    headroom: true,
+    tokenfold: true,
     trim2: true,
   },
   opencode: {
@@ -116,8 +116,8 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     mcpFile: opencodeConfig,
     rtkAgent: null,
     rtkPlugin: true,
-    headroom: true,
-    headroomDurable: true,
+    tokenfold: true,
+    tokenfoldDurable: true,
     trim2: true,
   },
   pig: {
@@ -130,7 +130,7 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     mcpFile: () => path.join(pigAgentDir(), 'mcp.json'),
     rtkAgent: 'pi',
     rtkCopyFrom: 'pi',
-    headroom: true,
+    tokenfold: true,
     trim2: true,
   },
   dsh: {
@@ -143,7 +143,7 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     mcpFile: () => null,
     mcpBundle: dshBundleMounted,
     rtkAgent: null,
-    headroom: true,
+    tokenfold: true,
     trim2: true,
   },
   codex: {
@@ -156,8 +156,8 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     mcpFile: () => null,
     mcpBundle: codexPluginInstalled,
     rtkAgent: null,
-    headroom: true,
-    headroomDurable: true,
+    tokenfold: true,
+    tokenfoldDurable: true,
   },
   claude: {
     id: 'claude',
@@ -171,9 +171,9 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     mcpBundle: claudeMcpConfigured,
     // rtk's own Claude hook rewrites Bash tool calls; `rtk init -g --agent claude` binds it.
     rtkAgent: 'claude',
-    // Headroom's own `init claude` writes the durable hooks and provider routing.
-    headroom: true,
-    headroomDurable: true,
+    // Tokenfold's own `init claude` writes the durable hooks and provider routing.
+    tokenfold: true,
+    tokenfoldDurable: true,
   },
 };
 

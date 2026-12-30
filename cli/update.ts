@@ -22,12 +22,12 @@ import {
   CAVEMAN_RAW,
   cavemanRelease,
   findPackageRoot,
-  HEADROOM_RELEASE_API,
+  TOKENFOLD_RELEASE_API,
   httpsGet,
   normalizeRtkVersion,
   ompPluginsDir,
   readTextIfExists,
-  resolveHeadroomBinary,
+  resolveTokenfoldBinary,
   resolveRtkBinary,
   RTK_RELEASE_API,
   sha256Hex,
@@ -224,7 +224,7 @@ interface UpdatePlan {
   cliSource: 'npm' | 'github' | null;
   npm: string | null;
   rtk: [string | null, string | null];
-  headroom: [string | null, string | null];
+  tokenfold: [string | null, string | null];
   codegraph: [string | null, string | null];
   ruleLocal: string | null;
   // The rule bodies at the newest release; the tag names them, the hashes only decide staleness.
@@ -234,10 +234,10 @@ interface UpdatePlan {
   ponytail: string | null;
 }
 
-/** `headroom, version 0.42.0` and its release tags `v0.42.0` read the same version. */
-function normalizeHeadroom(value: string | undefined): string | null {
+/** `tokenfold, version 0.42.0` and its release tags `v0.42.0` read the same version. */
+function normalizeTokenfold(value: string | undefined): string | null {
   const normalized = String(value ?? '')
-    .replace(/^headroom,\s*version\s*/i, '')
+    .replace(/^tokenfold,\s*version\s*/i, '')
     .replace(/^v/i, '')
     .trim();
   return normalized || null;
@@ -266,10 +266,10 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
     ? path.join(pluginsDir, 'node_modules', '@krtclcdy', 'tersio', 'extensions', 'ponytail', 'package.json')
     : null;
   const controller = new AbortController();
-  const headroomBin = resolveHeadroomBinary();
+  const tokenfoldBin = resolveTokenfoldBinary();
   // Probed beside the other add-ons; a missing or older bundle can be installed into Tersio's own cache.
   const codegraphLatest = settle(fetchLatestVersion(CODEGRAPH_NPM_LATEST, 'version'), 1500);
-  const [rtkLocal, rtkRelease, headroomLocal, headroomRelease, ruleLocal, ruleRemote, ponytailLocalText] =
+  const [rtkLocal, rtkRelease, tokenfoldLocal, tokenfoldRelease, ruleLocal, ruleRemote, ponytailLocalText] =
     await Promise.all([
       settle(
         rtkBin
@@ -282,17 +282,17 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
       // `TERSIO_RTK_URL` points this at a stub, the same seam the update check and the doctor row use.
       settle(fetchLatestVersion(process.env.TERSIO_RTK_URL || RTK_RELEASE_API, 'tag_name'), 1500),
       settle(
-        headroomBin
-          ? execP(headroomBin, ['--version'], { timeout: 5000 }).then(
-              (r) => normalizeHeadroom(r.stdout.trim() || r.stderr.trim()) || null,
+        tokenfoldBin
+          ? execP(tokenfoldBin, ['--version'], { timeout: 5000 }).then(
+              (r) => normalizeTokenfold(r.stdout.trim() || r.stderr.trim()) || null,
             )
           : Promise.resolve(null),
         6000,
       ),
       settle(
-        httpsGet(HEADROOM_RELEASE_API, { signal: controller.signal }).then((text) => {
+        httpsGet(TOKENFOLD_RELEASE_API, { signal: controller.signal }).then((text) => {
           try {
-            return normalizeHeadroom((JSON.parse(text) as { tag_name?: string }).tag_name) || null;
+            return normalizeTokenfold((JSON.parse(text) as { tag_name?: string }).tag_name) || null;
           } catch {
             return null;
           }
@@ -317,7 +317,7 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
     cliSource: release?.source ?? null,
     npm: release?.npm ?? null,
     rtk: [rtkLocal, rtkRelease],
-    headroom: [headroomLocal, headroomRelease],
+    tokenfold: [tokenfoldLocal, tokenfoldRelease],
     codegraph: [installedCodegraphVersion(), await codegraphLatest],
     ruleLocal,
     rule: ruleRemote,
@@ -349,7 +349,7 @@ function planLines(plan: UpdatePlan): { stale: string[]; status: string[] } {
   if (rtkNow && rtkNew && rtkNow !== rtkNew)
     status.push(`RTK binary: ${rtkNow}; ${rtkNew} is out — rtk updates itself`);
   else push('RTK binary', rtkNow, rtkNew);
-  push('Headroom binary', plan.headroom[0], plan.headroom[1]);
+  push('Tokenfold binary', plan.tokenfold[0], plan.tokenfold[1]);
   const [codegraphNow, codegraphNew] = plan.codegraph;
   if (!codegraphNow) status.push('CodeGraph bundle: not installed');
   else if (codegraphNew && newerThan(codegraphNew, codegraphNow))
@@ -610,3 +610,116 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
   return graphOk;
 }
 export { checkForUpdate, newerThan, runLatestUpdate };
+
+/** Refresh the selected binaries: Tersio owns tokenfold and codegraph bundles; rtk, caveman, and ponytail update through their own paths. */
+export async function updateSelectedBinaries(names: readonly string[]): Promise<boolean> {
+  let ok = true;
+  for (const raw of names) {
+    const name = raw.trim().toLowerCase();
+    if (name === 'tokenfold') {
+      try {
+        const { installTokenfoldBundle } = await import('../extensions/tokenfold/install.ts');
+        const version = await installTokenfoldBundle();
+        console.log(`Tokenfold bundle ${version} installed`);
+      } catch (error) {
+        ok = false;
+        console.error(`[fail] Tokenfold: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else if (name === 'codegraph') {
+      try {
+        await disableCodeGraphTelemetry();
+        const version = await installCodeGraphBundle();
+        await linkCodeGraphCli();
+        console.log(`CodeGraph runtime ${version} installed`);
+      } catch (error) {
+        ok = false;
+        console.error(`[fail] CodeGraph: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else if (name === 'rtk') {
+      console.log('RTK binary: rtk updates itself with its own installer; Tersio only binds it.');
+    } else if (name === 'caveman') {
+      console.log('Caveman rule: refresh it per agent with tersio update --host <agent>.');
+    } else if (name === 'ponytail') {
+      try {
+        const version = await updatePonytail();
+        console.log(`Ponytail ${version} installed`);
+      } catch (error) {
+        ok = false;
+        console.error(`[fail] Ponytail: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else {
+      ok = false;
+      console.error(`[fail] unknown binary: ${raw}`);
+    }
+  }
+  return ok;
+}
+
+/** Current and newest version per binary, so the interactive picker can show what is stale. */
+export async function binaryUpdateStatus(): Promise<Array<{ name: string; current: string | null; latest: string | null; stale: boolean }>> {
+  const release = await latestRelease();
+  const plan = await probeUpdatePlan(release);
+  const stale = (now: string | null, next: string | null): boolean =>
+    Boolean(now && next && newerThan(next, now));
+  return [
+    { name: 'tokenfold', current: plan.tokenfold[0], latest: plan.tokenfold[1], stale: stale(plan.tokenfold[0], plan.tokenfold[1]) },
+    { name: 'codegraph', current: plan.codegraph[0], latest: plan.codegraph[1], stale: stale(plan.codegraph[0], plan.codegraph[1]) },
+    { name: 'rtk', current: plan.rtk[0], latest: plan.rtk[1], stale: stale(plan.rtk[0], plan.rtk[1]) },
+    { name: 'caveman', current: plan.ruleLocal ? plan.rule?.tag ?? CAVEMAN_PIN : null, latest: plan.rule?.tag ?? null, stale: Boolean(plan.ruleLocal && plan.rule && plan.ruleLocal !== plan.rule.hashes) },
+    { name: 'ponytail', current: plan.ponytail, latest: plan.ponytail, stale: !plan.ponytail },
+  ];
+}
+
+/** Fetch the newest @dietrichgebert/ponytail package and copy its files over the vendored copy, keeping Tersio's TypeScript forks. */
+export async function updatePonytail(): Promise<string> {
+  const { promises: fsp } = await import('node:fs');
+  const os = await import('node:os');
+  const { execFile: execFileCb } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const execFile = promisify(execFileCb);
+  const metaRes = await fetch('https://registry.npmjs.org/@dietrichgebert/ponytail/latest');
+  if (!metaRes.ok) throw new Error(`npm registry answered ${metaRes.status}`);
+  const meta = (await metaRes.json()) as { version?: string; dist?: { tarball?: string } };
+  const version = meta.version;
+  const tarball = meta.dist?.tarball;
+  if (!version || !tarball) throw new Error('npm metadata has no version or tarball');
+  const bytes = Buffer.from(await (await fetch(tarball)).arrayBuffer());
+  const stage = await fsp.mkdtemp(path.join(os.tmpdir(), 'tersio-ponytail-'));
+  try {
+    const archive = path.join(stage, 'pkg.tgz');
+    await fsp.writeFile(archive, bytes);
+    await execFile('tar', ['-xzf', archive, '-C', stage]);
+    const pkgRoot = path.join(stage, 'package');
+    const target = path.join(findPackageRoot(path.dirname(process.argv[1] ?? '.')), 'extensions', 'ponytail');
+    const keepLocal = new Set(['package.json', 'hooks/ponytail-config.ts', 'hooks/ponytail-instructions.ts', 'pi-extension/index.ts']);
+    const forkUpstream = new Set(['hooks/ponytail-config.js', 'hooks/ponytail-instructions.js', 'pi-extension/index.js']);
+    const copy = async (dir: string, rel: string): Promise<void> => {
+      for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
+        if (entry.name === '.DS_Store' || entry.name === '.git') continue;
+        const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+        const child = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await copy(child, childRel);
+          continue;
+        }
+        if (keepLocal.has(childRel) || forkUpstream.has(childRel)) continue;
+        const out = path.join(target, ...childRel.split('/'));
+        await fsp.mkdir(path.dirname(out), { recursive: true });
+        await fsp.copyFile(child, out);
+      }
+    };
+    await copy(pkgRoot, '');
+    const pkgFile = path.join(target, 'package.json');
+    try {
+      const pkg = JSON.parse(await fsp.readFile(pkgFile, 'utf8')) as Record<string, unknown>;
+      pkg.version = version;
+      await fsp.writeFile(pkgFile, `${JSON.stringify(pkg, null, 2)}
+`);
+    } catch {
+      /* a missing manifest still leaves the copied files */
+    }
+    return version;
+  } finally {
+    await fsp.rm(stage, { recursive: true, force: true });
+  }
+}

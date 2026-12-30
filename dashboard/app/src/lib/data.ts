@@ -2,7 +2,7 @@
 import {useCallback, useEffect, useRef, useState} from "react"
 import {FX_SNAPSHOT, fxMoney, isCurrencyCode} from "./format"
 import type {
-    AgentHeadroom,
+    AgentTokenfold,
     AgentSessionTrace,
     AgentStats,
     AgentView,
@@ -16,7 +16,7 @@ export type {
   AgentCostMix,
   AgentErrorGroup,
   AgentErrorModelRow,
-  AgentHeadroom,
+  AgentTokenfold,
   AgentHour,
   AgentModelPerformancePoint,
   AgentOverall,
@@ -267,13 +267,13 @@ export async function postPipelinePositions(positions: Record<string, unknown>):
   return (await apiJson<{ ok?: boolean }>("/api/pipeline/positions", { positions }))?.ok === true
 }
 
-/** One agent Tersio can point at the local headroom proxy. */
-export interface HeadroomRouteTarget {
+/** One agent Tersio can point at the local tokenfold proxy. */
+export interface TokenfoldRouteTarget {
   name: string
   label: string
   /** True when the route points the agent's provider endpoint at the proxy. */
   routed: boolean
-  /** True when the agent keeps its providers in headroom's own block, which headroom's writer edits. */
+  /** True when the agent keeps its providers in tokenfold's own block, which tokenfold's writer edits. */
   durable: boolean
   /** The measured route, shown on the row. */
   detail?: string
@@ -283,8 +283,8 @@ export interface HeadroomRouteTarget {
   agentPresent?: boolean
 }
 
-export interface HeadroomRouteState {
-  targets: Array<HeadroomRouteTarget>
+export interface TokenfoldRouteState {
+  targets: Array<TokenfoldRouteTarget>
   endpoint?: string
   /** The port every routed agent points at. */
   port?: number
@@ -302,14 +302,14 @@ export interface LitellmCompressionState {
   compressorUp: boolean | null
 }
 
-export async function fetchRoutes(): Promise<HeadroomRouteState | null> {
+export async function fetchRoutes(): Promise<TokenfoldRouteState | null> {
   const body = await apiJson<{
-    targets?: Array<HeadroomRouteTarget>
+    targets?: Array<TokenfoldRouteTarget>
     endpoint?: string
     port?: number
     sessionBridgePort?: number | null
     litellm?: LitellmCompressionState
-  }>("/api/headroom/route")
+  }>("/api/tokenfold/route")
   return body?.targets
     ? {
         targets: body.targets,
@@ -321,22 +321,22 @@ export async function fetchRoutes(): Promise<HeadroomRouteState | null> {
     : null
 }
 
-/** The Tools page reads Headroom's ledger after its usage rows, so a slow CLI never holds the table. */
-export async function fetchHeadroomGain(): Promise<AgentHeadroom | null> {
-  const baked = snap()?.headroom
+/** The Tools page reads Tokenfold's ledger after its usage rows, so a slow CLI never holds the table. */
+export async function fetchTokenfoldGain(): Promise<AgentTokenfold | null> {
+  const baked = snap()?.tokenfold
   if (baked) return baked
   if (isFileExport()) return null
-  const body = await apiJson<{ headroom?: AgentHeadroom }>("/api/headroom/gain")
-  return body?.headroom ?? null
+  const body = await apiJson<{ tokenfold?: AgentTokenfold }>("/api/tokenfold/gain")
+  return body?.tokenfold ?? null
 }
 
-/** Starts headroom's own runtime; a route is useless while the proxy is down. */
-export async function postHeadroomRuntime(): Promise<{
+/** Starts tokenfold's own runtime; a route is useless while the proxy is down. */
+export async function postTokenfoldRuntime(): Promise<{
   ok: boolean
   detail?: string
   error?: string
 } | null> {
-  return apiJson("/api/headroom/runtime", {})
+  return apiJson("/api/tokenfold/runtime", {})
 }
 
 /** Points one agent at the proxy, or puts its old endpoint back. */
@@ -344,7 +344,7 @@ export async function postRoute(
   name: string,
   on: boolean,
 ): Promise<{ ok: boolean; detail: string; error?: string } | null> {
-  return apiJson("/api/headroom/route", { name, on })
+  return apiJson("/api/tokenfold/route", { name, on })
 }
 export interface CodeGraphStatusData {
   root?: string
@@ -398,7 +398,7 @@ export interface VendorRow {
 }
 
 /** Refreshes the scorecard and returns the row for one vendor tool. */
-export async function checkVendor(tool: "Headroom" | "RTK"): Promise<VendorRow | null> {
+export async function checkVendor(tool: "Tokenfold" | "RTK"): Promise<VendorRow | null> {
   try {
     const check = await fetch("/api/upstream/check", {
       method: "POST",
@@ -417,17 +417,17 @@ export async function checkVendor(tool: "Headroom" | "RTK"): Promise<VendorRow |
 
 /** The vendor footer's actions: update in the background, or remove the binary. */
 export async function postVendorAction(
-  tool: "headroom" | "rtk",
+  tool: "tokenfold" | "rtk",
   action: "update" | "uninstall",
 ): Promise<{ ok: boolean; detail: string; error?: string } | null> {
   return apiJson(`/api/vendor/${action}`, { tool })
 }
 
-export async function installHeadroom(
+export async function installTokenfold(
   budgetMs = 180_000,
 ): Promise<{ present: boolean; error: string | null }> {
   try {
-    const start = (await fetch("/api/headroom/install", { method: "POST" }).then((r) =>
+    const start = (await fetch("/api/tokenfold/install", { method: "POST" }).then((r) =>
       r.json(),
     )) as { ok?: boolean; present?: boolean; error?: string } | null
     if (start?.present) return { present: true, error: null }
@@ -436,7 +436,7 @@ export async function installHeadroom(
     const started = Date.now()
     for (;;) {
       await new Promise((resolve) => setTimeout(resolve, 3000))
-      const job = (await fetch("/api/headroom/install")
+      const job = (await fetch("/api/tokenfold/install")
         .then((r) => r.json())
         .catch(() => null)) as {
         present?: boolean
@@ -449,7 +449,7 @@ export async function installHeadroom(
       if (Date.now() - started > budgetMs)
         return {
           present: false,
-          error: "the install is still running — check ~/.tersio/headroom-install.log",
+          error: "the install is still running — check ~/.tersio/tokenfold-install.log",
         }
     }
   } catch {
@@ -492,9 +492,9 @@ export interface HealthReport {
   dshDir: string | null
   provider: string | null
   rtk: { present: boolean; version: string | null; path: string }
-  headroom: { present: boolean; version: string | null; path: string }
+  tokenfold: { present: boolean; version: string | null; path: string }
   /** The versions this build's own tree pins for the Tersio-forked modes; pstack has no upstream version. */
-  modes: { caveman: string | null; ponytail: string | null; pstack: string | null }
+  modes: { caveman: string | null; ponytail: string | null }
   /** Each mode's shipped version against the newest upstream the last check saw; null when unknown. */
   modeVersions?: Record<
     string,
@@ -527,7 +527,7 @@ interface TersioSnap {
   /** Display currency baked by --currency or the stored default. */
   currency?: string
   agent?: AgentStats
-  headroom?: AgentHeadroom
+  tokenfold?: AgentTokenfold
   health?: HealthReport
   doctor?: DoctorReport
 }

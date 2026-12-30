@@ -1,4 +1,4 @@
-// Version-only upstream sources (RTK, Headroom): the local binary is the fact, the release feed is
+// Version-only upstream sources (RTK, Tokenfold): the local binary is the fact, the release feed is
 // the drift. One adapter serves both so the scorecard does not duplicate the same shape twice.
 
 import { execFileSync } from 'node:child_process';
@@ -23,7 +23,7 @@ export interface BinarySourceSpec {
   /** Absent when the version is read from files instead of run, the way `--version` reports it. */
   bin?: () => string | null;
   normalize: (value: string | undefined) => string;
-  /** An absent binary is a gap (RTK) or the user's choice (Headroom). */
+  /** An absent binary is a gap (RTK) or the user's choice (Tokenfold). */
   gapWhenMissing: boolean;
   /** The version without running a binary, for an add-on that lives as files (CodeGraph's bundle). */
   localVersion?: () => string | null;

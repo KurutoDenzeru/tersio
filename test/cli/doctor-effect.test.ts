@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { duplicateRtkHook, headroomEffect } from '../../cli/doctor.ts';
+import { duplicateRtkHook, tokenfoldEffect } from '../../cli/doctor.ts';
 
 const SENTINEL = 'FATAL checkout failed order=8841';
 const servers: Server[] = [];
@@ -20,7 +20,7 @@ afterEach(() => {
 /** What each stub proxy was asked, so a probe that moved to another method or path cannot pass by accident. */
 const seen: { method?: string; url?: string; body: string }[] = [];
 
-/** A loopback stand-in for headroom's /v1/compress that answers with `reply`; any other request is a 404. */
+/** A loopback stand-in for tokenfold's /v1/compress that answers with `reply`; any other request is a 404. */
 async function proxy(status: number, reply: unknown): Promise<string> {
   const server = createServer((req, res) => {
     let body = '';
@@ -48,9 +48,9 @@ const answer = (before: number, after: number, text: string, transforms: string[
   transforms_applied: transforms,
 });
 
-test('headroom-effect passes when tokens drop and the sentinel line survives', async () => {
+test('tokenfold-effect passes when tokens drop and the sentinel line survives', async () => {
   const url = await proxy(200, answer(1000, 300, `kept\n${SENTINEL}`));
-  const result = await headroomEffect(url);
+  const result = await tokenfoldEffect(url);
   expect(result.kind).toBe('ok');
   expect(result).toMatchObject({ detail: expect.stringContaining('tokens 1000->300') });
   // The probe posts the log payload, with its FATAL line, to the compress route and nothing else.
@@ -59,29 +59,29 @@ test('headroom-effect passes when tokens drop and the sentinel line survives', a
   expect(JSON.parse(seen[0]!.body).messages[0].content).toContain(SENTINEL);
 });
 
-test('headroom-effect fails when tokens drop but no transform is reported', async () => {
+test('tokenfold-effect fails when tokens drop but no transform is reported', async () => {
   const url = await proxy(200, answer(1000, 300, `kept\n${SENTINEL}`, []));
-  expect(await headroomEffect(url)).toMatchObject({ kind: 'fail', detail: expect.stringContaining('no transform') });
+  expect(await tokenfoldEffect(url)).toMatchObject({ kind: 'fail', detail: expect.stringContaining('no transform') });
 });
 
-test('headroom-effect fails when the proxy did not shrink the payload', async () => {
+test('tokenfold-effect fails when the proxy did not shrink the payload', async () => {
   const url = await proxy(200, answer(1000, 1000, SENTINEL));
-  expect(await headroomEffect(url)).toMatchObject({ kind: 'fail', detail: expect.stringContaining('no drop') });
+  expect(await tokenfoldEffect(url)).toMatchObject({ kind: 'fail', detail: expect.stringContaining('no drop') });
 });
 
-test('headroom-effect fails when compression dropped the sentinel line', async () => {
+test('tokenfold-effect fails when compression dropped the sentinel line', async () => {
   const url = await proxy(200, answer(1000, 300, 'summary only'));
-  expect(await headroomEffect(url)).toMatchObject({ kind: 'fail', detail: expect.stringContaining('sentinel') });
+  expect(await tokenfoldEffect(url)).toMatchObject({ kind: 'fail', detail: expect.stringContaining('sentinel') });
 });
 
-test('headroom-effect skips instead of failing when the proxy cannot be read', async () => {
-  expect((await headroomEffect(await proxy(403, { error: 'bridge' }))).kind).toBe('skip');
-  expect((await headroomEffect(await proxy(200, { unrelated: true }))).kind).toBe('skip');
-  expect((await headroomEffect('http://127.0.0.1:1/')).kind).toBe('skip');
+test('tokenfold-effect skips instead of failing when the proxy cannot be read', async () => {
+  expect((await tokenfoldEffect(await proxy(403, { error: 'bridge' }))).kind).toBe('skip');
+  expect((await tokenfoldEffect(await proxy(200, { unrelated: true }))).kind).toBe('skip');
+  expect((await tokenfoldEffect('http://127.0.0.1:1/')).kind).toBe('skip');
 });
 
-test('headroom-effect never sends the payload beyond loopback', async () => {
-  expect(await headroomEffect('http://example.com/')).toMatchObject({ kind: 'skip', reason: expect.stringContaining('loopback') });
+test('tokenfold-effect never sends the payload beyond loopback', async () => {
+  expect(await tokenfoldEffect('http://example.com/')).toMatchObject({ kind: 'skip', reason: expect.stringContaining('loopback') });
 });
 
 test('duplicate rtk hook is reported only when the legacy file exists and the Tersio hook is on', () => {

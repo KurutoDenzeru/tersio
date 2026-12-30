@@ -130,7 +130,7 @@ test('a stale profile writes only its changed keys', async () => {
 
 test('saving another field preserves a matching explicit host override', async () => {
   await withHome(async (home) => {
-    const file = store(home, { headroomDefault: 'on', hosts: { omp: { headroomDefault: 'on' } } });
+    const file = store(home, { tokenfoldDefault: 'on', hosts: { omp: { tokenfoldDefault: 'on' } } });
     await saveHostDefaults(
       'omp',
       ['comboDefault'],
@@ -138,12 +138,12 @@ test('saving another field preserves a matching explicit host override', async (
       { dryRun: false, quiet: true, verbose: false },
     );
     const saved = JSON.parse(readFileSync(file, 'utf8')) as {
-      headroomDefault: string;
-      hosts: { omp: { headroomDefault: string } };
+      tokenfoldDefault: string;
+      hosts: { omp: { tokenfoldDefault: string } };
     };
-    expect(saved.hosts.omp.headroomDefault).toBe('on');
-    saved.headroomDefault = 'off';
+    expect(saved.hosts.omp.tokenfoldDefault).toBe('on');
+    saved.tokenfoldDefault = 'off';
     writeFileSync(file, JSON.stringify(saved), 'utf8');
-    expect(row('omp', 'headroomDefault')).toMatchObject({ value: 'on', source: 'override' });
+    expect(row('omp', 'tokenfoldDefault')).toMatchObject({ value: 'on', source: 'override' });
   });
 });

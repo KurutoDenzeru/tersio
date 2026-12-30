@@ -13,11 +13,16 @@ Everything runs on your machine.
 ## Unreleased
 
 ### Added
+- **Tokenfold replaces Headroom.** A bundled Rust proxy compresses tool output, logs, and JSON before the model reads them. Tersio downloads the native archive once per machine, verifies its checksum, and runs the loopback proxy on `127.0.0.1:8787`. No Python runtime is needed. Turn it on with `/tokenfold on`.
 - **Azure Blob Storage remote backups.** Settings → Data offers Azure beside WebDAV, S3, and GitHub. Enter the storage account, container, optional prefix, and a container SAS token with read, write, list, and delete permissions.
 
 ### Changed
 - **Usage views load faster.** One read connection replaces a connection per query, tool and trace aggregates run in fewer scans, and a stats read snapshots prices once instead of stamping the cache per row.
 - **Doctor probes run together.** Host versions and the OpenCode service check no longer run one after another.
+
+### Removed
+- **pstack support.** The \`/pstack\` command, its \`pstackDefault\` setting, its dashboard rows, its rule files, and its benchmark files are gone. A saved \`pstackDefault\` reads as unset.
+- **Headroom support.** The `/headroom` command, its dashboard row, its routes, the gateway, and its benchmark files are gone. A saved `headroomDefault` reads as unset; set `tokenfoldDefault` instead.
 
 ### Fixed
 - **JSONC edits keep comments and layout.** Replacing a top-level value keeps its trailing comment, and replacing a nested scalar keeps the newline and indentation before its closing brace.

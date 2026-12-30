@@ -7,10 +7,9 @@ import {
     CAVEMAN_DEFAULTS,
     CODEGRAPH_DEFAULTS,
     COMBO_PRESET_MODES,
-    HEADROOM_DEFAULTS,
+    TOKENFOLD_DEFAULTS,
     PACKAGE_NAME,
     PONYTAIL_DEFAULTS,
-    PSTACK_DEFAULTS,
     verbose,
 } from './common.ts';
 import os from 'node:os';
@@ -43,8 +42,7 @@ interface Profile {
   rtkDefault: boolean;
   trim2Default: boolean;
   ponytailDefault: string;
-  pstackDefault: string;
-  headroomDefault: string;
+  tokenfoldDefault: string;
   codegraphDefault: string;
   codegraphSync: CodegraphSyncMode;
   currency: CurrencyCode;
@@ -74,8 +72,7 @@ function defaultProfile(): Profile {
     rtkDefault: false,
     trim2Default: false,
     ponytailDefault: 'off',
-    pstackDefault: 'off',
-    headroomDefault: 'off',
+    tokenfoldDefault: 'off',
     codegraphDefault: 'on',
     codegraphSync: 'live',
     currency: DEFAULT_CURRENCY,
@@ -100,8 +97,7 @@ interface StoredSettings {
   rtkDefault?: unknown;
   trim2Default?: unknown;
   ponytailDefault?: unknown;
-  pstackDefault?: unknown;
-  headroomDefault?: unknown;
+  tokenfoldDefault?: unknown;
   codegraphDefault?: unknown;
   codegraphSync?: unknown;
   hosts?: unknown;
@@ -153,10 +149,8 @@ function applyStored(base: Profile, stored: StoredSettings): void {
   if (typeof stored.trim2Default === 'boolean') base.trim2Default = stored.trim2Default;
   if (typeof stored.ponytailDefault === 'string' && PONYTAIL_DEFAULTS.has(stored.ponytailDefault))
     base.ponytailDefault = stored.ponytailDefault;
-  if (typeof stored.pstackDefault === 'string' && PSTACK_DEFAULTS.has(stored.pstackDefault))
-    base.pstackDefault = stored.pstackDefault;
-  if (typeof stored.headroomDefault === 'string' && HEADROOM_DEFAULTS.has(stored.headroomDefault))
-    base.headroomDefault = stored.headroomDefault;
+  if (typeof stored.tokenfoldDefault === 'string' && TOKENFOLD_DEFAULTS.has(stored.tokenfoldDefault))
+    base.tokenfoldDefault = stored.tokenfoldDefault;
   if (typeof stored.codegraphDefault === 'string' && CODEGRAPH_DEFAULTS.has(stored.codegraphDefault))
     base.codegraphDefault = stored.codegraphDefault;
   if (
@@ -282,9 +276,8 @@ export type HostDefaultField =
   | 'cavemanDefault'
   | 'rtkDefault'
   | 'ponytailDefault'
-  | 'pstackDefault'
   | 'codegraphDefault'
-  | 'headroomDefault';
+  | 'tokenfoldDefault';
 
 /** A host's own section wins over the shared defaults, and only the fields the request chose land in it, so a later shared change still reaches the agent. */
 export async function saveHostDefaults(
@@ -322,7 +315,7 @@ export async function saveHostDefaults(
 
 function formatProfile(profile: Profile): string {
   // A hand-set mode no longer matches its preset, so the label says custom instead of a level it lost.
-  return `combo=${comboLevelOf(profile)} (caveman=${profile.cavemanDefault} · rtk=${profile.rtkDefault ? 'on' : 'off'} · ponytail=${profile.ponytailDefault} · pstack=${profile.pstackDefault} · headroom=${profile.headroomDefault}) · codegraph=${profile.codegraphDefault} · codegraph sync=${profile.codegraphSync}`;
+  return `combo=${comboLevelOf(profile)} (caveman=${profile.cavemanDefault} · rtk=${profile.rtkDefault ? 'on' : 'off'} · ponytail=${profile.ponytailDefault} · tokenfold=${profile.tokenfoldDefault}) · codegraph=${profile.codegraphDefault} · codegraph sync=${profile.codegraphSync}`;
 }
 
 /** The mode keys a harness exposes, in the order the status line prints them. */
@@ -331,8 +324,7 @@ export const CONFIG_KEYS = [
   'cavemanDefault',
   'rtkDefault',
   'ponytailDefault',
-  'pstackDefault',
-  'headroomDefault',
+  'tokenfoldDefault',
   'codegraphDefault',
 ] as const;
 type ConfigKey = (typeof CONFIG_KEYS)[number];
@@ -340,8 +332,7 @@ const CONFIG_SETS: Partial<Record<ConfigKey, Set<string>>> = {
   comboDefault: new Set(Object.keys(COMBO_PRESET_MODES)),
   cavemanDefault: CAVEMAN_DEFAULTS,
   ponytailDefault: PONYTAIL_DEFAULTS,
-  pstackDefault: PSTACK_DEFAULTS,
-  headroomDefault: HEADROOM_DEFAULTS,
+  tokenfoldDefault: TOKENFOLD_DEFAULTS,
   codegraphDefault: CODEGRAPH_DEFAULTS,
 };
 
@@ -404,11 +395,10 @@ export function formatCliStatus(profile: Profile): string {
     profile.cavemanDefault === 'off' &&
     rtk === 'off' &&
     profile.ponytailDefault === 'off' &&
-    profile.pstackDefault === 'off' &&
-    profile.headroomDefault === 'off' &&
+    profile.tokenfoldDefault === 'off' &&
     profile.codegraphDefault === 'off'
   )
     return '🧩 OFF';
   const label = level === 'off' || level === 'custom' ? 'CUSTOM' : level.toUpperCase();
-  return `🧩 ${label} | 🪨 caveman:${profile.cavemanDefault.toUpperCase()} | 🗜️ rtk:${rtk.toUpperCase()} | 🍃 headroom:${profile.headroomDefault.toUpperCase()} | 🧠 ponytail:${profile.ponytailDefault.toUpperCase()} | 🥔 pstack:${profile.pstackDefault.toUpperCase()} | 🕸️ codegraph:${profile.codegraphDefault.toUpperCase()}`;
+  return `🧩 ${label} | 🪨 caveman:${profile.cavemanDefault.toUpperCase()} | 🗜️ rtk:${rtk.toUpperCase()} | 🍃 tokenfold:${profile.tokenfoldDefault.toUpperCase()} | 🧠 ponytail:${profile.ponytailDefault.toUpperCase()} | 🕸️ codegraph:${profile.codegraphDefault.toUpperCase()}`;
 }

@@ -4,8 +4,7 @@ type Modes = {
   caveman: string;
   rtk: boolean;
   ponytail: string;
-  pstack: string | boolean;
-  headroom: string;
+  tokenfold: string;
   codegraph: string;
 };
 type StatusPayload = { text: string; level: string; modes: Modes };
@@ -26,7 +25,7 @@ type Loader = { load(spec: { id: string; factory(require: (name: string) => unkn
   const POLL_MS = 2000;
   const HINT = 'Tersio modes. Click to see every mode and switch them.';
   // Commands whose effect is the bar itself; their chat row is redundant.
-  const QUIET_COMMANDS = ['combo', 'caveman', 'rtk', 'ponytail', 'pstack'];
+  const QUIET_COMMANDS = ['combo', 'caveman', 'rtk', 'ponytail', 'tokenfold'];
 
   // Lucide "puzzle" path, inline because lucide-react is not in the Client module table.
   const PUZZLE =
@@ -41,7 +40,6 @@ type Loader = { load(spec: { id: string; factory(require: (name: string) => unkn
 
   function current(modes: Modes, key: string): string {
     if (key === 'rtk') return modes.rtk ? 'on' : 'off';
-    if (key === 'pstack') return modes.pstack === true || modes.pstack === 'on' ? 'on' : 'off';
     return String((modes as unknown as Record<string, unknown>)[key] ?? 'off');
   }
 
@@ -56,9 +54,8 @@ type Loader = { load(spec: { id: string; factory(require: (name: string) => unkn
   const MODES = [
     { key: 'caveman', glyph: '🪨', name: 'Caveman', values: ['off', 'lite', 'full', 'ultra'] },
     { key: 'rtk', glyph: '🗜️', name: 'RTK', values: ['off', 'on'] },
-    { key: 'headroom', glyph: '🍃', name: 'Headroom', values: ['off', 'on'] },
+    { key: 'tokenfold', glyph: '🍃', name: 'Tokenfold', values: ['off', 'on'] },
     { key: 'ponytail', glyph: '🧠', name: 'Ponytail', values: ['off', 'lite', 'full', 'ultra'] },
-    { key: 'pstack', glyph: '🥔', name: 'pstack', values: ['off', 'on'] },
     { key: 'codegraph', glyph: '🕸️', name: 'CodeGraph', values: ['off', 'on'] },
   ] as const;
 

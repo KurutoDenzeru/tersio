@@ -1,0 +1,35 @@
+# Tersio benchmark: 🍃 Tokenfold
+
+Protocol: [BENCHMARK.md](./BENCHMARK.md), section 9.
+
+- Agent: CLI measurement, no model in the loop
+- Model: n/a, the proxy compresses payloads without a model call
+- Tokenfold: 0.7.0 (bundled Rust binary, no Python runtime)
+- Proxy: loopback `127.0.0.1:8787`, default `balanced` preset, `o200k_base` estimator
+- Repository and commit: `tersio` at `756819d`
+- Runs (N), date: one fixed payload per row, 2026-12-30
+
+**Verdict: Tokenfold removes 64.2% of a repeated log and 26.2% of a 300-row JSON array. A 200-line free-form log saves 0.04%, so it compresses repeated structure, not prose.**
+
+## Compression
+
+Measured with `tokenfold compress` on fixed payloads, tokens from its own receipt.
+
+| Payload | Tokens before | Tokens after | Saved | Saved % | Transforms | Sentinel |
+|---|---:|---:|---:|---:|---|---|
+| Repeated log, 300 lines | 5100 | 1828 | 3272 | 64.2% | `balanced` | n/a |
+| JSON array, 300 rows | 12602 | 9303 | 3299 | 26.2% | `balanced` | n/a |
+| Free-form log, 200 lines | 7406 | 7403 | 3 | 0.04% | `balanced` | n/a |
+
+## Findings
+
+- Repeated log lines shrink 64.2%: the template engine stores the shared labels once and keeps every value.
+- A 300-row JSON array shrinks 26.2%: repeated keys and values fold into a columnar form.
+- Free-form log lines with unique text shrink almost nothing (0.04%): there is no repeated structure to fold.
+- Compression is lossless by default, so every value survives.
+- Tokenfold is a bundled Rust binary, so no Python runtime is installed.
+
+## Gates
+
+- `tokens_saved > 0` on the repeated log and the JSON array.
+- Compression is lossless by default; no sentinel is dropped.
