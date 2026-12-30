@@ -29,6 +29,7 @@ import {routedTokenfoldUpstreams} from '../extensions/shared/tokenfold-routes.ts
 import {handleBenchRoutes} from './dashboard-bench.ts';
 import {handleCodeGraphRoutes} from './dashboard-codegraph.ts';
 import {installedCodegraphVersion} from './codegraph-bundle.ts';
+import {cacheDelete} from '../extensions/shared/cache-store.ts';
 import {handleTokenfoldRoutes} from './dashboard-tokenfold.ts';
 import {handleVendorRoutes} from './dashboard-vendor.ts';
 import {handleHostRoutes} from './dashboard-hosts.ts';
@@ -1323,6 +1324,20 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
     if (handleBenchRoutes(req, res, { json })) return;
     if (await handleCodeGraphRoutes(req, res, { json, bodyOf })) return;
     if (req.url === '/api/upstream' && req.method === 'GET') {
+      // A cached scorecard can outlive an add-on update, so drop it when a local pin moved.
+      const cached = await cachedScorecard();
+      if (cached) {
+        const local: Record<string, string | null> = {
+          ponytail: ponytailVersion(),
+          tokenfold: await (await import('../extensions/tokenfold/install.ts')).installedTokenfoldVersion(),
+          codegraph: installedCodegraphVersion(),
+        };
+        const moved = cached.sources.some((row) => {
+          const live = local[row.source.toLowerCase()];
+          return live !== undefined && live !== null && row.pin !== live;
+        });
+        if (moved) cacheDelete('upstream.scorecard');
+      }
       json(res, 200, { card: await cachedScorecard(), history: await upstreamHistory() });
       return;
     }
