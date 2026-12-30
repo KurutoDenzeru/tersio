@@ -230,8 +230,9 @@ interface UpdatePlan {
   // The rule bodies at the newest release; the tag names them, the hashes only decide staleness.
   rule: { tag: string; hashes: string } | null;
   ompProfileValid: boolean;
-  // Bundled with tersio: only the local copy is probed. Missing marks stale; present is never stale on its own.
+  // Bundled with tersio: the local copy, and the newest version npm serves.
   ponytail: string | null;
+  ponytailLatest: string | null;
 }
 
 /** `tokenfold, version 0.42.0` and its release tags `v0.42.0` read the same version. */
@@ -269,6 +270,7 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
   const tokenfoldBin = resolveTokenfoldBinary();
   // Probed beside the other add-ons; a missing or older bundle can be installed into Tersio's own cache.
   const codegraphLatest = settle(fetchLatestVersion(CODEGRAPH_NPM_LATEST, 'version'), 1500);
+  const ponytailLatestProbe = settle(fetchLatestVersion('https://registry.npmjs.org/@dietrichgebert/ponytail/latest', 'version'), 1500);
   const [rtkLocal, rtkRelease, tokenfoldLocal, tokenfoldRelease, ruleLocal, ruleRemote, ponytailLocalText] =
     await Promise.all([
       settle(
@@ -323,6 +325,7 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
     rule: ruleRemote,
     ompProfileValid: pluginsDir !== null,
     ponytail: ponytailLocalText ? (parseJsonObject<{ version?: string }>(ponytailLocalText)?.version ?? null) : null,
+    ponytailLatest: await ponytailLatestProbe,
   };
 }
 
@@ -372,7 +375,9 @@ function planLines(plan: UpdatePlan): { stale: string[]; status: string[] } {
     stale.push(`Caveman rule: ${ruleCurrent} → ${ruleLatest}`);
   } else if (plan.ruleLocal) status.push(`Caveman rule: ${ruleCurrent}`);
   else status.push('Caveman rule: not installed');
-  if (plan.ponytail) status.push(`Ponytail: ${plan.ponytail} (bundled with tersio)`);
+  if (plan.ponytail && plan.ponytailLatest && newerThan(plan.ponytailLatest, plan.ponytail))
+    status.push(`Ponytail: ${plan.ponytail} → ${plan.ponytailLatest} (bundled with tersio)`);
+  else if (plan.ponytail) status.push(`Ponytail: ${plan.ponytail} (bundled with tersio)`);
   else {
     status.push('Ponytail: missing → bundled reinstall');
     stale.push('Ponytail: missing → bundled reinstall');
@@ -666,7 +671,7 @@ export async function binaryUpdateStatus(): Promise<Array<{ name: string; curren
     { name: 'codegraph', current: plan.codegraph[0], latest: plan.codegraph[1], stale: stale(plan.codegraph[0], plan.codegraph[1]) },
     { name: 'rtk', current: plan.rtk[0], latest: plan.rtk[1], stale: stale(plan.rtk[0], plan.rtk[1]) },
     { name: 'caveman', current: plan.ruleLocal ? plan.rule?.tag ?? CAVEMAN_PIN : null, latest: plan.rule?.tag ?? null, stale: Boolean(plan.ruleLocal && plan.rule && plan.ruleLocal !== plan.rule.hashes) },
-    { name: 'ponytail', current: plan.ponytail, latest: plan.ponytail, stale: !plan.ponytail },
+    { name: 'ponytail', current: plan.ponytail, latest: plan.ponytailLatest ?? plan.ponytail, stale: !plan.ponytail || stale(plan.ponytail, plan.ponytailLatest) },
   ];
 }
 
