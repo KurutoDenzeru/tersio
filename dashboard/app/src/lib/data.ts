@@ -288,8 +288,6 @@ export interface TokenfoldRouteState {
   endpoint?: string
   /** The port every routed agent points at. */
   port?: number
-  /** Where the OMP session bridge serves its dashboard; null while none answers. */
-  sessionBridgePort?: number | null
   /** Who compresses LiteLLM-provider models; native models are never part of this decision. */
   litellm?: LitellmCompressionState
 }
@@ -307,7 +305,6 @@ export async function fetchRoutes(): Promise<TokenfoldRouteState | null> {
     targets?: Array<TokenfoldRouteTarget>
     endpoint?: string
     port?: number
-    sessionBridgePort?: number | null
     litellm?: LitellmCompressionState
   }>("/api/tokenfold/route")
   return body?.targets
@@ -315,7 +312,6 @@ export async function fetchRoutes(): Promise<TokenfoldRouteState | null> {
         targets: body.targets,
         endpoint: body.endpoint,
         port: body.port,
-        sessionBridgePort: body.sessionBridgePort,
         litellm: body.litellm,
       }
     : null

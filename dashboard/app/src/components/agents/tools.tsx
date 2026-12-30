@@ -28,10 +28,8 @@ import {
     fetchHealth,
     installTokenfold,
     postCodeGraphSync,
-    postTokenfoldRuntime,
 } from "@/lib/data"
 import {bucketWord, fmt, fmtShort, PALETTE, pct, providerColor, relAge, shareOf, tsFull, tsLabel} from "@/lib/format"
-import {cn} from "cn"
 import {Spinner} from "@/components/ui/spinner"
 
 type CallMetric = "calls" | "errors"
@@ -498,8 +496,6 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
   const [health, setHealth] = useState<HealthReport | null>(null)
   const [installing, setInstalling] = useState(false)
   const [installError, setInstallError] = useState<string | null>(null)
-  const [startingRuntime, setStartingRuntime] = useState(false)
-  const [runtimeError, setRuntimeError] = useState<string | null>(null)
   const tokenfoldPresent = health?.tokenfold?.present ?? false
   // Routing has its own health gate; without this read the proxy row never appears on an installed machine.
   useEffect(() => {
@@ -572,19 +568,6 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
         void fetchHealth()
           .then(setHealth)
           .catch(() => {})
-    })
-  }
-  function startRuntime(): void {
-    setStartingRuntime(true)
-    setRuntimeError(null)
-    void postTokenfoldRuntime().then((result) => {
-      if (result?.ok) {
-        // Routing and savings come from the server's next read; reload is the honest refresh.
-        window.location.reload()
-        return
-      }
-      setStartingRuntime(false)
-      setRuntimeError(result?.error ?? "tokenfold did not start")
     })
   }
   const rtkRows = useMemo(() => {
@@ -1051,91 +1034,6 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
             )}
           </p>
         )}
-        {/* Routing is what separates "installed and idle" from "installed and working". */}
-        {tokenfoldPresent && !tokenfoldLoading ? (
-          <div className="border-t border-line px-3.5 py-2">
-            {tokenfold.routing.measured ? (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="mono text-[10px] uppercase tracking-[0.12em] text-dim">
-                  routing
-                </span>
-                {(tokenfold.routes ?? []).map((route) => (
-                  <span
-                    key={route.host}
-                    className={cn(
-                      "mono rounded border px-1.5 py-0.5 text-[10px]",
-                      route.routed
-                        ? "border-success/40 text-success"
-                        : "border-warning/40 text-warning",
-                    )}
-                    title={route.text}
-                  >
-                    {route.host}{" "}
-                    {route.measured ? (route.routed ? "routed" : "not routed") : "route unknown"}
-                  </span>
-                ))}
-                <span
-                  className={cn(
-                    "mono rounded border px-1.5 py-0.5 text-[10px]",
-                    tokenfold.routing.proxyUp
-                      ? "border-success/40 text-success"
-                      : "border-danger/40 text-danger",
-                  )}
-                >
-                  proxy {tokenfold.routing.proxyUp ? "up" : "down"}
-                </span>
-                {tokenfold.proxy ? (
-                  <span
-                    className="mono text-[10px] text-dim"
-                    title="Live counters since this proxy process started"
-                  >
-                    {fmt(tokenfold.proxy.requests)} requests · {fmt(tokenfold.proxy.compressed)}{" "}
-                    compressed · {fmtShort(tokenfold.proxy.tokensSaved)} saved
-                  </span>
-                ) : (
-                  <span className="mono text-[10px] text-dim">counters not measured</span>
-                )}
-                {tokenfold.routing.failing.length > 0 ? (
-                  tokenfold.routing.failing.slice(0, 4).map((check) => (
-                    <span
-                      key={check.name}
-                      className="mono text-[10px] text-dim"
-                      title={check.hint ?? undefined}
-                    >
-                      {check.name} {check.status}: {check.summary}
-                    </span>
-                  ))
-                ) : (
-                  <span className="mono text-[10px] text-dim">every check passing</span>
-                )}
-                {!tokenfold.routing.proxyUp ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="mono ml-auto h-6 gap-1 px-2 text-[10px]"
-                    disabled={startingRuntime}
-                    onClick={startRuntime}
-                  >
-                    {startingRuntime ? (
-                      <Spinner className="size-3" />
-                    ) : (
-                      <Icon name="play" className="size-3" />
-                    )}
-                    {startingRuntime ? "Starting" : "Start Tokenfold"}
-                  </Button>
-                ) : null}
-                {runtimeError ? (
-                  <span className="mono text-[10px] text-danger">{runtimeError}</span>
-                ) : null}
-              </div>
-            ) : (
-              <span className="mono text-[10px] text-dim">
-                routing not measured —{" "}
-                {tokenfold.routing.failure || "tokenfold doctor did not answer"}
-              </span>
-            )}
-          </div>
-        ) : null}
       </Card>
       <Card
         title="CodeGraph Index"

@@ -10,7 +10,8 @@ import {EmptyState} from "@/components/common"
 import {Icon} from "@/components/icon"
 import {Skeleton} from "@/components/ui/skeleton"
 import {cn} from "cn"
-import {PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, RadialBar, RadialBarChart,} from "recharts"
+import {Accordion, AccordionContent, AccordionItem, AccordionTrigger} from "@/components/ui/accordion"
+import {PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart,} from "recharts"
 
 interface BenchTable {
   title: string
@@ -111,44 +112,9 @@ function signed(value: number, digits = 1): string {
   return value > 0 ? "+" + n : n
 }
 
-function rank(points: Point[]): Point[] {
-  return [...points].sort((a, b) => a.value - b.value)
-}
 
 const RADAR_CONFIG: ChartConfig = { pct: { label: "Pass rate", color: "var(--accent)" } }
-const GAUGE_CONFIG: ChartConfig = { saved: { label: "Saved", color: "var(--accent)" } }
 
-/** The report headline: an oversized numeral over its context, on a rule rather than in a tile. */
-function Headline({
-  label,
-  value,
-  unit,
-  context,
-  tone,
-}: {
-  label: string
-  value: string
-  unit?: string
-  context: string
-  tone?: "good" | "bad"
-}) {
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5 px-3.5 py-2.5">
-      <p className="mono text-[10px] uppercase tracking-[0.16em] text-dim">{label}</p>
-      <p
-        className={cn(
-          "font-display text-[clamp(1.9rem,3.4vw,2.9rem)] leading-[0.95] tracking-tight tabular-nums",
-          tone === "good" && "text-accent",
-          tone === "bad" && "text-severe",
-        )}
-      >
-        {value}
-        {unit && <span className="mono ml-0.5 align-top text-xs text-dim">{unit}</span>}
-      </p>
-      <p className="mono text-[11px] leading-relaxed text-dim">{context}</p>
-    </div>
-  )
-}
 
 /** A diverging bar around a centre line: the one shape a negative delta reads at a glance. */
 function DivergingBars({
@@ -209,87 +175,7 @@ function DivergingBars({
   )
 }
 
-/** A ranked ladder: the order is the message, so figures line up on hairlines instead of bars. */
-function Ladder({
-  points,
-  format,
-  limit = 8,
-}: {
-  points: Point[]
-  format: (value: number) => string
-  limit?: number
-}) {
-  const all = rank(points)
-  const ordered = limit > 0 ? all.slice(0, limit) : all
-  const hidden = all.length - ordered.length
-  const best = ordered[0]?.value ?? 0
-  const worst = ordered.at(-1)?.value ?? 0
-  return (
-    <ol className="flex flex-col">
-      {ordered.map((point, index) => (
-        <li
-          key={point.name}
-          className="grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-baseline gap-2 border-b border-line/50 py-1.5 last:border-0"
-        >
-          <span className="mono text-[10px] tabular-nums text-dim">
-            {String(index + 1).padStart(2, "0")}
-          </span>
-          <span className="truncate text-xs text-ink">{point.name}</span>
-          <span
-            className={cn(
-              "mono text-xs tabular-nums",
-              point.value === best && "text-accent",
-              point.value === worst && "text-severe",
-            )}
-          >
-            {format(point.value)}
-          </span>
-        </li>
-      ))}
-      {hidden > 0 && (
-        <li className="mono pt-1 text-[10px] text-dim">+{hidden} more in the mode cards</li>
-      )}
-    </ol>
-  )
-}
 
-function CompressionGauge({ saved }: { saved: number }) {
-  return (
-    <figure className="m-0 flex flex-col items-center">
-      <ChartContainer
-        config={GAUGE_CONFIG}
-        className="aspect-square h-[150px] w-full"
-        role="img"
-        aria-label="Payload compressed"
-      >
-        <RadialBarChart
-          data={[{ name: "saved", saved }]}
-          startAngle={210}
-          endAngle={-30}
-          innerRadius="72%"
-          outerRadius="100%"
-        >
-          <PolarAngleAxis type="number" domain={[0, 100]} tick={false} angleAxisId={0} />
-          <RadialBar
-            dataKey="saved"
-            cornerRadius={6}
-            fill="var(--color-saved)"
-            background={{ fill: "var(--track)" }}
-            isAnimationActive={false}
-          />
-        </RadialBarChart>
-      </ChartContainer>
-      <p className="-mt-12 text-center">
-        <span className="mono block text-2xl font-bold tabular-nums text-ink">
-          {saved.toFixed(1)}%
-        </span>
-        <span className="mono block text-[10px] uppercase tracking-[0.14em] text-dim">
-          payload removed
-        </span>
-      </p>
-    </figure>
-  )
-}
 
 /** A cell over three digits gets its thousands separators: 10912 reads as 10,912. */
 function withThousands(cell: string): string {
@@ -388,64 +274,12 @@ export function BenchmarksPage() {
 
   const files = data?.files ?? []
   const reply = useMemo(() => seriesFrom(files, ["Prose", "Code"], "\u0394%"), [files])
-  const net = useMemo(() => seriesFrom(files, ["Prose", "Code"], "\u0394 Net"), [files])
-  const agentic = useMemo(() => seriesFrom(files, ["Agentic"], "\u0394%"), [files])
-  const wall = useMemo(() => seriesFrom(files, ["Agentic"], "Wall median"), [files])
   // The CodeGraph effect: how many files the agent opened on the fixture task.
-  const opened = useMemo(() => seriesFrom(files, ["Files opened"], "Files opened"), [files])
 
-  const bestReply = reply.reduce<Point | null>(
-    (best, row) => (best === null || row.value < best.value ? row : best),
-    null,
-  )
-  const bestAgentic = agentic.reduce<Point | null>(
-    (best, row) => (best === null || row.value < best.value ? row : best),
-    null,
-  )
-  const worstNet = net.reduce<Point | null>(
-    (worst, row) => (worst === null || row.value > worst.value ? row : worst),
-    null,
-  )
 
-  const compressed = useMemo(() => {
-    for (const file of files) {
-      for (const table of file.tables) {
-        if (table.title !== "Compression") continue
-        const at = columnIndex(table, "Saved %")
-        const value = cellNumber(at >= 0 ? table.rows[0]?.[at] : undefined)
-        if (value !== null) return value
-      }
-    }
-    return null
-  }, [files])
+
 
   /** The base case, read from the Base rows: every delta on this page is measured against it. */
-  const baseline = useMemo(() => {
-    const rows: Array<{ label: string; value: string }> = []
-    const pick = (titles: string[], column: string) => {
-      for (const file of files) {
-        for (const table of file.tables) {
-          if (!titles.includes(table.title)) continue
-          const at = columnIndex(table, column)
-          if (at < 0) continue
-          const row = table.rows.find((cells) => /^base/i.test(cells[0]))
-          if (row) return row[at]
-        }
-      }
-      return null
-    }
-    const reply = pick(["Prose"], "Reply median")
-    const total = pick(["Prose"], "Total median")
-    const proseQuality = pick(["Prose"], "Quality")
-    const codeQuality = pick(["Code"], "Quality")
-    const agentic = pick(["Agentic"], "Total median")
-    if (reply) rows.push({ label: "Reply tokens", value: reply })
-    if (total) rows.push({ label: "Tokens per case", value: total })
-    if (proseQuality) rows.push({ label: "Prose gate", value: proseQuality })
-    if (codeQuality) rows.push({ label: "Code gate", value: codeQuality })
-    if (agentic) rows.push({ label: "Agentic tokens", value: agentic })
-    return rows
-  }, [files])
 
   /** Base gate pass rates, read from the Base rows: the reference the families are read against. */
   const baseGates = useMemo(() => {
@@ -570,38 +404,6 @@ export function BenchmarksPage() {
             these results. Models, fixtures, and run counts vary by report. A single agentic run is
             a smoke test, not a ranking.
           </p>
-          <div className="grid overflow-hidden rounded-xl border border-line bg-panel [&>*]:border-line [&>*:not(:first-child)]:border-t sm:grid-cols-2 sm:[&>*:nth-child(even)]:border-l sm:[&>*:nth-child(n+3)]:border-t lg:grid-cols-4 lg:[&>*]:border-t-0 lg:[&>*:not(:first-child)]:border-l">
-            <Headline
-              label="Best reply change"
-              value={bestReply ? signed(bestReply.value) : "\u2014"}
-              unit="%"
-              context={
-                bestReply ? bestReply.name + " against base, reply tokens only" : "no measured case"
-              }
-              tone={bestReply ? "good" : undefined}
-            />
-            <Headline
-              label="Best agentic change"
-              value={bestAgentic ? signed(bestAgentic.value) : "\u2014"}
-              unit="%"
-              context={bestAgentic ? bestAgentic.name + ", whole-session tokens" : "no agentic run"}
-              tone={bestAgentic ? "good" : undefined}
-            />
-            <Headline
-              label="Costliest session"
-              value={worstNet ? "+" + Math.round(worstNet.value).toLocaleString() : "\u2014"}
-              unit="tok"
-              context={worstNet ? worstNet.name + ", prompt overhead included" : "no measured case"}
-              tone={worstNet ? "bad" : undefined}
-            />
-            <Headline
-              label="Payload compressed"
-              value={compressed === null ? "\u2014" : compressed.toFixed(1)}
-              unit="%"
-              context="Tokenfold on a fixed log block, sentinel intact"
-              tone={compressed === null ? undefined : "good"}
-            />
-          </div>
         </header>
 
         {failed ? (
@@ -619,27 +421,7 @@ export function BenchmarksPage() {
         ) : (
           <>
             {/* One bento grid: tiles of different widths, every one sized by what it shows. */}
-            <section className="columns-1 gap-3 sm:columns-2 lg:columns-3 [&>*]:mb-3 [&>*]:break-inside-avoid">
-              <Card
-                title="Baseline"
-                icon="circle-dot"
-                description="The base case every delta is measured against, read from its own rows."
-              >
-                <ul className="flex flex-col">
-                  {baseline.map((row) => (
-                    <li
-                      key={row.label}
-                      className="mono flex items-baseline justify-between border-b border-line/50 py-1.5 text-[11px] text-dim last:border-0"
-                    >
-                      <span>{row.label}</span>
-                      <span className="tabular-nums text-ink">{withThousands(row.value)}</span>
-                    </li>
-                  ))}
-                  {baseline.length === 0 && (
-                    <li className="mono text-xs text-dim">No base rows published.</li>
-                  )}
-                </ul>
-              </Card>
+            <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0">
               <Card
                 title="What the modes change"
                 icon="trending-down"
@@ -651,40 +433,6 @@ export function BenchmarksPage() {
                   label="Reply token change per case against the base case"
                 />
               </Card>
-              <Card
-                title="Session cost ranking"
-                icon="scale"
-                description="Total tokens per case, prompt overhead included. First place is the cheapest."
-              >
-                <Ladder
-                  points={net}
-                  format={(v) =>
-                    v > 0 ? "+" + Math.round(v).toLocaleString() : Math.round(v).toLocaleString()
-                  }
-                />
-              </Card>
-              <Card
-                title="Agentic tokens"
-                icon="cpu"
-                description="Whole-session tokens on the fixture task, one to five runs per stack."
-              >
-                <DivergingBars points={agentic} unit="%" label="Agentic token change per stack" />
-                <div className="mono mt-2 flex items-center justify-between border-t border-line pt-2 text-[10px] text-dim">
-                  <span>{agentic.length} stacks ranked</span>
-                  <span className="text-accent">
-                    {bestAgentic ? signed(bestAgentic.value) + "% best" : "—"}
-                  </span>
-                </div>
-              </Card>
-              {opened.length > 0 && (
-                <Card
-                  title="Files opened"
-                  icon="file-search"
-                  description="Distinct files the agent opened with the read tool on the fixture task. Fewer files means the map narrowed the search."
-                >
-                  <Ladder points={opened} format={(v) => String(Math.round(v))} />
-                </Card>
-              )}
               <Card
                 title="Gate pass rate"
                 icon="radar"
@@ -731,26 +479,6 @@ export function BenchmarksPage() {
                   </p>
                 </figure>
               </Card>
-              <Card
-                title="Wall clock"
-                icon="timer"
-                description="Seconds gained or lost on the fixture task against the base arm."
-              >
-                {wall.length > 0 ? (
-                  <Ladder points={wall} format={(v) => signed(v) + "s"} />
-                ) : (
-                  <p className="mono text-xs text-dim">No wall-time column published.</p>
-                )}
-              </Card>
-              {compressed !== null && (
-                <>
-                  <Card
-                    title="Compression"
-                    icon="gauge"
-                    description="Tokenfold on the fixed log payload, read once on a disposable proxy."
-                  >
-                    <CompressionGauge saved={compressed} />
-                  </Card>
                   <Card
                     title="Transport"
                     icon="zap"
@@ -774,8 +502,6 @@ export function BenchmarksPage() {
                       )}
                     </ul>
                   </Card>
-                </>
-              )}
             </section>
 
             {/* One spread per mode, then the stacks, each with its published tables. */}
@@ -848,27 +574,29 @@ export function BenchmarksPage() {
 
             <section className="flex flex-col gap-3 border-t border-line pt-4">
               <h2 className="font-display text-xl tracking-tight">Findings</h2>
-              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              <Accordion>
                 {files
                   .filter((file) => file.findings.length > 0)
                   .map((file) => (
-                    <div key={file.id} className="flex flex-col gap-2">
-                      <p className="mono text-[10px] uppercase tracking-[0.14em] text-dim">
+                    <AccordionItem key={file.id} value={file.id}>
+                      <AccordionTrigger className="mono text-[11px] uppercase tracking-[0.14em] text-dim">
                         {file.title}
-                      </p>
-                      <ul className="flex flex-col gap-2">
-                        {file.findings.slice(0, 3).map((line) => (
-                          <li
-                            key={line.slice(0, 48)}
-                            className="mono border-l border-line pl-2 text-[11px] leading-relaxed text-dim"
-                          >
-                            {line}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
+                      </AccordionTrigger>
+                      <AccordionContent>
+                        <ul className="flex flex-col gap-2 py-2">
+                          {file.findings.map((line) => (
+                            <li
+                              key={line.slice(0, 48)}
+                              className="mono border-l border-line pl-2 text-[11px] leading-relaxed text-dim"
+                            >
+                              {line}
+                            </li>
+                          ))}
+                        </ul>
+                      </AccordionContent>
+                    </AccordionItem>
                   ))}
-              </div>
+              </Accordion>
             </section>
           </>
         )}
