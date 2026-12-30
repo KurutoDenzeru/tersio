@@ -1,0 +1,389 @@
+// Tokenfold's durable agent integration readers and OMP route restoration.
+// Nothing here starts a proxy; tokenfold's own install does that.
+import fs from 'node:fs';
+import path from 'node:path';
+import {homeDir, ompAgentDataDir, ompAgentDir as resolveOmpAgentDir, ompHostModelsDb} from './utils.ts';
+import {hostCap, opencodeConfigDir} from './host-caps.ts';
+import {sqliteRead} from './sqlite.ts';
+
+/** Tokenfold's default proxy port, written into the durable config of the tools its init omits. */
+export const TOKENFOLD_PORT = 8787;
+
+/** Port the OMP session dashboard bridge listens on; never the proxy port. */
+export const OMP_DASHBOARD_PORT = 8790;
+
+export function ompDashboardPort(exclude?: number): number {
+  const raw = process.env.TERSIO_OMP_TOKENFOLD_DASHBOARD_PORT;
+  const configured = raw === undefined ? Number.NaN : Number(raw);
+  const first = Number.isInteger(configured) && configured > 0 && configured < 65_536 ? configured : OMP_DASHBOARD_PORT;
+  // The dashboard must never take the port the durable proxy owns, whatever the overrides say.
+  if (first !== exclude) return first;
+  for (let port = first + 1; port < 65_536; port += 1) if (port !== exclude) return port;
+  for (let port = first - 1; port > 0; port -= 1) if (port !== exclude) return port;
+  return first;
+}
+
+/** The URL every reader and writer uses; the override keeps tests and alternate installs off the default port. */
+export function tokenfoldProxyUrl(): string {
+  return (process.env.TERSIO_TOKENFOLD_PROXY_URL ?? `http://127.0.0.1:${TOKENFOLD_PORT}/`).trim();
+}
+
+/** The upstream the running tokenfold proxy forwards to, read from the state file Tersio writes. */
+export function tokenfoldProxyUpstream(
+  api: string,
+  home: string = homeDir(),
+  port: number = tokenfoldProxyPort(),
+): string | null {
+  try {
+    const file = path.join(home, '.tersio', 'tokenfold', 'proxy.json');
+    const state = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (typeof state.upstream !== 'string' || state.port !== port) return null;
+    const anthropic = /anthropic/i.test(api);
+    const dialect: UpstreamDialect = anthropic ? 'anthropic' : 'openai';
+    return /anthropic/i.test(state.upstream) === (dialect === 'anthropic') ? state.upstream : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The API dialects tokenfold forwards, each to its own upstream. */
+export type UpstreamDialect = 'anthropic' | 'openai';
+export const UPSTREAM_DIALECTS: readonly UpstreamDialect[] = ['anthropic', 'openai'];
+export const TOKENFOLD_UPSTREAM_FLAG: Record<UpstreamDialect, string> = {
+  anthropic: '--anthropic-api-url',
+  openai: '--openai-api-url',
+};
+export const TOKENFOLD_UPSTREAM_ENV: Record<UpstreamDialect, string> = {
+  anthropic: 'ANTHROPIC_TARGET_API_URL',
+  openai: 'OPENAI_TARGET_API_URL',
+};
+/** Where tokenfold forwards a dialect whose flag is absent: the vendor's public API. */
+export const TOKENFOLD_PUBLIC_UPSTREAM: Record<UpstreamDialect, string> = {
+  anthropic: 'https://api.anthropic.com',
+  openai: 'https://api.openai.com',
+};
+
+/** The upstream per dialect; an absent dialect is one the request does not need the proxy to know. */
+export type TokenfoldUpstreams = Partial<Record<UpstreamDialect, string>>;
+
+/** The dialects a set of upstreams names, in flag order. */
+export function upstreamEntries(upstreams: TokenfoldUpstreams): Array<[UpstreamDialect, string]> {
+  const out: Array<[UpstreamDialect, string]> = [];
+  for (const dialect of UPSTREAM_DIALECTS) {
+    const url = upstreams[dialect];
+    if (url) out.push([dialect, url]);
+  }
+  return out;
+}
+
+/** The upstream a running proxy forwards a dialect to: its flag, or tokenfold's public default when the flag is absent. */
+export function liveUpstream(live: TokenfoldUpstreams, dialect: UpstreamDialect): string {
+  return live[dialect] ?? TOKENFOLD_PUBLIC_UPSTREAM[dialect];
+}
+
+/** The same upstream, path included: a proxy pointed at another provider must not take this route. */
+export function sameUpstream(a: string, b: string): boolean {
+  try {
+    const left = new URL(a);
+    const right = new URL(b);
+    return left.origin === right.origin && left.pathname.replace(/\/+$/, '') === right.pathname.replace(/\/+$/, '');
+  } catch {
+    return a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
+  }
+}
+
+/**
+ * The dialects whose live upstream is not the wanted one. No live reading proves nothing, so every
+ * wanted dialect counts as a mismatch.
+ */
+export function upstreamMismatches(wanted: TokenfoldUpstreams, live: TokenfoldUpstreams | null): UpstreamDialect[] {
+  return upstreamEntries(wanted)
+    .filter(([dialect, url]) => !live || !sameUpstream(liveUpstream(live, dialect), url))
+    .map(([dialect]) => dialect);
+}
+
+/** The port the rest of the system must write into a durable config. */
+export function tokenfoldProxyPort(proxyUrl: string = tokenfoldProxyUrl()): number {
+  try {
+    const port = new URL(proxyUrl).port;
+    if (port) return Number(port);
+  } catch {
+    /* an invalid override falls back to tokenfold's default */
+  }
+  return TOKENFOLD_PORT;
+}
+
+/** The Tersio hosts tokenfold can route, with a writer or a hand-set provider endpoint. */
+export function tokenfoldHostSupported(host: string): boolean {
+  return hostCap(host)?.tokenfold === true;
+}
+
+/** True when the host's provider block lives in a file Tersio writes itself. */
+export function tokenfoldHostDurable(host: string): boolean {
+  return hostCap(host)?.tokenfoldDurable === true;
+}
+
+/** True when Tokenfold reaches the host through a session-scoped local gateway, so no provider line moves. */
+export function tokenfoldHostGateway(host: string): boolean {
+  return hostCap(host)?.tokenfoldGateway === true;
+}
+
+/** omp's agent state directory, honoring the relocation variable tokenfold's own helper reads. */
+export function ompAgentDir(): string {
+  const dir = resolveOmpAgentDir();
+  if (dir === null) throw new Error('Invalid OMP profile');
+  return dir;
+}
+
+/** omp's provider registry. */
+export function ompModelsFile(): string {
+  return path.join(ompAgentDir(), 'models.yml');
+}
+
+/** Every OMP profile's model files, including a relocated active default profile. */
+export function ompProfileModelsFiles(): string[] {
+  const active = resolveOmpAgentDir();
+  if (!active) throw new Error('Invalid OMP profile');
+  const root = path.join(homeDir(), process.env.PI_CONFIG_DIR || '.omp');
+  const profilesDir = path.join(root, 'profiles');
+  const dirs = new Set([active, path.join(root, 'agent')]);
+  try {
+    for (const entry of fs.readdirSync(profilesDir, { withFileTypes: true })) {
+      if (entry.isDirectory() || entry.isSymbolicLink()) dirs.add(path.join(profilesDir, entry.name, 'agent'));
+    }
+  } catch (error) {
+    if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+  }
+  return [...dirs].flatMap((dir) =>
+    ['models.yml', 'models.yaml', 'models.json', 'models.jsonc'].map((name) => path.join(dir, name)),
+  );
+}
+
+/** Match proxy URLs even in inactive providers and fallback entries. */
+export function configReferencesTokenfoldProxy(text: string, port: number = tokenfoldProxyPort()): boolean {
+  const withoutComments = text.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|https?:\/\/[^\s"'`,}#]+|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+    (token) => (token.startsWith('//') || token.startsWith('/*') ? '' : token),
+  );
+  for (const line of withoutComments.replace(/\\\//g, '/').split(/\r?\n/)) {
+    const code = line.replace(/\s+#.*$/, '');
+    if (code.trimStart().startsWith('#')) continue;
+    for (const match of code.matchAll(/https?:\/\/[^\s"'`,}#]+/g)) {
+      if (pointsToProxy(match[0], port)) return true;
+    }
+  }
+  return false;
+}
+
+/** Files that still name the shared proxy, including inactive providers and fallback models. */
+export function ompRoutedModelsFiles(port: number = tokenfoldProxyPort()): string[] {
+  return ompProfileModelsFiles().filter((file) => {
+    let text: string;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+      throw error;
+    }
+    return configReferencesTokenfoldProxy(text, port);
+  });
+}
+
+/** True when any static config file for the host still names the shared proxy. */
+export function hostHasStaticProxyRoutes(host: string): boolean {
+  return host === 'omp' && ompRoutedModelsFiles().length > 0;
+}
+
+/** omp's model cache: the catalog it resolves a selector against, including its built-in providers. */
+export function ompModelsDb(): string {
+  return ompHostModelsDb() ?? path.join(ompAgentDataDir(ompAgentDir()), 'models.db');
+}
+
+/** omp's `modelRoles` registry, which names the model each role runs. */
+export function ompConfigFile(): string {
+  return path.join(ompAgentDir(), 'config.yml');
+}
+
+/** omp's default role, with the effort suffix kept for display. */
+export function defaultOmpModel(text: string): string | null {
+  const block = text.match(/^modelRoles:\s*\n((?:[ \t]+[^\n]*\n?)+)/m)?.[1] ?? '';
+  const match = block.match(/^[ \t]+default:\s*(.+?)\s*$/m);
+  if (!match) return null;
+  const value = match[1]!.trim();
+  return (value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))
+    ? value.slice(1, -1)
+    : value;
+}
+
+export interface OmpCachedEndpoint {
+  provider: string;
+  api: string;
+  baseUrl: string;
+}
+
+/** The endpoint omp's own model cache records for a selector: the provider a fresh session will call. */
+export function ompCachedEndpoint(model: string): OmpCachedEndpoint | null {
+  const bare = model.replace(/:[^:]+$/, '');
+  const slash = bare.indexOf('/');
+  const provider = slash > 0 ? bare.slice(0, slash) : '';
+  if (!provider) return null;
+  const id = bare.slice(provider.length + 1);
+  let raw: string;
+  try {
+    const safe = provider.replace(/[^A-Za-z0-9._-]/g, '');
+    raw = sqliteRead(ompModelsDb(), `select models from model_cache where provider_id = '${safe}'`).trim();
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  let catalog: unknown;
+  try {
+    catalog = JSON.parse(raw.split('\t')[0]!);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(catalog)) return null;
+  for (const entry of catalog) {
+    if (!entry || typeof entry !== 'object') continue;
+    const record = entry as Record<string, unknown>;
+    const entryId = typeof record.id === 'string' ? record.id : '';
+    const selector = typeof record.selector === 'string' ? record.selector : '';
+    if (entryId !== id && entryId !== bare && selector !== bare) continue;
+    const baseUrl = typeof record.baseUrl === 'string' ? record.baseUrl : '';
+    if (!baseUrl) continue;
+    return { provider, api: typeof record.api === 'string' ? record.api : 'openai-completions', baseUrl };
+  }
+  return null;
+}
+
+/** OpenCode's config; the first that exists wins, matching tokenfold's own lookup order. */
+export function opencodeConfigFiles(): string[] {
+  const dir = opencodeConfigDir();
+  return [path.join(dir, 'opencode.json'), path.join(dir, 'opencode.jsonc')];
+}
+
+function loopbackHost(host: string): boolean {
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
+/** Both API roots belong to the same proxy; a mixed-dialect provider may legitimately use /v1. */
+function pointsToProxy(baseUrl: string, port: number): boolean {
+  try {
+    const url = new URL(baseUrl);
+    const urlPort = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+    return loopbackHost(url.hostname) && (urlPort === port || urlPort === TOKENFOLD_PORT);
+  } catch {
+    return false;
+  }
+}
+
+interface OmpProviderBlock {
+  name: string;
+  baseUrl: string;
+  marker: string;
+  baseLine: number;
+  markerLine: number | null;
+}
+
+export function isTokenfoldCompatibleApi(api: string): boolean {
+  return (
+    api === 'anthropic-messages' ||
+    api === 'openai-completions' ||
+    api === 'openai-responses' ||
+    api === 'openai-codex-responses'
+  );
+}
+
+/** The provider blocks in omp's models.yml, with line numbers for a surgical baseUrl rewrite. */
+function ompProviderBlocks(text: string): OmpProviderBlock[] {
+  const lines = text.split(/\r?\n/);
+  const blocks: OmpProviderBlock[] = [];
+  let current: OmpProviderBlock | null = null;
+  const finish = (): void => {
+    if (current) blocks.push(current);
+    current = null;
+  };
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 2 && /^[^:\s][^:]*:\s*$/.test(line.trim())) {
+      finish();
+      current = {
+        name: line.trim().slice(0, -1),
+        baseUrl: '',
+        marker: '',
+        baseLine: -1,
+        markerLine: null,
+      };
+      continue;
+    }
+    if (!current || indent !== 4) continue;
+    const trimmed = line.trim();
+    if (trimmed.startsWith('baseUrl:')) {
+      current.baseUrl = trimmed
+        .slice(8)
+        .trim()
+        .replace(/^['"]|['"]$/g, '');
+      current.baseLine = i;
+    } else if (/^(?:#\s*)?tersio-tokenfold-upstream:/.test(trimmed)) {
+      current.marker = trimmed.replace(/^(?:#\s*)?tersio-tokenfold-upstream:\s*/, '').replace(/^['"]|['"]$/g, '');
+      current.markerLine = i;
+    }
+  }
+  finish();
+  return blocks;
+}
+
+/** The provider names `models.yml` defines, so a caller can tell a configured block from omp's built-in one. */
+export function ompProviderNames(text: string): Set<string> {
+  return new Set(ompProviderBlocks(text).map((block) => block.name));
+}
+
+/**
+ * Put back the endpoints Tersio moved in omp's models file and drop the markers it wrote. Only a line
+ * still pointing at this proxy is restored, so a provider the user changed afterwards is left alone.
+ */
+export function restoreOmpGateway(port: number = tokenfoldProxyPort(), file?: string): boolean {
+  let text: string;
+  let target: string;
+  try {
+    target = file ?? ompModelsFile();
+    text = fs.readFileSync(target, 'utf8');
+  } catch {
+    return false;
+  }
+  const lines = text.split(/\r?\n/);
+  const drop = new Set<number>();
+  let changed = false;
+  for (const block of ompProviderBlocks(text)) {
+    if (!block.marker || block.markerLine === null || block.baseLine < 0) continue;
+    if (!/^http:\/\//i.test(block.baseUrl) || !pointsToProxy(block.baseUrl, port)) continue;
+    const indent = lines[block.baseLine]!.match(/^\s*/)?.[0] ?? '    ';
+    lines[block.baseLine] = `${indent}baseUrl: ${block.marker}`;
+    drop.add(block.markerLine);
+    // A model endpoint is restored only when its own marker proves Tersio moved it.
+    for (let i = block.baseLine + 1; i < lines.length; i += 1) {
+      const raw = lines[i]!;
+      const trimmed = raw.trim();
+      if (trimmed !== '' && raw.length - raw.trimStart().length <= 2) break;
+      if (!trimmed.startsWith('baseUrl:')) continue;
+      const marker = lines[i - 1]?.trim().match(/^# tersio-tokenfold-upstream:\s*(.+)$/)?.[1];
+      const current = trimmed
+        .slice('baseUrl:'.length)
+        .trim()
+        .replace(/^['"]|['"]$/g, '');
+      if (marker && /^http:\/\//i.test(current) && pointsToProxy(current, port)) {
+        lines[i] = `${raw.match(/^\s*/)?.[0] ?? '      '}baseUrl: ${marker}`;
+        drop.add(i - 1);
+      }
+    }
+    changed = true;
+  }
+  if (!changed) return false;
+  try {
+    fs.writeFileSync(target, lines.filter((_, index) => !drop.has(index)).join(text.includes('\r\n') ? '\r\n' : '\n'), 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}

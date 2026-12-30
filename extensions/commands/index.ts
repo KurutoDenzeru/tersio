@@ -19,7 +19,7 @@ const HELP = [
   '/tersio update <rtk|caveman|all> [--dry-run]',
   '/tersio dashboard — open the Dashboard',
   '/tersio help — this table',
-  'mode switches: /caveman /rtk /combo (tersio) + /ponytail (upstream) + /headroom',
+  'mode switches: /caveman /rtk /combo (tersio) + /ponytail (upstream) + /tokenfold',
 ].join('\n');
 
 async function openScorecard(pi: ExtensionApi, ctx?: ExtensionCtx, offline = false): Promise<void> {
@@ -199,8 +199,8 @@ export default function tersioCommandsExtension(pi: ExtensionApi): void {
         await openScorecard(pi, ctx, parts.includes('--offline'));
         return;
       }
-      // Removed mode switches redirect to their own commands, so there is one spelling: /caveman, /rtk, /combo, /ponytail, /headroom.
-      if (sub === 'caveman' || sub === 'rtk' || sub === 'combo' || sub === 'ponytail' || sub === 'headroom') {
+      // Removed mode switches redirect to their own commands, so there is one spelling: /caveman, /rtk, /combo, /ponytail, /tokenfold.
+      if (sub === 'caveman' || sub === 'rtk' || sub === 'combo' || sub === 'ponytail' || sub === 'tokenfold') {
         ctx?.ui?.notify?.(`Use /${sub} instead — /tersio no longer duplicates mode switches.\n${HELP}`, 'warning');
         return;
       }

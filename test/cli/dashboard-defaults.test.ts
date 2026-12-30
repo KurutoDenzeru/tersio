@@ -87,7 +87,7 @@ finish();
       DSH_HOME: path.join(home, '.dsh'),
       CODEX_HOME: path.join(home, '.codex'),
       CODEX_CLI_PATH: codex,
-      TERSIO_HEADROOM_BIN: path.join(home, 'no-headroom'),
+      TERSIO_TOKENFOLD_BIN: path.join(home, 'no-tokenfold'),
       CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
       LOCALAPPDATA: path.join(home, 'localappdata'),
       APPDATA: path.join(home, 'appdata'),
@@ -180,7 +180,7 @@ test('dashboard omits unavailable OMP add-ons and reports the active OpenCode co
     try {
       const report: { rows: Array<{ label: string; warn?: boolean }> } = await (await fetch(`${url}/doctor`)).json();
       expect(report.rows).toContainEqual(expect.objectContaining({ label: 'Oh My Pi profile', warn: true }));
-      for (const label of ['🪨 Caveman rule', '🥔 pstack', '🧠 Ponytail']) {
+      for (const label of ['🪨 Caveman rule', '🧠 Ponytail']) {
         expect(report.rows.map((row) => row.label)).toEqual(expect.not.arrayContaining([label]));
       }
       expect(report.rows.map((row) => row.label)).toContain('🗜️ RTK binary');
@@ -230,11 +230,11 @@ test('a malformed settings file fails the save and keeps the dashboard running',
   }
 }, 25_000);
 
-test('dashboard saves OMP Headroom as a session-only default without changing shared or other host defaults', async () => {
+test('dashboard saves OMP Tokenfold as a session-only default without changing shared or other host defaults', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-dashboard-omp-mode-'));
   const file = path.join(home, '.tersio', 'settings.json');
   mkdirSync(path.dirname(file), { recursive: true });
-  const before = JSON.stringify({ headroomDefault: 'off', hosts: { pi: { headroomDefault: 'on' } } });
+  const before = JSON.stringify({ tokenfoldDefault: 'off', hosts: { pi: { tokenfoldDefault: 'on' } } });
   writeFileSync(file, before);
   try {
     const { child, url } = await startDashboard(home, repairFixture(home).env, Boolean(bunRuntime()));
@@ -247,20 +247,20 @@ test('dashboard saves OMP Headroom as a session-only default without changing sh
         });
       const accepted = await save({
         host: 'omp',
-        headroomDefault: 'on',
+        tokenfoldDefault: 'on',
         cavemanDefault: 'full',
         trim2Default: true,
       });
       expect(accepted.status).toBe(200);
       expect(await accepted.json()).toMatchObject({
         ok: true,
-        headroomDefault: 'on',
+        tokenfoldDefault: 'on',
         warning: expect.stringContaining('session-only transport'),
       });
       const afterOn = JSON.parse(readFileSync(file, 'utf8'));
-      expect(afterOn.headroomDefault).toBe('off');
-      expect(afterOn.hosts?.pi?.headroomDefault).toBe('on');
-      expect(afterOn.hosts?.omp).toMatchObject({ headroomDefault: 'on', cavemanDefault: 'full', trim2Default: true });
+      expect(afterOn.tokenfoldDefault).toBe('off');
+      expect(afterOn.hosts?.pi?.tokenfoldDefault).toBe('on');
+      expect(afterOn.hosts?.omp).toMatchObject({ tokenfoldDefault: 'on', cavemanDefault: 'full', trim2Default: true });
       const getAfterOn: { hosts?: Record<string, { trim2Default?: boolean }> } = await (
         await fetch(`${url}/settings`)
       ).json();
@@ -280,31 +280,31 @@ test('dashboard saves OMP Headroom as a session-only default without changing sh
       expect(JSON.parse(readFileSync(file, 'utf8')).hosts.dsh.trim2Default).toBe(true);
       expect(JSON.parse(readFileSync(file, 'utf8')).hosts.omp.trim2Default).toBe(false);
 
-      expect((await save({ host: 'omp', headroomDefault: 'off' })).status).toBe(200);
+      expect((await save({ host: 'omp', tokenfoldDefault: 'off' })).status).toBe(200);
       const afterOff = JSON.parse(readFileSync(file, 'utf8'));
-      expect(afterOff.headroomDefault).toBe('off');
-      expect(afterOff.hosts?.pi?.headroomDefault).toBe('on');
-      expect(afterOff.hosts?.omp ?? {}).not.toHaveProperty('headroomDefault');
-      expect((await save({ host: 'omp', headroomDefault: 'inherit' })).status).toBe(200);
-      const shared = await save({ headroomDefault: 'on' });
+      expect(afterOff.tokenfoldDefault).toBe('off');
+      expect(afterOff.hosts?.pi?.tokenfoldDefault).toBe('on');
+      expect(afterOff.hosts?.omp ?? {}).not.toHaveProperty('tokenfoldDefault');
+      expect((await save({ host: 'omp', tokenfoldDefault: 'inherit' })).status).toBe(200);
+      const shared = await save({ tokenfoldDefault: 'on' });
       expect(shared.status).toBe(200);
       expect(await shared.json()).toMatchObject({
         ok: true,
-        headroomDefault: 'on',
+        tokenfoldDefault: 'on',
         warning: expect.stringContaining(
           'discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it',
         ),
       });
-      expect(JSON.parse(readFileSync(file, 'utf8')).headroomDefault).toBe('on');
-      expect((await save({ host: 'omp', headroomDefault: 'off' })).status).toBe(200);
-      expect(JSON.parse(readFileSync(file, 'utf8')).hosts.omp.headroomDefault).toBe('off');
+      expect(JSON.parse(readFileSync(file, 'utf8')).tokenfoldDefault).toBe('on');
+      expect((await save({ host: 'omp', tokenfoldDefault: 'off' })).status).toBe(200);
+      expect(JSON.parse(readFileSync(file, 'utf8')).hosts.omp.tokenfoldDefault).toBe('off');
       const beforeInherit = readFileSync(file, 'utf8');
-      const inherit = await save({ host: 'omp', headroomDefault: 'inherit' });
+      const inherit = await save({ host: 'omp', tokenfoldDefault: 'inherit' });
       expect(inherit.status).toBe(200);
       const afterInherit = JSON.parse(readFileSync(file, 'utf8'));
-      expect(afterInherit.hosts?.omp ?? {}).not.toHaveProperty('headroomDefault');
+      expect(afterInherit.hosts?.omp ?? {}).not.toHaveProperty('tokenfoldDefault');
       expect(readFileSync(file, 'utf8')).not.toBe(beforeInherit);
-      expect((await save({ host: 'pi', headroomDefault: 'on' })).status).toBe(200);
+      expect((await save({ host: 'pi', tokenfoldDefault: 'on' })).status).toBe(200);
     } finally {
       await stopDashboard(child);
     }
@@ -561,7 +561,7 @@ async function exerciseMcp(
             { name: 'tersio_hosts' },
             { name: 'tersio_sessions' },
             { name: 'tersio_modes' },
-            { name: 'tersio_headroom' },
+            { name: 'tersio_tokenfold' },
             { name: 'tersio_codegraph' },
           ],
         },

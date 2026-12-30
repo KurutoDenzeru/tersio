@@ -8,7 +8,7 @@ import type {
   AgentCostMix,
   AgentErrorGroup,
   AgentErrorModelRow,
-  AgentHeadroom,
+  AgentTokenfold,
   AgentModelPerformancePoint,
   AgentOverall,
   AgentProviderHour,
@@ -37,9 +37,9 @@ import { priceResolver } from './pricing.ts';
 import type { PriceHit } from './pricing.ts';
 import { usageDbPath } from './usage-store.ts';
 import { readRtkGainByVerb, rtkGainFailure } from './rtk-gain.ts';
-import { readHeadroomDoctorAsync, readHeadroomSavingsAsync, readHeadroomStats } from './headroom-gain.ts';
-import { headroomProxyPort } from './headroom-proxy.ts';
-import { describeHeadroomRoute, readHeadroomRoute } from './headroom-routing.ts';
+import { readTokenfoldDoctorAsync, readTokenfoldSavingsAsync, readTokenfoldStats } from './tokenfold-gain.ts';
+import { tokenfoldProxyPort } from './tokenfold-proxy.ts';
+import { describeTokenfoldRoute, readTokenfoldRoute } from './tokenfold-routing.ts';
 import type { RtkAdoption } from './usage-ledger.ts';
 import { hostOfSessionFile, readRtkAdoption, readSessionText, usdCost } from './usage-ledger.ts';
 import { codexModelIdentity, codexTotalKey, looksLikeCodexTranscript, parseCodexTranscript } from './codex-transcript.ts';
@@ -233,10 +233,10 @@ function readRtk(cutoff: number): AgentRtk {
   };
 }
 
-/** Headroom's durable compression savings, read through its own `savings --json`. */
+/** Tokenfold's durable compression savings, read through its own `savings --json`. */
 
 /** A read that never ran, so a page draws "not measured" rather than a row of zeros. */
-const EMPTY_HEADROOM: AgentHeadroom = {
+const EMPTY_TOKENFOLD: AgentTokenfold = {
   measured: false,
   failure: '',
   tokensSaved: 0,
@@ -253,16 +253,16 @@ const EMPTY_HEADROOM: AgentHeadroom = {
   routing: { measured: false, failure: '', proxyUp: false, routedAgents: 0, failing: [] },
 };
 
-/** Headroom's savings for the ledger's own windows; it aggregates, so no cutoff of ours applies. */
-export async function readHeadroomReport(): Promise<AgentHeadroom> {
+/** Tokenfold's savings for the ledger's own windows; it aggregates, so no cutoff of ours applies. */
+export async function readTokenfoldReport(): Promise<AgentTokenfold> {
   const [gain, doctor] = await Promise.all([
-    readHeadroomSavingsAsync(),
-    readHeadroomDoctorAsync({ port: headroomProxyPort() }),
+    readTokenfoldSavingsAsync(),
+    readTokenfoldDoctorAsync({ port: tokenfoldProxyPort() }),
   ]);
-  const proxyStats = readHeadroomStats();
+  const proxyStats = readTokenfoldStats();
   const routes = ['omp', 'opencode'].map((host) => {
-    const route = readHeadroomRoute(host);
-    return { host, measured: route.measured, routed: route.routed, text: describeHeadroomRoute(route) };
+    const route = readTokenfoldRoute(host);
+    return { host, measured: route.measured, routed: route.routed, text: describeTokenfoldRoute(route) };
   });
   // A check about spend policy is advice, not routing health: it reads the same on a machine that
   // works, so it would sit in the Tools page as a permanent warning nobody can clear.
@@ -343,7 +343,7 @@ export function emptyAgentStats(range: RangeKey = '24h'): AgentStats {
     toolsByModel: [],
     toolSeries: [],
     rtk: EMPTY_RTK,
-    headroom: EMPTY_HEADROOM,
+    tokenfold: EMPTY_TOKENFOLD,
     usageSeries: [],
     windowInsights: [],
     providerHourly: [],

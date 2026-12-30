@@ -61,8 +61,7 @@ const CAVEMAN_DEFAULTS = new Set(['off', 'lite', 'full', 'ultra', 'megacave-lite
 // The dashboard's accent picker; the ids match lib/accent.ts, and a new port cannot keep them.
 const ACCENT_DEFAULTS = new Set(['emerald', 'violet', 'slate', 'cyan', 'rose', 'amber', 'orange']);
 const PONYTAIL_DEFAULTS = new Set(['off', 'lite', 'full', 'ultra']);
-const PSTACK_DEFAULTS = new Set(['off', 'on']);
-const HEADROOM_DEFAULTS = new Set(['off', 'on']);
+const TOKENFOLD_DEFAULTS = new Set(['off', 'on']);
 const RTK_DEFAULTS = new Set(['on', 'off']);
 const CODEGRAPH_DEFAULTS = new Set(['on', 'off']);
 
@@ -119,8 +118,7 @@ const VALUE_FLAGS = new Set([
   '--combo-default',
   '--caveman-default',
   '--ponytail-default',
-  '--pstack-default',
-  '--headroom-default',
+  '--tokenfold-default',
   '--rtk-default',
   '--codegraph-default',
   '--codegraph-sync',
@@ -191,8 +189,7 @@ const rawComboFlag = parseModeFlag('--combo-default', new Set([...COMBO_DEFAULTS
 const comboDefaultFlag = rawComboFlag && COMBO_RETIRED.has(rawComboFlag) ? 'lite' : rawComboFlag;
 const cavemanDefaultFlag = parseModeFlag('--caveman-default', CAVEMAN_DEFAULTS);
 const ponytailDefaultFlag = parseModeFlag('--ponytail-default', PONYTAIL_DEFAULTS);
-const pstackDefaultFlag = parseModeFlag('--pstack-default', PSTACK_DEFAULTS);
-const headroomDefaultFlag = parseModeFlag('--headroom-default', HEADROOM_DEFAULTS);
+const tokenfoldDefaultFlag = parseModeFlag('--tokenfold-default', TOKENFOLD_DEFAULTS);
 const rtkDefaultFlag = parseModeFlag('--rtk-default', RTK_DEFAULTS);
 const codegraphDefaultFlag = parseModeFlag('--codegraph-default', CODEGRAPH_DEFAULTS);
 const codegraphSyncFlag = parseEnum(flagValue('--codegraph-sync'), new Set(CODEGRAPH_SYNC_MODES), '--codegraph-sync');
@@ -202,8 +199,7 @@ const profileFlagsGiven = [
   cavemanDefaultFlag,
   rtkDefaultFlag,
   ponytailDefaultFlag,
-  pstackDefaultFlag,
-  headroomDefaultFlag,
+  tokenfoldDefaultFlag,
   codegraphDefaultFlag,
   codegraphSyncFlag,
 ].some((flag) => flag !== undefined);
@@ -441,8 +437,7 @@ export {
   PACKAGE_VERSION,
   CAVEMAN_DEFAULTS,
   PONYTAIL_DEFAULTS,
-  PSTACK_DEFAULTS,
-  HEADROOM_DEFAULTS,
+  TOKENFOLD_DEFAULTS,
   RTK_DEFAULTS,
   CODEGRAPH_DEFAULTS,
   COMBO_PRESET_MODES,
@@ -488,8 +483,7 @@ export {
   comboDefaultFlag,
   cavemanDefaultFlag,
   ponytailDefaultFlag,
-  pstackDefaultFlag,
-  headroomDefaultFlag,
+  tokenfoldDefaultFlag,
   rtkDefaultFlag,
   codegraphDefaultFlag,
   codegraphSyncFlag,

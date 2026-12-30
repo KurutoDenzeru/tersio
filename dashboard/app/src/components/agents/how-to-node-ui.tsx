@@ -24,7 +24,7 @@ import {
     checkVendor,
     fetchHealth,
     fetchRoutes,
-    type HeadroomRouteTarget,
+    type TokenfoldRouteTarget,
     type HealthReport,
     type LitellmCompressionState,
     postRoute,
@@ -216,8 +216,7 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
                 ? Boolean(pick("rtkDefault", false))
                 : false,
             ponytailDefault: String(pick("ponytailDefault", "off")),
-            pstackDefault: String(pick("pstackDefault", "off")),
-            headroomDefault: String(pick("headroomDefault", "off")),
+            tokenfoldDefault: String(pick("tokenfoldDefault", "off")),
             codegraphDefault: String(pick("codegraphDefault", "on")),
             codegraphSync: typeof d.codegraphSync === "string" ? d.codegraphSync : "live",
           }
@@ -322,8 +321,8 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
         if (row.field === "trim2Default" && !supportsTrim2) return null
         const raw = current[row.field]
         const isBoolean = row.field === "rtkDefault" || row.field === "trim2Default"
-        // Headroom stores "on"/"off" strings; boolean defaults use the same switch.
-        const isToggle = isBoolean || row.field === "headroomDefault"
+        // Tokenfold stores "on"/"off" strings; boolean defaults use the same switch.
+        const isToggle = isBoolean || row.field === "tokenfoldDefault"
         const value = String(raw ?? "off")
         const locked = !loaded
         if (isToggle) {
@@ -454,7 +453,7 @@ export function ModeDrawer({
   useEffect(() => {
     if (open) void fetchHealth().then(setHealth)
   }, [open])
-  const key = (MODES.find((m) => m.key === node)?.key ?? "headroom") as keyof typeof PICKER
+  const key = (MODES.find((m) => m.key === node)?.key ?? "tokenfold") as keyof typeof PICKER
   const picker = PICKER[key]
   const installed = HOSTS.filter(
     (h) =>
@@ -614,9 +613,9 @@ export function HostDrawer({
           {hostId === "omp" && (
             <Alert>
               <Icon name="circle-exclamation-point" className="size-4" />
-              <AlertTitle>Headroom for OMP is session-only</AlertTitle>
+              <AlertTitle>Tokenfold for OMP is session-only</AlertTitle>
               <AlertDescription>
-                Turn on the shared Headroom default and a new OMP session uses a session-only
+                Turn on the shared Tokenfold default and a new OMP session uses a session-only
                 transport to compress supported OpenAI Completions and Responses, Anthropic, Google
                 and Codex payloads without replacing providers. Custom providers without payload
                 events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may
@@ -726,8 +725,8 @@ export function VendorFooter({
   loaded,
   onAfter,
 }: {
-  tool: "headroom" | "rtk"
-  source: "Headroom" | "RTK"
+  tool: "tokenfold" | "rtk"
+  source: "Tokenfold" | "RTK"
   open: boolean
   installed: boolean
   /** False while health is still unread, so the footer never offers an action on a guess. */
@@ -797,7 +796,7 @@ export function VendorFooter({
     }
     toast(result.detail, "Runs in the background.", "check")
     // The job is detached, so the bar rides a health poll: it ends when the binary state flips.
-    const key = tool === "headroom" ? "headroom" : "rtk"
+    const key = tool === "tokenfold" ? "tokenfold" : "rtk"
     const wasVersion = row?.pin ?? null
     // uv tool upgrade downloads and relinks, so give it longer than a version flip usually takes.
     for (let tick = 0; tick < 90; tick += 1) {
@@ -927,8 +926,8 @@ function VersionPill({ version }: { version: string | null }) {
   )
 }
 
-/** The plain-language announcement a switch flip makes: the route changed, not how headroom did it. */
-/** Which install option this agent uses: headroom's own config block, or an endpoint swap Tersio owns. */
+/** The plain-language announcement a switch flip makes: the route changed, not how tokenfold did it. */
+/** Which install option this agent uses: tokenfold's own config block, or an endpoint swap Tersio owns. */
 function routeKind(target: { durable?: boolean }): string {
   return target.durable ? "durable" : "routed"
 }
@@ -942,21 +941,21 @@ export function routeNotice(
   if (!on) {
     if (target?.durable)
       return {
-        title: `${label} no longer has headroom built in.`,
+        title: `${label} no longer has tokenfold built in.`,
         desc: "Its integration is undone.",
       }
     return {
-      title: `${label} no longer starts through headroom.`,
+      title: `${label} no longer starts through tokenfold.`,
       desc: "It launches the way it did before.",
     }
   }
   if (target?.durable)
-    return { title: `${label} has headroom built in now.`, desc: "It stays on across restarts." }
-  return { title: `${label} starts through headroom now.`, desc: "Its next session picks it up." }
+    return { title: `${label} has tokenfold built in now.`, desc: "It stays on across restarts." }
+  return { title: `${label} starts through tokenfold now.`, desc: "Its next session picks it up." }
 }
 
-/** The headroom node opens the route drawer: one switch per agent, pointing it at the local proxy. */
-export function HeadroomDrawer({
+/** The tokenfold node opens the route drawer: one switch per agent, pointing it at the local proxy. */
+export function TokenfoldDrawer({
   open,
   onOpenChange,
   modes,
@@ -968,7 +967,7 @@ export function HeadroomDrawer({
   onSaved,
 }: Omit<NodeSurfaceProps, "node">) {
   const toast = useToast()
-  const [routes, setRoutes] = useState<Array<HeadroomRouteTarget> | null>(null)
+  const [routes, setRoutes] = useState<Array<TokenfoldRouteTarget> | null>(null)
   const [endpoint, setEndpoint] = useState<string | null>(null)
   const [port, setPort] = useState<number | null>(null)
   const [sessionBridgePort, setSessionBridgePort] = useState<number | null>(null)
@@ -980,11 +979,11 @@ export function HeadroomDrawer({
     (host) =>
       `${host.id}:${hostState.installed[host.id] === true}:${hostState.present[host.id] === true}`,
   ).join(",")
-  const headroomInstalled = health?.headroom?.present ?? false
+  const tokenfoldInstalled = health?.tokenfold?.present ?? false
   // The drawer re-reads health on open, so its own read is what the header and footer wait for.
   const ready = loaded && health !== null
-  const picker = PICKER.headroom
-  const current = nodeValue("headroom", "all", modes)
+  const picker = PICKER.tokenfold
+  const current = nodeValue("tokenfold", "all", modes)
 
   const readRoutes = (): void => {
     void fetchRoutes().then((state) => {
@@ -1033,26 +1032,26 @@ export function HeadroomDrawer({
       })
   }
 
-  const renderRow = (target: HeadroomRouteTarget) => {
+  const renderRow = (target: TokenfoldRouteTarget) => {
     const on = target.routed
     // OMP never takes a durable route (its upstream cannot be verified before sending), so the
     // row states what actually compresses it: the session gateway the shared default starts.
     const sessionOnly =
       target.name === "omp" &&
       !on &&
-      headroomInstalled &&
-      nodeValue("headroom", "omp", modes) === "on"
+      tokenfoldInstalled &&
+      nodeValue("tokenfold", "omp", modes) === "on"
     // The badge reads OMP's own section, which can disagree with the shared switch below; every
     // string names the section that decided, so it never points at a control that changes nothing.
     // `inherit` is a stored value the shared switch owns, so it is not an OMP override.
-    const storedOverride = target.name === "omp" ? modes?.hosts?.omp?.headroomDefault : undefined
+    const storedOverride = target.name === "omp" ? modes?.hosts?.omp?.tokenfoldDefault : undefined
     const ompOverride = storedOverride === "inherit" ? undefined : storedOverride
     const ompSource = ompOverride === undefined ? "The shared session default" : "OMP's own default"
-    const ompFix = !headroomInstalled
-      ? "Install Headroom first: it is not on PATH, so no session compresses."
+    const ompFix = !tokenfoldInstalled
+      ? "Install Tokenfold first: it is not on PATH, so no session compresses."
       : ompOverride === undefined
-        ? "Turn on Default for new sessions below, or run /headroom on in a session."
-        : "Change it with the Headroom row in Oh My Pi's own drawer, or: tersio modes headroom on --host omp"
+        ? "Turn on Default for new sessions below, or run /tokenfold on in a session."
+        : "Change it with the Tokenfold row in Oh My Pi's own drawer, or: tersio modes tokenfold on --host omp"
     const canRestoreOmp = target.name === "omp" && on
     const present = target.agentPresent !== false
     const installed = target.agentInstalled === true
@@ -1116,9 +1115,9 @@ export function HeadroomDrawer({
           <Switch
             size="sm"
             checked={on}
-            disabled={routeBusy !== null || (!headroomInstalled && !canRestoreOmp)}
+            disabled={routeBusy !== null || (!tokenfoldInstalled && !canRestoreOmp)}
             onCheckedChange={(next: boolean) => toggleRoute(target.name, next)}
-            aria-label={"Route " + target.label + " through headroom"}
+            aria-label={"Route " + target.label + " through tokenfold"}
           />
         )}
       </div>
@@ -1134,16 +1133,16 @@ export function HeadroomDrawer({
               <span aria-hidden="true" className="text-[13px] leading-none">
                 🍃
               </span>
-              <span className="min-w-0 truncate">headroom</span>
+              <span className="min-w-0 truncate">tokenfold</span>
               {ready ? (
-                <VersionPill version={health?.headroom?.version ?? null} />
+                <VersionPill version={health?.tokenfold?.version ?? null} />
               ) : (
                 <Skeleton className="ml-auto h-3.5 w-12 rounded" />
               )}
             </span>
           </DrawerTitle>
           <DrawerDescription className="text-[11px] leading-relaxed">
-            {ABOUT.headroom}
+            {ABOUT.tokenfold}
           </DrawerDescription>
         </DrawerHeader>
         <div className="grid min-h-0 flex-1 content-start gap-5 overflow-y-auto px-6 py-4 pb-5">
@@ -1212,7 +1211,7 @@ export function HeadroomDrawer({
             ) : null}
             {routes?.some((target) => !target.durable) && endpoint ? (
               <p className="m-0 rounded-lg border border-line bg-track/40 px-2.5 py-2 text-[10px] leading-relaxed text-dim">
-                {/* Named from the routes, so a host that keeps headroom's own block never reads as an endpoint swap. */}
+                {/* Named from the routes, so a host that keeps tokenfold's own block never reads as an endpoint swap. */}
                 {routes
                   .filter((target) => !target.durable)
                   .map((target) => target.label)
@@ -1228,8 +1227,8 @@ export function HeadroomDrawer({
             </p>
             {health === null ? (
               <Skeleton className="h-8 w-full rounded-md" />
-            ) : !headroomInstalled ? (
-              <NotInstalledNote tool="headroom" />
+            ) : !tokenfoldInstalled ? (
+              <NotInstalledNote tool="tokenfold" />
             ) : modes === null ? (
               <Skeleton className="h-8 w-full rounded-md" />
             ) : (
@@ -1239,7 +1238,7 @@ export function HeadroomDrawer({
                 checked={current === "on"}
                 disabled={busy !== null}
                 onCheckedChange={(on: boolean) => {
-                  onSet("headroom", picker.field, on ? "on" : "off")
+                  onSet("tokenfold", picker.field, on ? "on" : "off")
                   onSaved()
                 }}
               />
@@ -1247,10 +1246,10 @@ export function HeadroomDrawer({
           </div>
         </div>
         <VendorFooter
-          tool="headroom"
-          source="Headroom"
+          tool="tokenfold"
+          source="Tokenfold"
           open={open}
-          installed={headroomInstalled}
+          installed={tokenfoldInstalled}
           loaded={ready}
           onAfter={() => void fetchHealth().then(setHealth)}
         />
@@ -1275,7 +1274,7 @@ export function RtkDrawer({
     void fetchHealth().then(setHealth)
   }, [open])
   const rtkInstalled = health?.rtk?.present ?? false
-  // Same rule as headroom: this drawer's own health read decides when its header and footer are real.
+  // Same rule as tokenfold: this drawer's own health read decides when its header and footer are real.
   const ready = loaded && health !== null
   const picker = PICKER.rtk
   const current = nodeValue("rtk", "all", modes)

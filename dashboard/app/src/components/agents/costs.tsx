@@ -369,7 +369,7 @@ export function CostsPage({ agent, money }: { agent: AgentStats; money: (v: numb
         >
           Requests
         </a>
-        . Per-request Headroom savings are not recorded.
+        . Per-request Tokenfold savings are not recorded.
       </p>
 
       {/* The 2fr / 1fr split matches the Providers page, where the burn chart carries the pair.

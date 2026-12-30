@@ -15,9 +15,8 @@ export const CODEX_PLUGIN_FILES = [
   'skills/combo/SKILL.md',
   'skills/caveman/SKILL.md',
   'skills/ponytail/SKILL.md',
-  'skills/pstack/SKILL.md',
   'skills/rtk/SKILL.md',
-  'skills/headroom/SKILL.md',
+  'skills/tokenfold/SKILL.md',
   'skills/tersio/SKILL.md',
   'skills/tersio-modes/SKILL.md',
 ] as const;

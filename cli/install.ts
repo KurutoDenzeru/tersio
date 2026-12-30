@@ -22,7 +22,7 @@ import {
     execP,
     getOmpAgentDir,
     getOmpPluginsDir,
-    headroomDefaultFlag,
+    tokenfoldDefaultFlag,
     HOME,
     IS_WINDOWS,
     NPM_BIN,
@@ -32,7 +32,6 @@ import {
     parseJsonObject,
     ponytailDefaultFlag,
     profileFlagsGiven,
-    pstackDefaultFlag,
     readPluginsPackage,
     rtkDefaultFlag,
     shortError,
@@ -42,6 +41,7 @@ import {
 } from './common.ts';
 import {
     askInteractiveChoice,
+    askInteractiveMultiSelect,
     askInteractiveConfirm,
     closeRL,
     execNetwork,
@@ -69,7 +69,7 @@ import {
     pigAgentDir,
     readTextIfExists,
     resolveCodexBinary,
-    resolveHeadroomBinary,
+    resolveTokenfoldBinary,
     resolveHostBinary,
     resolveRtkBinary,
     RTK_INSTALL_DOCS,
@@ -78,20 +78,20 @@ import {
 } from '../extensions/shared/utils.ts';
 import {patchState} from '../extensions/shared/state.ts';
 import {CAVEMAN_PIN} from './upstream.ts';
-import {headroomHostSupported, headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
+import {tokenfoldHostSupported, tokenfoldProxyUrl} from '../extensions/shared/tokenfold-proxy.ts';
 import {
     ensureTersioMcp,
     repointTersioMcp,
     tersioMcpConfigured,
     tersioMcpSupported,
 } from '../extensions/shared/mcp-config.ts';
-import {ensureHeadroomRuntime, headroomFitsMachine} from '../extensions/shared/headroom-runtime.ts';
+import {ensureTokenfoldRuntime, tokenfoldFitsMachine} from '../extensions/shared/tokenfold-runtime.ts';
 import {resolveCodeGraphLibrary} from '../extensions/codegraph/shared.ts';
 import {disableCodeGraphTelemetry, installCodeGraphBundle} from '../extensions/codegraph/install.ts';
-import {headroomRoutePreflight, routedHeadroomUpstreams, routeHostOn} from '../extensions/shared/headroom-routes.ts';
+import {tokenfoldRoutePreflight, routedTokenfoldUpstreams, routeHostOn} from '../extensions/shared/tokenfold-routes.ts';
 import type {HostDefaultField, Profile} from './profile.ts';
 import {formatCliStatus, saveHostDefaults, storedProfile, storedProfileSync, writePluginSettings} from './profile.ts';
-import {OMP_SESSION_HEADROOM_NOTE} from './modes.ts';
+import {OMP_SESSION_TOKENFOLD_NOTE} from './modes.ts';
 import type {CodegraphSyncMode} from '../extensions/shared/plugin-settings.ts';
 import {
     codegraphReachable,
@@ -463,15 +463,10 @@ async function stepCombo(extDir: string, options: InstallOptions): Promise<void>
 }
 
 // The body is a Tersio fork of an upstream skill, so the install copies it and never fetches it.
-async function stepPstack(extDir: string, options: InstallOptions): Promise<void> {
-  if (!options.quiet) reportLine('optional', '🥔 pstack — the rigor mode');
-  await copySources(extDir, filesUnder('pstack'), 'pstack/index.ts', options);
-}
-
-// The mode tracks the user's own Headroom install and never installs it: opt-in end to end.
-async function stepHeadroom(extDir: string, options: InstallOptions): Promise<void> {
-  if (!options.quiet) reportLine('optional', '🍃 Headroom — the token-saver mode');
-  await copySources(extDir, filesUnder('headroom'), 'headroom/index.ts', options);
+// The mode tracks the user's own Tokenfold install and never installs it: opt-in end to end.
+async function stepTokenfold(extDir: string, options: InstallOptions): Promise<void> {
+  if (!options.quiet) reportLine('optional', '🍃 Tokenfold — the token-saver mode');
+  await copySources(extDir, filesUnder('tokenfold'), 'tokenfold/index.ts', options);
 }
 
 async function stepCodegraph(extDir: string, options: InstallOptions): Promise<void> {
@@ -521,8 +516,7 @@ async function stepOpencode(options: InstallOptions): Promise<void> {
   await stepTiming(dir, options);
   await copySources(dir, filesUnder('caveman'), 'caveman/index.ts', options);
   await stepCombo(dir, options);
-  await stepPstack(dir, options);
-  await stepHeadroom(dir, options);
+  await stepTokenfold(dir, options);
   await stepCodegraph(dir, options);
   await stepTrim2(dir, options);
   await copySources(dir, filesUnder('commands'), 'commands/index.ts', options);
@@ -579,8 +573,7 @@ async function resolveProfile(
   if (rtkDefaultFlag !== undefined)
     mutable.rtkDefault = rtkDefaultFlag === 'on' ? true : rtkDefaultFlag === 'off' ? false : 'inherit';
   if (ponytailDefaultFlag !== undefined) mutable.ponytailDefault = ponytailDefaultFlag;
-  if (pstackDefaultFlag !== undefined) profile.pstackDefault = pstackDefaultFlag;
-  if (headroomDefaultFlag !== undefined) profile.headroomDefault = headroomDefaultFlag;
+  if (tokenfoldDefaultFlag !== undefined) profile.tokenfoldDefault = tokenfoldDefaultFlag;
   if (codegraphDefaultFlag !== undefined) mutable.codegraphDefault = codegraphDefaultFlag;
   // The sync interval is shared by every agent, so it is written with the shared store on any install.
   if (codegraphSyncFlag !== undefined) profile.codegraphSync = codegraphSyncFlag as CodegraphSyncMode;
@@ -588,7 +581,7 @@ async function resolveProfile(
   const rtkLabel = mutable.rtkDefault === 'inherit' ? 'inherit' : profile.rtkDefault ? 'on' : 'off';
   if ((!opts.quiet && verbose) || dryRun)
     console.log(
-      `  Defaults${opts.host ? ` for ${opts.host}` : ''}: combo=${profile.comboDefault} (caveman=${profile.cavemanDefault} · rtk=${rtkLabel} · ponytail=${profile.ponytailDefault} · pstack=${profile.pstackDefault} · headroom=${profile.headroomDefault}) · codegraph=${profile.codegraphDefault} · codegraph sync=${profile.codegraphSync}`,
+      `  Defaults${opts.host ? ` for ${opts.host}` : ''}: combo=${profile.comboDefault} (caveman=${profile.cavemanDefault} · rtk=${rtkLabel} · ponytail=${profile.ponytailDefault} · tokenfold=${profile.tokenfoldDefault}) · codegraph=${profile.codegraphDefault} · codegraph sync=${profile.codegraphSync}`,
     );
   // Only a run that actually chose (a preset pick or a per-mode flag) may write a host's own section, and only the fields it chose.
   const chosenFields: HostDefaultField[] = [];
@@ -597,36 +590,35 @@ async function resolveProfile(
   if (rtkDefaultFlag !== undefined && !chosenFields.includes('rtkDefault')) chosenFields.push('rtkDefault');
   if (ponytailDefaultFlag !== undefined && !chosenFields.includes('ponytailDefault'))
     chosenFields.push('ponytailDefault');
-  if (pstackDefaultFlag !== undefined) chosenFields.push('pstackDefault');
-  if (headroomDefaultFlag !== undefined) chosenFields.push('headroomDefault');
+  if (tokenfoldDefaultFlag !== undefined) chosenFields.push('tokenfoldDefault');
   if (codegraphDefaultFlag !== undefined) chosenFields.push('codegraphDefault');
   return { profile, choseDefaults: comboChosen || profileFlagsGiven, chosenFields };
 }
 
-/** The optional Headroom prompt, asked once per interactive install after the combo preset; its enable rides the host section this install writes. */
-async function maybeInstallHeadroom(profile: Profile, quiet: boolean, host: HostId): Promise<boolean> {
-  // Every Tersio host has a model route Headroom can take, with or without its own writer.
-  if (!headroomHostSupported(host)) return false;
+/** The optional Tokenfold prompt, asked once per interactive install after the combo preset; its enable rides the host section this install writes. */
+async function maybeInstallTokenfold(profile: Profile, quiet: boolean, host: HostId): Promise<boolean> {
+  // Every Tersio host has a model route Tokenfold can take, with or without its own writer.
+  if (!tokenfoldHostSupported(host)) return false;
   // A proxy that cannot fit is not offered: the measured floor is the reason, and it is printed.
-  const machine = headroomFitsMachine();
+  const machine = tokenfoldFitsMachine();
   if (!machine.fits) {
     if (!quiet)
-      sayTagged(`  [note] Headroom skipped — ${machine.detail}. Set TERSIO_HEADROOM_FORCE=1 to install it anyway`);
+      sayTagged(`  [note] Tokenfold skipped — ${machine.detail}. Set TERSIO_TOKENFOLD_FORCE=1 to install it anyway`);
     return false;
   }
   if (!tty() || dryRun || applyUpdate || assumeYes) {
     // No prompt to answer, but a fresh install still gets one line about the optional mode.
-    if (!quiet && !dryRun && !applyUpdate && profile.headroomDefault !== 'on') {
-      sayTagged('  [note] Headroom is optional: enable it later with /headroom on, or from the dashboard');
+    if (!quiet && !dryRun && !applyUpdate && profile.tokenfoldDefault !== 'on') {
+      sayTagged('  [note] Tokenfold is optional: enable it later with /tokenfold on, or from the dashboard');
     }
     return false;
   }
-  if (resolveHeadroomBinary() !== null) {
+  if (resolveTokenfoldBinary() !== null) {
     const answer = await askInteractiveConfirm(
-      'Headroom is already installed — enable it for new sessions? (optional)',
+      'Tokenfold is already installed — enable it for new sessions? (optional)',
     );
     if (answer.status !== 'confirmed' || !answer.value) return false;
-    console.log('  🍃 Headroom — enabled');
+    console.log('  🍃 Tokenfold — enabled');
     return true;
   }
   // The prompt names the tool that will actually run, so the optional step has no surprises. The hint is built from the same argv the executor uses — `python3 -m pip` on POSIX, `pip` on Windows.
@@ -634,38 +626,38 @@ async function maybeInstallHeadroom(profile: Profile, quiet: boolean, host: Host
   const via = uv ? 'uv' : 'pip';
   const cmd = uv ? 'uv' : IS_WINDOWS ? 'pip' : 'python3';
   const installArgs = uv
-    ? ['tool', 'install', 'headroom-ai[all]']
+    ? ['tool', 'install', 'tokenfold-ai[all]']
     : IS_WINDOWS
-      ? ['install', '--user', 'headroom-ai[all]']
-      : ['-m', 'pip', 'install', '--user', 'headroom-ai[all]'];
+      ? ['install', '--user', 'tokenfold-ai[all]']
+      : ['-m', 'pip', 'install', '--user', 'tokenfold-ai[all]'];
   const installCommand = [cmd, ...installArgs].join(' ');
   const answer = await askInteractiveChoice(
-    '🍃 Headroom — optional token-saver (compresses tool output and history)',
+    '🍃 Tokenfold — optional token-saver (compresses tool output and history)',
     [
       { value: 'install', label: `Install now (${via})`, hint: `runs: ${installCommand}` },
-      { value: 'skip', label: 'Skip (optional)', hint: 'enable later with /headroom on or the dashboard' },
+      { value: 'skip', label: 'Skip (optional)', hint: 'enable later with /tokenfold on or the dashboard' },
     ],
     'skip',
   );
   if (answer.status !== 'selected' || answer.value !== 'install') return false;
-  console.log(`  🍃 Headroom — installing with ${via} (this can take a minute)…`);
+  console.log(`  🍃 Tokenfold — installing with ${via} (this can take a minute)…`);
   try {
     const shim = shimCommand(cmd, installArgs);
     await execP(shim.cmd, shim.args, { timeout: 300_000 });
   } catch {
-    sayTagged('  [warn] Headroom install failed — set it up later: pip install "headroom-ai[all]"');
+    sayTagged('  [warn] Tokenfold install failed — set it up later: pip install "tokenfold-ai[all]"');
     return false;
   }
-  if (resolveHeadroomBinary() === null) {
-    sayTagged('  [warn] Headroom installed, but its command is not reachable yet — enable it once it is on PATH');
+  if (resolveTokenfoldBinary() === null) {
+    sayTagged('  [warn] Tokenfold installed, but its command is not reachable yet — enable it once it is on PATH');
     return false;
   }
-  console.log('  🍃 Headroom — installed and enabled');
+  console.log('  🍃 Tokenfold — installed and enabled');
   return true;
 }
 
 /**
- * The optional CodeGraph prompt, asked once per interactive install right after Headroom's. CodeGraph
+ * The optional CodeGraph prompt, asked once per interactive install right after Tokenfold's. CodeGraph
  * is on by default, so Yes (the highlighted answer) changes nothing and No opts the target host out:
  * the answer rides the same host section the rest of the install writes.
  */
@@ -757,42 +749,42 @@ async function stepOmpSkills(packageRoot: string, options: InstallOptions): Prom
   if (!options.quiet) reportLine('config', `🛠️ /skill commands registered${verbose ? ` (${skillsDir})` : ''}`);
 }
 
-/** The Headroom half of a run: refresh the binary on --apply-update, then wire a supported host when the mode is on. */
-async function lifecycleHeadroom(host: HostId, enabled: boolean, profile: Profile, quiet: boolean): Promise<void> {
-  const bin = resolveHeadroomBinary();
+/** The Tokenfold half of a run: refresh the binary on --apply-update, then wire a supported host when the mode is on. */
+async function lifecycleTokenfold(host: HostId, enabled: boolean, profile: Profile, quiet: boolean): Promise<void> {
+  const bin = resolveTokenfoldBinary();
   if (!bin) return;
   if (applyUpdate && !dryRun) {
     try {
-      // `headroom update` asks before it upgrades; a piped stdin reads EOF and aborts, so `--yes` answers for it.
+      // `tokenfold update` asks before it upgrades; a piped stdin reads EOF and aborts, so `--yes` answers for it.
       await execP(bin, ['update', '--yes'], { timeout: 300_000, cwd: homeDir() });
-      sayTagged('  Headroom — updated to the latest release');
+      sayTagged('  Tokenfold — updated to the latest release');
     } catch (e) {
       // A partial update is not a success: the exit code tells a script what the summary line cannot.
       process.exitCode = 1;
-      sayTagged(`  [warn] Headroom update failed: ${shortError(e)} — run: headroom update`);
+      sayTagged(`  [warn] Tokenfold update failed: ${shortError(e)} — run: tokenfold update`);
     }
   }
-  if (hostCap(host)?.headroomGateway) {
-    if (!quiet && !dryRun && (enabled || profile.headroomDefault === 'on'))
-      sayTagged(`  🍃 Headroom — ${hostEntry(host).label}: ${OMP_SESSION_HEADROOM_NOTE}`);
+  if (hostCap(host)?.tokenfoldGateway) {
+    if (!quiet && !dryRun && (enabled || profile.tokenfoldDefault === 'on'))
+      sayTagged(`  🍃 Tokenfold — ${hostEntry(host).label}: ${OMP_SESSION_TOKENFOLD_NOTE}`);
     return;
   }
-  if (dryRun || !headroomHostSupported(host) || (!enabled && profile.headroomDefault !== 'on')) return;
+  if (dryRun || !tokenfoldHostSupported(host) || (!enabled && profile.tokenfoldDefault !== 'on')) return;
   try {
-    const proxyUrl = headroomProxyUrl();
-    const preflight = headroomRoutePreflight(host);
+    const proxyUrl = tokenfoldProxyUrl();
+    const preflight = tokenfoldRoutePreflight(host);
     if (preflight && !preflight.ok) throw new Error(preflight.detail);
     // The config points the agent at the proxy, so the runtime starts first, forwarding what the route needs.
-    const needs = routedHeadroomUpstreams(host);
+    const needs = routedTokenfoldUpstreams(host);
     if (needs.conflict) throw new Error(needs.conflict);
-    const runtime = await ensureHeadroomRuntime(bin, needs.upstreams);
+    const runtime = await ensureTokenfoldRuntime(bin, needs.upstreams);
     if (!runtime.ok) throw new Error(runtime.detail);
     // One writer per agent, all of them Tersio's: the route is written and put back here.
     const routed = await routeHostOn(host, proxyUrl);
     if (!routed.ok) throw new Error(routed.detail);
-    if (!quiet && verbose) sayTagged(`  🍃 Headroom — routed for ${hostEntry(host).label}`);
+    if (!quiet && verbose) sayTagged(`  🍃 Tokenfold — routed for ${hostEntry(host).label}`);
   } catch (e) {
-    if (!quiet) sayTagged(`  🍃 Headroom — ${hostEntry(host).label} integration failed: ${(e as Error).message}`);
+    if (!quiet) sayTagged(`  🍃 Tokenfold — ${hostEntry(host).label} integration failed: ${(e as Error).message}`);
   }
 }
 
@@ -819,7 +811,7 @@ async function runCommandMenu(): Promise<void> {
     }
   }
   updatePromptDone = true;
-  // The menu reads the check it just ran: a pending release names its version beside the update row, and the install row says up front that the optional Headroom step comes with it.
+  // The menu reads the check it just ran: a pending release names its version beside the update row, and the install row says up front that the optional Tokenfold step comes with it.
   const updateLabel = hasNewer ? `Update (${newer} available)` : 'Update';
   const updateHint = hasNewer
     ? `CLI ${PACKAGE_VERSION} → ${newer}; choose all agents or one`
@@ -829,8 +821,8 @@ async function runCommandMenu(): Promise<void> {
     [
       {
         value: 'install',
-        label: 'Install plugin (Headroom optional)',
-        hint: 'user scope + combo defaults; the Headroom install is offered next',
+        label: 'Install plugin (Tokenfold optional)',
+        hint: 'user scope + combo defaults; the Tokenfold install is offered next',
       },
       { value: 'update', label: updateLabel, hint: updateHint },
       { value: 'doctor', label: 'Doctor', hint: 'verify the installation' },
@@ -876,6 +868,7 @@ async function runCommandMenu(): Promise<void> {
             ]
           : []),
         { value: 'cli', label: 'Tersio CLI only', hint: 'leave agent extensions as they are' },
+        { value: 'binaries', label: 'Binaries', hint: 'rtk, tokenfold, codegraph, ponytail, caveman' },
       ];
       const pick = await askInteractiveChoice('Update what?', targets, targets[0].value);
       if (pick.status !== 'selected') {
@@ -883,6 +876,27 @@ async function runCommandMenu(): Promise<void> {
         process.exit(130);
       }
       let hosts: string[] = [];
+      if (pick.value === 'binaries') {
+        const binaries = await askInteractiveMultiSelect(
+          'Which binaries?',
+          [
+            { value: 'tokenfold', label: 'Tokenfold', hint: 'bundled proxy binary' },
+            { value: 'codegraph', label: 'CodeGraph', hint: 'bundled code map' },
+            { value: 'rtk', label: 'RTK', hint: 'updates with its own installer' },
+            { value: 'caveman', label: 'Caveman', hint: 'rule bodies, per agent' },
+            { value: 'ponytail', label: 'Ponytail', hint: 'bundled with Tersio' },
+          ],
+          ['tokenfold', 'codegraph'],
+        );
+        if (binaries.status !== 'selected') {
+          closeRL();
+          process.exit(130);
+        }
+        const { updateSelectedBinaries } = await import('./update.ts');
+        await updateSelectedBinaries(binaries.values);
+        closeRL();
+        break;
+      }
       if (pick.value === 'agents') {
         const agents = [
           {
@@ -978,8 +992,7 @@ async function stepPiLayer(options: InstallOptions): Promise<void> {
   await stepTiming(extDir, options);
   await stepCaveman(extDir, options);
   await stepCombo(extDir, options);
-  await stepPstack(extDir, options);
-  await stepHeadroom(extDir, options);
+  await stepTokenfold(extDir, options);
   await stepCodegraph(extDir, options);
   await stepTrim2(extDir, options);
   await stepTersioCommands(extDir, options);
@@ -1004,8 +1017,7 @@ async function stepPigLayer(options: InstallOptions): Promise<void> {
   await stepTiming(extDir, options);
   await stepCaveman(extDir, options);
   await stepCombo(extDir, options);
-  await stepPstack(extDir, options);
-  await stepHeadroom(extDir, options);
+  await stepTokenfold(extDir, options);
   await stepCodegraph(extDir, options);
   await stepTrim2(extDir, options);
   await stepTersioCommands(extDir, options);
@@ -1109,8 +1121,7 @@ async function stepDsh(installOptions: InstallOptions): Promise<void> {
     reportLine('modes', '🪨 Caveman — session mode and rule bodies');
     reportLine('modes', '🧠 Ponytail — bundled in this plugin');
     reportLine('modes', '🧩 Combo — preset switch');
-    reportLine('optional', '🥔 pstack — the rigor mode');
-    reportLine('optional', '🍃 Headroom — the token-saver mode');
+    reportLine('optional', '🍃 Tokenfold — the token-saver mode');
     reportLine('optional', '🕸️ CodeGraph — knowledge graph extension');
   }
   if (installOptions.dryRun) {
@@ -1194,7 +1205,7 @@ async function stepCodex(options: InstallOptions): Promise<void> {
     );
   }
   // Current Codex removed plugin-declared hooks, so the copy inside the plugin never runs. The
-  // user-level file is the only surface that does, and it is the one rtk and headroom also use.
+  // user-level file is the only surface that does, and it is the one rtk and tokenfold also use.
   const installed = ensureCodexUserHook(codexHookCommand(), codexUserHooksFile(), Boolean(options.dryRun));
   if (!options.quiet) {
     reportLine('config', `🤖 Codex — plugin ${state.version ?? 'installed'} enabled`);
@@ -1279,9 +1290,9 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     console.error(`[fail] ${(e as Error).message}`);
     process.exit(1);
   }
-  const ompHeadroomRequest =
-    (forcedHost ?? pinned) === 'omp' && (headroomDefaultFlag === 'on' || headroomDefaultFlag === 'inherit');
-  if (command === null && tty() && !yes && !updatePromptDone && !ompHeadroomRequest) {
+  const ompTokenfoldRequest =
+    (forcedHost ?? pinned) === 'omp' && (tokenfoldDefaultFlag === 'on' || tokenfoldDefaultFlag === 'inherit');
+  if (command === null && tty() && !yes && !updatePromptDone && !ompTokenfoldRequest) {
     await runCommandMenu();
     return;
   }
@@ -1295,14 +1306,14 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   // A default the run actually chose (flag, pinned host, or an interactive pick) belongs to that agent; a bare reinstall keeps the shared store.
   const hostExplicit = forcedHost !== undefined || pinned !== undefined || hostChosen;
   // A gateway host has no durable route to write, so its preflight refusal must not block the saved default.
-  const headroomRefusal = hostCap(targetHost)?.headroomGateway ? null : headroomRoutePreflight(targetHost);
+  const tokenfoldRefusal = hostCap(targetHost)?.tokenfoldGateway ? null : tokenfoldRoutePreflight(targetHost);
   if (
-    headroomRefusal &&
-    !headroomRefusal.ok &&
-    (headroomDefaultFlag === 'on' ||
-      (hostExplicit && headroomDefaultFlag === 'inherit' && storedProfileSync().headroomDefault === 'on'))
+    tokenfoldRefusal &&
+    !tokenfoldRefusal.ok &&
+    (tokenfoldDefaultFlag === 'on' ||
+      (hostExplicit && tokenfoldDefaultFlag === 'inherit' && storedProfileSync().tokenfoldDefault === 'on'))
   ) {
-    console.error(`[fail] Cannot enable Headroom: ${headroomRefusal.detail}`);
+    console.error(`[fail] Cannot enable Tokenfold: ${tokenfoldRefusal.detail}`);
     process.exitCode = 1;
     closeRL();
     return;
@@ -1354,20 +1365,20 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     quiet,
     host: hostExplicit ? targetHost : null,
   });
-  // The optional Headroom prompt comes right after the combo preset. With a chosen host the enable rides that agent's own section; a bare install has no section to ride, so the shared default carries it.
-  if (headroomRefusal && !headroomRefusal.ok && tty() && !quiet)
-    sayTagged(`  [note] Headroom — ${headroomRefusal.detail}`);
-  const headroomEnabled =
-    headroomRefusal && !headroomRefusal.ok ? false : await maybeInstallHeadroom(profile, quiet, targetHost);
-  if (headroomEnabled) {
-    if (!chosenFields.includes('headroomDefault')) chosenFields.push('headroomDefault');
-    if (!hostExplicit) profile.headroomDefault = 'on';
-  } else if (hostExplicit && !headroomHostSupported(targetHost)) {
+  // The optional Tokenfold prompt comes right after the combo preset. With a chosen host the enable rides that agent's own section; a bare install has no section to ride, so the shared default carries it.
+  if (tokenfoldRefusal && !tokenfoldRefusal.ok && tty() && !quiet)
+    sayTagged(`  [note] Tokenfold — ${tokenfoldRefusal.detail}`);
+  const tokenfoldEnabled =
+    tokenfoldRefusal && !tokenfoldRefusal.ok ? false : await maybeInstallTokenfold(profile, quiet, targetHost);
+  if (tokenfoldEnabled) {
+    if (!chosenFields.includes('tokenfoldDefault')) chosenFields.push('tokenfoldDefault');
+    if (!hostExplicit) profile.tokenfoldDefault = 'on';
+  } else if (hostExplicit && !tokenfoldHostSupported(targetHost)) {
     // No route means no endpoint change, so the host's own section starts off.
-    profile.headroomDefault = 'off';
-    if (!chosenFields.includes('headroomDefault')) chosenFields.push('headroomDefault');
+    profile.tokenfoldDefault = 'off';
+    if (!chosenFields.includes('tokenfoldDefault')) chosenFields.push('tokenfoldDefault');
   }
-  await lifecycleHeadroom(targetHost, headroomEnabled, profile, quiet);
+  await lifecycleTokenfold(targetHost, tokenfoldEnabled, profile, quiet);
   // The optional CodeGraph prompt rides the same slot: Yes keeps the default, No opts the target out.
   const codegraphChosen = await maybeAskCodegraph(profile, quiet, targetHost);
   if (codegraphChosen && !chosenFields.includes('codegraphDefault')) chosenFields.push('codegraphDefault');
@@ -1401,7 +1412,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     console.log(`\nWill install into ${target.label}:`);
     console.log(
       targetHost === 'codex'
-        ? '  caveman · ponytail · pstack session modes'
+        ? '  caveman · ponytail session modes'
         : '  caveman · rtk · ponytail session modes',
     );
     console.log(`  session defaults${verbose ? ` → ${tersioSettingsFile()}` : ''}`);
@@ -1455,7 +1466,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
       sayTagged(`  [fail] ${label}: ${shortError(e)}`);
     }
   };
-  const writeHostSettings = async (headroomOn: boolean, saveDefaults = true): Promise<void> => {
+  const writeHostSettings = async (tokenfoldOn: boolean, saveDefaults = true): Promise<void> => {
     // The report owns the output while it collects, so the store's line is a Configuration member.
     const sharedKeys: Array<keyof Profile> = hostExplicit ? [] : [...chosenFields];
     if (codegraphSyncFlag !== undefined) sharedKeys.push('codegraphSync');
@@ -1465,11 +1476,11 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
         : {}),
       report: (line) => reportLine('config', line),
     });
-    if (saveDefaults && hostExplicit && (choseDefaults || headroomEnabled || codegraphChosen)) {
+    if (saveDefaults && hostExplicit && (choseDefaults || tokenfoldEnabled || codegraphChosen)) {
       await saveHostDefaults(
         targetHost,
         chosenFields,
-        headroomOn ? { ...profile, headroomDefault: 'on' } : profile,
+        tokenfoldOn ? { ...profile, tokenfoldDefault: 'on' } : profile,
         installOptions,
       );
     }
@@ -1525,8 +1536,8 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   if (targetHost === 'opencode') {
     await capture('opencode tree', () => stepOpencode(installOptions));
     await capture('rtk', () => stepRtk(installOptions, 'opencode'));
-    await capture('headroom', () => lifecycleHeadroom(targetHost, headroomEnabled, profile, quiet));
-    await capture('settings', () => writeHostSettings(headroomEnabled));
+    await capture('tokenfold', () => lifecycleTokenfold(targetHost, tokenfoldEnabled, profile, quiet));
+    await capture('settings', () => writeHostSettings(tokenfoldEnabled));
     finishHost(comboHint('OpenCode', profile.comboDefault));
     return;
   }
@@ -1549,7 +1560,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   if (targetHost === 'pi') {
     await capture('pi tree', () => stepPiLayer(installOptions));
     await capture('rtk', () => stepRtk(installOptions, 'pi'));
-    await capture('settings', () => writeHostSettings(headroomEnabled));
+    await capture('settings', () => writeHostSettings(tokenfoldEnabled));
     finishHost(comboHint('pi', profile.comboDefault));
     return;
   }
@@ -1557,7 +1568,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
   if (targetHost === 'pig') {
     await capture('pig tree', () => stepPigLayer(installOptions));
     await capture('rtk', () => stepRtk(installOptions, 'pig'));
-    await capture('settings', () => writeHostSettings(headroomEnabled, false));
+    await capture('settings', () => writeHostSettings(tokenfoldEnabled, false));
     finishHost(comboHint('PiG', profile.comboDefault));
     return;
   }
@@ -1589,8 +1600,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     await capture('timing', () => stepTiming(extDir, installOptions));
     await capture('caveman', () => stepCaveman(extDir, installOptions));
     await capture('combo', () => stepCombo(extDir, installOptions));
-    await capture('pstack', () => stepPstack(extDir, installOptions));
-    await capture('headroom', () => stepHeadroom(extDir, installOptions));
+    await capture('tokenfold', () => stepTokenfold(extDir, installOptions));
     await capture('codegraph', () => stepCodegraph(extDir, installOptions));
     await capture('trim2', () => stepTrim2(extDir, installOptions));
     await capture('commands', () => stepTersioCommands(extDir, installOptions));
@@ -1606,7 +1616,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
       await reapObsoleteTreeDirs(extDir, installOptions);
     });
   // Settings is a Configuration step, so it writes before the report flushes and its line stays in that band.
-  await capture('settings', () => writeHostSettings(headroomEnabled));
+  await capture('settings', () => writeHostSettings(tokenfoldEnabled));
   // The omp path returns through here, not finishHost, so it flushes the same report on its own.
   if (!quiet) flushReport();
 

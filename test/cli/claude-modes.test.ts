@@ -27,20 +27,20 @@ describe('Claude mode output', () => {
     writeFileSync(
       file,
       JSON.stringify({
-        headroomDefault: 'off',
+        tokenfoldDefault: 'off',
         cavemanDefault: 'off',
-        hosts: { claude: { headroomDefault: 'on' } },
+        hosts: { claude: { tokenfoldDefault: 'on' } },
       }),
       'utf8',
     );
     const profile = await storedProfile('claude');
-    expect(profile.headroomDefault).toBe('on');
-    await saveHostDefaults('claude', ['headroomDefault'], { ...profile, headroomDefault: 'off' }, { quiet: true });
+    expect(profile.tokenfoldDefault).toBe('on');
+    await saveHostDefaults('claude', ['tokenfoldDefault'], { ...profile, tokenfoldDefault: 'off' }, { quiet: true });
     const stored = JSON.parse(readFileSync(file, 'utf8')) as {
-      hosts?: Record<string, { headroomDefault?: string }>;
+      hosts?: Record<string, { tokenfoldDefault?: string }>;
     };
-    expect(stored.hosts?.claude?.headroomDefault).toBeUndefined();
-    expect((await storedProfile('claude')).headroomDefault).toBe('off');
+    expect(stored.hosts?.claude?.tokenfoldDefault).toBeUndefined();
+    expect((await storedProfile('claude')).tokenfoldDefault).toBe('off');
   });
 
   test('one line, no [write], and a custom combo label', async () => {
@@ -57,8 +57,7 @@ describe('Claude mode output', () => {
             cavemanDefault: 'lite',
             rtkDefault: true,
             ponytailDefault: 'lite',
-            pstackDefault: 'off',
-            headroomDefault: 'on',
+            tokenfoldDefault: 'on',
           },
         },
       }),
@@ -75,19 +74,19 @@ describe('Claude mode output', () => {
       console.log = original;
     }
     expect(lines).toEqual([
-      'Session defaults for claude saved: combo=custom (caveman=full · rtk=on · ponytail=lite · pstack=off · headroom=on) · codegraph=on · codegraph sync=live',
+      'Session defaults for claude saved: combo=custom (caveman=full · rtk=on · ponytail=lite · tokenfold=on) · codegraph=on · codegraph sync=live',
     ]);
   });
 });
 
-test('OMP headroom activation saves the session gateway default and warns about fallback coverage', async () => {
+test('OMP tokenfold activation saves the session gateway default and warns about fallback coverage', async () => {
   await withHome(async (home) => {
     const dir = path.join(home, '.tersio');
     const file = path.join(dir, 'settings.json');
     mkdirSync(dir, { recursive: true });
     const before = JSON.stringify({
-      headroomDefault: 'off',
-      hosts: { omp: { headroomDefault: 'on' }, pi: { headroomDefault: 'on' } },
+      tokenfoldDefault: 'off',
+      hosts: { omp: { tokenfoldDefault: 'on' }, pi: { tokenfoldDefault: 'on' } },
     });
     writeFileSync(file, before);
     const oldLog = console.log;
@@ -101,37 +100,37 @@ test('OMP headroom activation saves the session gateway default and warns about 
     console.error = (...args: unknown[]) => errors.push(args.map(String).join(' '));
     try {
       process.exitCode = 0;
-      await runModes(['headroom', 'on', '--host', 'omp']);
+      await runModes(['tokenfold', 'on', '--host', 'omp']);
       expect(process.exitCode).toBe(0);
       const afterOn = JSON.parse(readFileSync(file, 'utf8'));
-      expect(afterOn.headroomDefault).toBe('off');
-      expect(afterOn.hosts?.omp?.headroomDefault).toBe('on');
-      expect(afterOn.hosts?.pi?.headroomDefault).toBe('on');
+      expect(afterOn.tokenfoldDefault).toBe('off');
+      expect(afterOn.hosts?.omp?.tokenfoldDefault).toBe('on');
+      expect(afterOn.hosts?.pi?.tokenfoldDefault).toBe('on');
       expect(lines.at(-1)).toContain('session-only transport');
       expect(lines.at(-1)).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
 
       process.exitCode = 0;
-      await runModes(['headroom', 'status', '--host', 'omp']);
-      expect(lines.at(-1)).toContain('headroom=on');
+      await runModes(['tokenfold', 'status', '--host', 'omp']);
+      expect(lines.at(-1)).toContain('tokenfold=on');
       expect(lines.at(-1)).toContain('session-only transport');
       expect(lines.at(-1)).toContain('configured default only, not current session state');
-      await runModes(['headroom', 'status', '--host', 'pi']);
-      expect(lines.at(-1)).toContain('headroom=on');
+      await runModes(['tokenfold', 'status', '--host', 'pi']);
+      expect(lines.at(-1)).toContain('tokenfold=on');
       expect(lines.at(-1)).not.toContain('session-only transport');
-      await runModes(['headroom', 'off', '--host', 'omp']);
+      await runModes(['tokenfold', 'off', '--host', 'omp']);
       const afterOff = JSON.parse(readFileSync(file, 'utf8'));
-      expect(afterOff.headroomDefault).toBe('off');
-      expect(afterOff.hosts?.pi?.headroomDefault).toBe('on');
-      expect(afterOff.hosts?.omp?.headroomDefault).not.toBe('on');
+      expect(afterOff.tokenfoldDefault).toBe('off');
+      expect(afterOff.hosts?.pi?.tokenfoldDefault).toBe('on');
+      expect(afterOff.hosts?.omp?.tokenfoldDefault).not.toBe('on');
 
-      await runModes(['headroom', 'on']);
+      await runModes(['tokenfold', 'on']);
       expect(process.exitCode).toBe(0);
-      expect(JSON.parse(readFileSync(file, 'utf8')).headroomDefault).toBe('on');
+      expect(JSON.parse(readFileSync(file, 'utf8')).tokenfoldDefault).toBe('on');
       expect(lines.at(-1)).toContain('session-only transport');
       expect(lines.at(-1)).toContain('configured default only, not current session state');
       expect(lines.at(-1)).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
-      await runModes(['headroom', 'status', '--host', 'omp']);
-      expect(lines.at(-1)).toContain('headroom=on');
+      await runModes(['tokenfold', 'status', '--host', 'omp']);
+      expect(lines.at(-1)).toContain('tokenfold=on');
       expect(lines.at(-1)).toContain('configured default only, not current session state');
       expect(lines.at(-1)).toContain('session-only transport');
     } finally {

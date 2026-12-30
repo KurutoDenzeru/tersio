@@ -69,14 +69,14 @@ describe('the MCP server protocol', () => {
       'tersio_hosts',
       'tersio_sessions',
       'tersio_modes',
-      'tersio_headroom',
+      'tersio_tokenfold',
       'tersio_codegraph',
     ]);
     const codegraphDescription = answer.result.tools.find((tool) => tool.name === 'tersio_codegraph')?.description;
     expect(codegraphDescription).toContain('symbol definitions');
     expect(codegraphDescription).toContain('exact paths or strings');
     const modesDescription = answer.result.tools.find((tool) => tool.name === 'tersio_modes')?.description;
-    expect(modesDescription).toContain('Headroom is session-only');
+    expect(modesDescription).toContain('Tokenfold is session-only');
     expect(modesDescription).toContain('tersio://settings');
   });
 
@@ -89,7 +89,7 @@ describe('the MCP server protocol', () => {
       (resource) => resource.uri === 'tersio://settings',
     )?.description;
     expect(settingsDescription).toContain('not current session state');
-    expect(settingsDescription).toContain('OMP Headroom uses a session-only transport');
+    expect(settingsDescription).toContain('OMP Tokenfold uses a session-only transport');
     expect(settingsDescription).toContain('permanent OMP routes stay disabled');
     await handleMessage(call(21, 'resources/read', { uri: 'tersio://hosts' }), send);
     const read = sent[1] as { result: { contents: Array<{ mimeType: string; text: string }> } };
@@ -111,15 +111,15 @@ describe('the MCP server protocol', () => {
     expect(toolError.error.message).toContain('unknown tool');
   });
 
-  test('tersio_headroom rejects an action it does not pass through', async () => {
+  test('tersio_tokenfold rejects an action it does not pass through', async () => {
     const { sent, send } = collector();
-    await handleMessage(call(9, 'tools/call', { name: 'tersio_headroom', arguments: { action: 'bogus' } }), send);
+    await handleMessage(call(9, 'tools/call', { name: 'tersio_tokenfold', arguments: { action: 'bogus' } }), send);
     const answer = sent[0] as { error: { code: number; message: string } };
     expect(answer.error.code).toBe(-32602);
     expect(answer.error.message).toContain('action must be');
   });
 
-  test('tersio_headroom retrieve fetches the original by hash', async () => {
+  test('tersio_tokenfold retrieve fetches the original by hash', async () => {
     const server = http.createServer((req, res) => {
       if (req.url === '/v1/retrieve' && req.method === 'POST') {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -132,20 +132,20 @@ describe('the MCP server protocol', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     const port = typeof address === 'object' && address ? address.port : 0;
-    const previous = process.env.TERSIO_HEADROOM_PROXY_URL;
-    process.env.TERSIO_HEADROOM_PROXY_URL = `http://127.0.0.1:${port}/`;
+    const previous = process.env.TERSIO_TOKENFOLD_PROXY_URL;
+    process.env.TERSIO_TOKENFOLD_PROXY_URL = `http://127.0.0.1:${port}/`;
     try {
       const { sent, send } = collector();
       await handleMessage(
-        call(10, 'tools/call', { name: 'tersio_headroom', arguments: { action: 'retrieve', hash: 'abc123' } }),
+        call(10, 'tools/call', { name: 'tersio_tokenfold', arguments: { action: 'retrieve', hash: 'abc123' } }),
         send,
       );
       const answer = sent[0] as { result: { content: Array<{ text: string }> } };
       expect(answer.result.content[0].text).toBe('the original text');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      if (previous === undefined) delete process.env.TERSIO_HEADROOM_PROXY_URL;
-      else process.env.TERSIO_HEADROOM_PROXY_URL = previous;
+      if (previous === undefined) delete process.env.TERSIO_TOKENFOLD_PROXY_URL;
+      else process.env.TERSIO_TOKENFOLD_PROXY_URL = previous;
     }
   });
 
@@ -263,48 +263,48 @@ describe('the MCP modes tool', () => {
       const file = path.join(dir, 'settings.json');
       mkdirSync(dir, { recursive: true });
       const before = JSON.stringify({
-        headroomDefault: 'off',
-        hosts: { omp: { headroomDefault: 'on' }, pi: { headroomDefault: 'on' } },
+        tokenfoldDefault: 'off',
+        hosts: { omp: { tokenfoldDefault: 'on' }, pi: { tokenfoldDefault: 'on' } },
       });
       writeFileSync(file, before);
       const oldXdg = process.env.XDG_CONFIG_HOME;
       process.env.XDG_CONFIG_HOME = path.join(home, '.config');
       try {
-        const accepted = await modes({ host: 'omp', headroom: 'on', caveman: 'full' });
+        const accepted = await modes({ host: 'omp', tokenfold: 'on', caveman: 'full' });
         expect(accepted.error).toBeUndefined();
         const afterOn = JSON.parse(readFileSync(file, 'utf8'));
-        expect(afterOn.headroomDefault).toBe('off');
-        expect(afterOn.hosts?.omp?.headroomDefault).toBe('on');
-        expect(afterOn.hosts?.pi?.headroomDefault).toBe('on');
+        expect(afterOn.tokenfoldDefault).toBe('off');
+        expect(afterOn.hosts?.omp?.tokenfoldDefault).toBe('on');
+        expect(afterOn.hosts?.pi?.tokenfoldDefault).toBe('on');
         expect(accepted.text).toContain('session-only transport');
         expect(accepted.text).toContain(
           'discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it',
         );
 
         const configured = await modes({ host: 'omp' });
-        expect(configured.text).toContain('headroom=on');
+        expect(configured.text).toContain('tokenfold=on');
         expect(configured.text).toContain('session-only transport');
         expect(configured.text).toContain('configured default only, not current session state');
         expect(configured.text).toContain(
           'discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it',
         );
         const pi = await modes({ host: 'pi' });
-        expect(pi.text).toContain('headroom=on');
+        expect(pi.text).toContain('tokenfold=on');
         expect(pi.text).not.toContain('session-only transport');
-        expect((await modes({ host: 'omp', headroom: 'off' })).error).toBeUndefined();
+        expect((await modes({ host: 'omp', tokenfold: 'off' })).error).toBeUndefined();
         const afterOff = JSON.parse(readFileSync(file, 'utf8'));
-        expect(afterOff.headroomDefault).toBe('off');
-        expect(afterOff.hosts?.pi?.headroomDefault).toBe('on');
-        expect(afterOff.hosts?.omp?.headroomDefault).not.toBe('on');
+        expect(afterOff.tokenfoldDefault).toBe('off');
+        expect(afterOff.hosts?.pi?.tokenfoldDefault).toBe('on');
+        expect(afterOff.hosts?.omp?.tokenfoldDefault).not.toBe('on');
 
-        const shared = await modes({ headroom: 'on' });
+        const shared = await modes({ tokenfold: 'on' });
         expect(shared.error).toBeUndefined();
         expect(shared.text).toContain('session-only transport');
         expect(shared.text).toContain('configured default only, not current session state');
         expect(shared.text).toContain('discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it');
-        expect(JSON.parse(readFileSync(file, 'utf8')).headroomDefault).toBe('on');
+        expect(JSON.parse(readFileSync(file, 'utf8')).tokenfoldDefault).toBe('on');
         const inherited = await modes({ host: 'omp' });
-        expect(inherited.text).toContain('headroom=on');
+        expect(inherited.text).toContain('tokenfold=on');
         expect(inherited.text).toContain('configured default only, not current session state');
         expect(inherited.text).toContain('session-only transport');
       } finally {
