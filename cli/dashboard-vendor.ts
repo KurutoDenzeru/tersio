@@ -6,6 +6,7 @@ import type http from 'node:http';
 import {recordActivity} from './activity.ts';
 import {removeTokenfoldBinary} from './uninstall.ts';
 import {homeDir, resolveTokenfoldBinary} from '../extensions/shared/utils.ts';
+import {cacheDelete} from '../extensions/shared/cache-store.ts';
 
 export interface VendorRouteCtx {
   json: (res: Pick<http.ServerResponse, 'writeHead' | 'end'>, code: number, body: unknown) => void;
@@ -33,6 +34,7 @@ export async function handleVendorRoutes(
         const { linkCodeGraphCli } = await import('./codegraph-bundle.ts');
         const version = await installCodeGraphBundle();
         await linkCodeGraphCli();
+        cacheDelete('upstream.scorecard');
         recordActivity('agent', `CodeGraph ${version} installed`);
         ctx.json(res, 200, { ok: true, detail: `CodeGraph ${version} installed` });
       } catch (error) {
@@ -44,6 +46,7 @@ export async function handleVendorRoutes(
       try {
         const { updatePonytail } = await import('./update.ts');
         const version = await updatePonytail();
+        cacheDelete('upstream.scorecard');
         recordActivity('agent', `Ponytail ${version} installed`);
         ctx.json(res, 200, { ok: true, detail: `Ponytail ${version} installed` });
       } catch (error) {
@@ -65,7 +68,8 @@ export async function handleVendorRoutes(
       // itself with Aborted. --yes is what makes this run at all.
       const child = spawn(bin, ['update', '--yes'], { detached: true, stdio: 'ignore', cwd: homeDir() });
       child.unref();
-      recordActivity('agent', 'Tokenfold update started');
+      cacheDelete('upstream.scorecard');
+        recordActivity('agent', 'Tokenfold update started');
       ctx.json(res, 200, { ok: true, detail: 'tokenfold updates in the background' });
       return true;
     }
