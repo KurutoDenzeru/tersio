@@ -8,7 +8,7 @@
 [![Build](https://shieldcn.dev/github/ci/KurutoDenzeru/tersio.svg?variant=branded&size=xs&logo=githubactions&label=Build)](https://github.com/KurutoDenzeru/tersio/actions)
 [![MIT](https://shieldcn.dev/badge/license-MIT-2563eb.svg?variant=branded&size=xs&logo=opensourceinitiative)](./LICENSE)
 
-
+✂️ Token saver & usage tracker for coding agents: Caveman, RTK, Ponytail, Tokenfold, CodeGraph, and a gain dashboard — one-command combos over one shared extension tree.
 
 ## 🎯 What this is, and why you would use it
 
@@ -107,9 +107,6 @@ One model, `fireworks-nexus/deepseek-v4.1-flash-1214-flex`, five runs per prompt
 | Combo `lite` | +2.2% | +1,084 | 11/15 | +11.9% | 0.0s |
 | Combo `balanced` | +6.5% | +1,264 | 12/15 | +25.1% | -5.0s |
 | Combo `max` | -13.0% | +725 | 10/15 | +7.3% | -6.0s |
-| Combo + CodeGraph `lite` | +2.2% | +1,084 | 11/15 | +30.8% | +21.0s |
-| Combo + CodeGraph `balanced` | +6.5% | +1,264 | 12/15 | +11.1% | -5.0s |
-| Combo + CodeGraph `max` | -13.0% | +725 | 10/15 | +38.0% | 0.0s |
 | Combo + all `lite` | -2.2% | +4,703 | 9/15 | +49.7% | -4.0s |
 | Combo + all `balanced` | +2.2% | +4,872 | 9/15 | +35.7% | -4.0s |
 | Combo + all `max` | -8.7% | +4,319 | 10/15 | +31.2% | -1.0s |
