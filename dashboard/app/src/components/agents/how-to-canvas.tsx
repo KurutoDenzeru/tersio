@@ -240,6 +240,14 @@ export function PipelineCanvas({
   const [panning, setPanning] = useState(false)
   const [hovered, setHovered] = useState<NodeId | null>(null)
   const [selected, setSelected] = useState<NodeId | null>(null)
+  useEffect(() => {
+    const open = (event: Event): void => {
+      const node = (event as CustomEvent<string>).detail
+      if (node) setSelected(node as NodeId)
+    }
+    window.addEventListener("tersio:open-node", open)
+    return () => window.removeEventListener("tersio:open-node", open)
+  }, [])
   const [guides, setGuides] = useState<{ vertical: GuideLine[]; horizontal: GuideLine[] } | null>(
     null,
   )

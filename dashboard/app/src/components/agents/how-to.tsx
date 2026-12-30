@@ -241,6 +241,25 @@ export function HowToPage({
       })
   }
 
+  const [staleSources, setStaleSources] = useState<Array<{ name: string; node: string; pin: string; latest: string }>>([])
+  useEffect(() => {
+    let live = true
+    fetch("/api/upstream")
+      .then((res) => res.json())
+      .then((body: { card?: { sources?: Array<{ source: string; pin: string; upstream: string; candidate: string | null }> } }) => {
+        if (!live) return
+        const map: Record<string, string> = { Caveman: "caveman", Ponytail: "ponytail", Tokenfold: "tokenfold", CodeGraph: "codegraph" }
+        const stale = (body.card?.sources ?? [])
+          .filter((row) => row.candidate || (row.pin !== "not installed" && row.pin !== row.upstream))
+          .map((row) => ({ name: row.source, node: map[row.source] ?? row.source.toLowerCase(), pin: row.pin, latest: row.candidate ?? row.upstream }))
+        setStaleSources(stale)
+      })
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [])
+
   return (
     // Fullscreen like a workflow tool: the canvas is the page, the chrome floats on top of it.
     <div className="relative h-[calc(100dvh-4.25rem)] w-full overflow-hidden">
@@ -277,15 +296,32 @@ export function HowToPage({
         )}
       </div>
       {!pipelinePending ? (
-        <Button
-          size="sm"
-          variant="outline"
-          className="absolute top-3 right-4 z-10 gap-1.5 bg-panel/90 backdrop-blur"
-          onClick={() => setAddOpen(true)}
-        >
-          <Icon name="users" className="size-3.5" />
-          Add Agent
-        </Button>
+        <div className="absolute top-3 right-4 z-10 flex items-center gap-2">
+          {staleSources.length > 0 ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-1.5 border-warn-border bg-warn-soft text-warn-text backdrop-blur"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent("tersio:open-node", { detail: staleSources[0]!.node }),
+                )
+              }
+            >
+              <Icon name="circle-arrow-up" className="size-3.5" />
+              Update available: {staleSources.map((row) => row.name).join(", ")}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="outline"
+            className="gap-1.5 bg-panel/90 backdrop-blur"
+            onClick={() => setAddOpen(true)}
+          >
+            <Icon name="users" className="size-3.5" />
+            Add Agent
+          </Button>
+        </div>
       ) : null}
 
       <AddAgentDialog

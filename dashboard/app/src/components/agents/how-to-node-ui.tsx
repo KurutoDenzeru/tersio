@@ -3,6 +3,7 @@ import {useCallback, useEffect, useRef, useState} from "react"
 import {AgentLogo} from "@/components/agent-logos"
 import {Icon} from "@/components/icon"
 import {Button} from "@/components/ui/button"
+import {ButtonGroup} from "@/components/ui/button-group"
 import {Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,} from "@/components/ui/dialog"
 import {Progress} from "@/components/ui/progress"
 import {
@@ -590,15 +591,17 @@ export function ModeDrawer({
                 Update available: {updateRow.pin} → {updateRow.upstream}
               </p>
             ) : null}
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={checkingUpdate}
-              onClick={() => void checkUpdate()}
-              className="w-full gap-1.5"
-            >
-              {checkingUpdate ? "Checking" : "Check for updates"}
-            </Button>
+            <ButtonGroup className="w-full">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={checkingUpdate}
+                onClick={() => void checkUpdate()}
+                className="w-full gap-1.5"
+              >
+                {checkingUpdate ? "Checking" : "Check for updates"}
+              </Button>
+            </ButtonGroup>
           </div>
         </DrawerFooter>
 </DrawerContent>
@@ -885,7 +888,7 @@ export function VendorFooter({
   return (
     <DrawerFooter className="border-t border-line px-6 pb-4 pt-3.5">
       {phase === "busy" ? <Progress value={null} className="w-full" /> : null}
-      <div className="grid w-full grid-cols-2 gap-2">
+      <ButtonGroup className="w-full">
         {installed ? (
           updateReady ? (
             <Button
@@ -948,7 +951,7 @@ export function VendorFooter({
             Uninstall
           </Button>
         )}
-      </div>
+      </ButtonGroup>
     </DrawerFooter>
   )
 }
