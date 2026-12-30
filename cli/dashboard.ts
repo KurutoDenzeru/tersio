@@ -43,7 +43,6 @@ import {
     PACKAGE_NAME,
     PACKAGE_VERSION,
     PONYTAIL_DEFAULTS,
-    PSTACK_DEFAULTS,
 } from './common.ts';
 import type {BackupSchedule, HostDefaultField, Profile} from './profile.ts';
 import {
@@ -113,7 +112,6 @@ import {
     cachedScorecard,
     cachedScorecardSync,
     CAVEMAN_PIN,
-    PSTACK_PIN,
     refreshScorecard,
     upstreamHistory,
 } from './upstream.ts';
@@ -225,8 +223,6 @@ function modeVersions(rtk: string | null, tokenfold: string | null): Record<stri
   return {
     caveman: modeVersion(CAVEMAN_PIN, upstreamOf('Caveman')),
     ponytail: modeVersion(ponytailVersion(), upstreamOf('Ponytail')),
-    // The scorecard pins pstack to a commit, so its readable version is the short SHA.
-    pstack: modeVersion(PSTACK_PIN.slice(0, 7), upstreamOf('pstack')),
     rtk: modeVersion(rtk, upstreamOf('RTK')),
     tokenfold: modeVersion(tokenfold, upstreamOf('Tokenfold')),
   };
@@ -351,7 +347,6 @@ export async function statusJson(): Promise<string> {
     caveman: profile.cavemanDefault,
     rtk: profile.rtkDefault ? 'on' : 'off',
     ponytail: profile.ponytailDefault,
-    pstack: profile.pstackDefault,
     tokenfold: profile.tokenfoldDefault,
     codegraph: profile.codegraphDefault,
     codegraphSync: profile.codegraphSync,
@@ -605,7 +600,7 @@ export function healthJson(): string {
       path: tokenfoldBin || 'not found in PATH',
     },
     // The shipped-build pins: what this dashboard's own tree carries, not what upstream released.
-    modes: { caveman: CAVEMAN_PIN.replace(/^v/, ''), ponytail: ponytailVersion(), pstack: null },
+    modes: { caveman: CAVEMAN_PIN.replace(/^v/, ''), ponytail: ponytailVersion() },
     modeVersions: modeVersions(rtkVer, tokenfoldVer),
     home: tersioHome(),
   });
@@ -744,21 +739,6 @@ function computeDoctorRows(): DoctorRow[] {
       ruleAge !== null,
       ruleAge && ruleAt ? `${cavemanPin} (updated ${ruleAge} · ${ruleAt})` : rule,
     );
-    // The pstack body is a Tersio fork with no remote, so this row proves it is usable, not current.
-    const pstackRule = path.join(tersioPluginDir, 'extensions', 'pstack', 'rule.md');
-    let pstackProblem: string | null = 'missing — run: tersio install';
-    try {
-      pstackProblem = ruleBodyProblem(readFileSync(pstackRule, 'utf8'));
-    } catch {
-      /* missing stays */
-    }
-    const pstackAge = ageStr(pstackRule);
-    const pstackAt = absTime(pstackRule);
-    addon(
-      '🥔 pstack',
-      pstackProblem === null,
-      pstackProblem ?? `${upstreamPin('pstack', PSTACK_PIN.slice(0, 7))} (updated ${pstackAge} · ${pstackAt})`,
-    );
   }
   const rtkVer = rtkBin ? rtkVersion(rtkBin) : null;
   const rtkAge = rtkBin ? ageStr(rtkBin) : null;
@@ -874,7 +854,6 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
       'cavemanDefault',
       'rtkDefault',
       'ponytailDefault',
-      'pstackDefault',
       'tokenfoldDefault',
       'codegraphDefault',
     ].filter((key) => String(body[key]) === 'inherit');
@@ -910,13 +889,6 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
       profile.ponytailDefault = v;
       events.push(`Ponytail to ${v}`);
       if (!changedFields.includes('ponytailDefault')) changedFields.push('ponytailDefault');
-    }
-    if (body.pstackDefault !== undefined) {
-      const v = String(body.pstackDefault);
-      if (v !== 'inherit' && !PSTACK_DEFAULTS.has(v)) return { ok: false, error: 'unknown pstack level' };
-      profile.pstackDefault = v;
-      events.push(`pstack to ${v}`);
-      changedFields.push('pstackDefault');
     }
     if (body.tokenfoldDefault !== undefined) {
       const v = String(body.tokenfoldDefault);
@@ -1007,7 +979,6 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
         rtkDefault: profile.rtkDefault,
         trim2Default: profile.trim2Default,
         ponytailDefault: profile.ponytailDefault,
-        pstackDefault: profile.pstackDefault,
         tokenfoldDefault: profile.tokenfoldDefault,
         codegraphDefault: profile.codegraphDefault,
         codegraphSync: profile.codegraphSync,
@@ -1601,7 +1572,6 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
           cavemanDefault: profile.cavemanDefault,
           rtkDefault: profile.rtkDefault,
           ponytailDefault: profile.ponytailDefault,
-          pstackDefault: profile.pstackDefault,
           tokenfoldDefault: profile.tokenfoldDefault,
           codegraphDefault: profile.codegraphDefault,
           codegraphSync: profile.codegraphSync,

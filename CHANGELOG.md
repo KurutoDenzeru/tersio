@@ -21,6 +21,7 @@ Everything runs on your machine.
 - **Doctor probes run together.** Host versions and the OpenCode service check no longer run one after another.
 
 ### Removed
+- **pstack support.** The \`/pstack\` command, its \`pstackDefault\` setting, its dashboard rows, its rule files, and its benchmark files are gone. A saved \`pstackDefault\` reads as unset.
 - **Headroom support.** The `/headroom` command, its dashboard row, its routes, the gateway, and its benchmark files are gone. A saved `headroomDefault` reads as unset; set `tokenfoldDefault` instead.
 
 ### Fixed

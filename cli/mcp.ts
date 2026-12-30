@@ -9,7 +9,6 @@ import {
     TOKENFOLD_DEFAULTS,
     PACKAGE_VERSION,
     PONYTAIL_DEFAULTS,
-    PSTACK_DEFAULTS,
     RTK_DEFAULTS,
 } from './common.ts';
 import {
@@ -85,7 +84,6 @@ interface ModesToolArgs {
   caveman?: unknown;
   rtk?: unknown;
   ponytail?: unknown;
-  pstack?: unknown;
   tokenfold?: unknown;
   codegraph?: unknown;
   codegraphSync?: unknown;
@@ -99,7 +97,6 @@ interface ModeWants {
   caveman: string | null;
   rtk: 'on' | 'off' | null;
   ponytail: string | null;
-  pstack: 'on' | 'off' | null;
   tokenfold: 'on' | 'off' | null;
   codegraph: 'on' | 'off' | null;
   codegraphSync: CodegraphSyncMode | null;
@@ -210,7 +207,6 @@ async function modesText(want: ModeWants, host: HostId | null): Promise<string> 
   if (want.caveman !== null) next = { ...next, cavemanDefault: want.caveman };
   if (want.rtk !== null) next = { ...next, rtkDefault: want.rtk === 'on' };
   if (want.ponytail !== null) next = { ...next, ponytailDefault: want.ponytail };
-  if (want.pstack !== null) next = { ...next, pstackDefault: want.pstack };
   if (want.tokenfold !== null) next = { ...next, tokenfoldDefault: want.tokenfold };
   if (want.codegraph !== null) next = { ...next, codegraphDefault: want.codegraph };
   if (want.codegraphSync !== null) next = { ...next, codegraphSync: want.codegraphSync };
@@ -219,13 +215,12 @@ async function modesText(want: ModeWants, host: HostId | null): Promise<string> 
   if (want.caveman !== null) fields.push('cavemanDefault');
   if (want.rtk !== null) fields.push('rtkDefault');
   if (want.ponytail !== null) fields.push('ponytailDefault');
-  if (want.pstack !== null) fields.push('pstackDefault');
   if (want.tokenfold !== null) fields.push('tokenfoldDefault');
   if (want.codegraph !== null) fields.push('codegraphDefault');
   // The sync interval is one schedule for every agent, so it lives in the flat store, never in a host section.
   if (fields.length === 0 && want.codegraphSync === null) {
     const scope = host ? ` for ${host}` : '';
-    return `Current session defaults${scope}: ${formatModesProfile(next, host)}. Pass combo (${[...COMBO_DEFAULTS].join(', ')}) or any single mode — caveman, rtk, ponytail, pstack, tokenfold, codegraph — to change them, or codegraphSync for the CodeGraph sync interval${host ? `, and host to scope a mode to one agent` : ''}.`;
+    return `Current session defaults${scope}: ${formatModesProfile(next, host)}. Pass combo (${[...COMBO_DEFAULTS].join(', ')}) or any single mode — caveman, rtk, ponytail, tokenfold, codegraph — to change them, or codegraphSync for the CodeGraph sync interval${host ? `, and host to scope a mode to one agent` : ''}.`;
   }
   // A host argument writes that agent's own section, which wins over the shared store at session start.
   const { text } = await captureLog(() =>
@@ -332,7 +327,6 @@ const TOOLS = [
         caveman: { type: 'string', enum: [...CAVEMAN_DEFAULTS] },
         rtk: { type: 'string', enum: [...RTK_DEFAULTS] },
         ponytail: { type: 'string', enum: [...PONYTAIL_DEFAULTS] },
-        pstack: { type: 'string', enum: [...PSTACK_DEFAULTS] },
         tokenfold: {
           type: 'string',
           enum: [...TOKENFOLD_DEFAULTS],
@@ -515,7 +509,6 @@ async function callTool(
       caveman: oneOf(args.caveman, CAVEMAN_DEFAULTS, 'caveman'),
       rtk: rtkOrPstack(args.rtk, RTK_DEFAULTS, 'rtk'),
       ponytail: oneOf(args.ponytail, PONYTAIL_DEFAULTS, 'ponytail'),
-      pstack: rtkOrPstack(args.pstack, PSTACK_DEFAULTS, 'pstack'),
       tokenfold: rtkOrPstack(args.tokenfold, TOKENFOLD_DEFAULTS, 'tokenfold'),
       codegraph: rtkOrPstack(args.codegraph, CODEGRAPH_DEFAULTS, 'codegraph'),
       codegraphSync: oneOf(

@@ -216,7 +216,6 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
                 ? Boolean(pick("rtkDefault", false))
                 : false,
             ponytailDefault: String(pick("ponytailDefault", "off")),
-            pstackDefault: String(pick("pstackDefault", "off")),
             tokenfoldDefault: String(pick("tokenfoldDefault", "off")),
             codegraphDefault: String(pick("codegraphDefault", "on")),
             codegraphSync: typeof d.codegraphSync === "string" ? d.codegraphSync : "live",

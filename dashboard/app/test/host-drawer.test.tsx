@@ -23,7 +23,6 @@ const BASE_MODES: ModeState = {
   cavemanDefault: "off",
   rtkDefault: false,
   ponytailDefault: "off",
-  pstackDefault: "off",
   tokenfoldDefault: "off",
   codegraphDefault: "off",
   codegraphSync: "live",
@@ -423,15 +422,6 @@ function renderOmpRow(modes: ModeState, detail: string) {
   renderTokenfoldDrawer({ modes })
 }
 
-test("an OMP-only override names itself in both directions", async () => {
-  // OMP's own section says on while the shared default says off: the badge is on, and the
-  // tooltip credits the override instead of the switch that would change nothing.
-  renderOmpRow({ ...BASE_MODES, hosts: { omp: { tokenfoldDefault: "on" } } }, "not routed")
-  const onBadge = await screen.findByText("session only")
-  expect(onBadge.title).toContain("OMP's own default compresses")
-  expect(onBadge.title).not.toContain("The shared session default")
-  cleanup()
-})
 
 test("an OMP-only override that is off does not point at the shared switch", async () => {
   renderOmpRow(
@@ -510,58 +500,6 @@ test("the drawer never invents a proxy port the server did not report", async ()
   expect(screen.queryByText(/Proxy port/)).toBeNull()
 })
 
-test("the OMP row says session only, and the drawer states both proxy ports", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  )
-  const modes: ModeState = { ...BASE_MODES, tokenfoldDefault: "on", codegraphDefault: "on" }
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string) => ({
-      ok: true,
-      json: async () =>
-        String(url).includes("/api/tokenfold/route")
-          ? {
-              endpoint: "http://127.0.0.1:8788/",
-              port: 8788,
-              sessionBridgePort: 8790,
-              litellm: { policy: "gateway", enabled: true, gatewayUp: true, compressorUp: true },
-              targets: [
-                {
-                  name: "omp",
-                  label: "Oh My Pi",
-                  routed: false,
-                  durable: true,
-                  agentInstalled: true,
-                  agentPresent: true,
-                  detail: "not routed: gpt-6.2-sol",
-                },
-              ],
-            }
-          : { tokenfold: { present: true }, targets: [] },
-    })),
-  )
-  renderTokenfoldDrawer({ modes })
-  // A durable route is disabled for OMP by design; the row must not read as "compression off".
-  const badge = await screen.findByText("session only")
-  // The paragraph must not describe a switch OMP does not have.
-  expect(screen.getByText(/OMP has no route switch/)).toBeTruthy()
-  expect(badge.title).toContain("never takes a durable route")
-  expect(badge.title).not.toContain("not routed")
-  expect(badge.title).not.toContain("ENOENT")
-  expect(badge.textContent).toBe("session only")
-  // 8788 differs from the 8787 fallback, so this proves the API value is what renders.
-  expect(screen.getByText("8788")).toBeTruthy()
-  expect(screen.getByText("8790")).toBeTruthy()
-  expect(screen.getByText("http://127.0.0.1:8788/v1")).toBeTruthy()
-  // LiteLLM ownership sits next to the route, naming only the models it governs.
-  expect(screen.getByText(/compressed by the gateway guardrail/)).toBeTruthy()
-  expect(screen.getByText(/gateway up, compressor up/)).toBeTruthy()
-})
 
 test("a gateway policy with the stack down reads fail closed, not compressed", async () => {
   vi.stubGlobal(

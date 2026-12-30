@@ -45,8 +45,7 @@ import {
     PI_PONYTAIL_FILES,
     PONYTAIL_BUNDLE_FILES,
     PONYTAIL_VERSION,
-    TREE_PSTACK_FILES,
-    treeFilesFor,
+      treeFilesFor,
     treeFileText,
     treeIdFor,
 } from './manifest.ts';
@@ -238,8 +237,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       .find((at) => existsSync(at)) ?? path.join(tersioPluginDir, 'extensions', 'ponytail', 'pi-extension', 'index.ts');
   const cavemanIndex = path.join(tersioPluginDir, 'extensions', 'caveman', 'index.ts');
   const cavemanRule = (name: string) => path.join(tersioPluginDir, 'extensions', 'caveman', name);
-  // The pstack body is a Tersio fork with no remote, so the check proves it is usable, not current.
-  const pstackRule = path.join(tersioPluginDir, 'extensions', 'pstack', 'rule.md');
   const rtkIndex = path.join(tersioPluginDir, 'extensions', 'rtk', 'session.ts');
   const updaterIndex = path.join(tersioPluginDir, 'extensions', 'shared', 'updater.ts');
 
@@ -330,10 +327,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
     cavemanMegacaveUltraText: readTextIfExists(cavemanRule('rule-megacave-ultra.md')),
     cavemanUltraText: readTextIfExists(cavemanRule('rule-ultra.md')),
     cavemanMegacaveText: readTextIfExists(cavemanRule('rule-megacave.md')),
-    pstackRuleText: readTextIfExists(pstackRule),
-    pstackTreeFiles: Promise.all(
-      TREE_PSTACK_FILES.map((rel) => readTextIfExists(path.join(tersioPluginDir, 'extensions', ...rel.split('/')))),
-    ),
     rtkIndexText: readTextIfExists(rtkIndex),
     updaterIndexText: readTextIfExists(updaterIndex),
     rtkMtime: rtkBin ? fs.stat(rtkBin).catch(() => null) : Promise.resolve(null),
@@ -372,8 +365,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       cavemanMegacaveUltraText,
       cavemanUltraText,
       cavemanMegacaveText,
-      pstackRuleText,
-      pstackTreeFiles,
       ruleMtime,
       rtkMtime,
       rtkVersion,
@@ -392,8 +383,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         probes.cavemanMegacaveUltraText,
         probes.cavemanUltraText,
         probes.cavemanMegacaveText,
-        probes.pstackRuleText,
-        probes.pstackTreeFiles,
         probes.ruleMtime,
         probes.rtkMtime,
         rtkVersionProbe,
@@ -527,26 +516,6 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       if (text === null) continue;
       const problem = ruleBodyProblem(text);
       if (problem) warnLine(`Caveman ${name}`, `unusable body (${problem}) — run: tersio install`);
-    }
-    // pstack is opt-in, so a missing or unusable body costs only the sessions that asked for it.
-    check('pstack rule', pstackRuleText !== null, pstackRuleText === null ? 'missing — run: tersio install' : '');
-    if (pstackRuleText !== null) {
-      const problem = ruleBodyProblem(pstackRuleText);
-      if (problem) warnLine('pstack rule.md', `unusable body (${problem}) — run: tersio install`);
-    }
-    // The index routes to files, so a tree with the rule but no leaves serves a mode that cannot apply.
-    const pstackOnDisk: Record<string, true> = {};
-    TREE_PSTACK_FILES.forEach((rel: string, i: number) => {
-      if (pstackTreeFiles[i] !== null) pstackOnDisk[rel] = true;
-    });
-    const pstackMissing = TREE_PSTACK_FILES.filter((rel: string) => !pstackOnDisk[rel]).map((rel: string) =>
-      rel.replace(/^pstack\//, ''),
-    );
-    if (pstackMissing.length > 0) {
-      warnLine(
-        'pstack tree',
-        `missing ${pstackMissing.length} file${pstackMissing.length === 1 ? '' : 's'}: ${pstackMissing.slice(0, 6).join(', ')}${pstackMissing.length > 6 ? ` +${pstackMissing.length - 6} more` : ''} — run: tersio install`,
-      );
     }
   }
   // A verbatim sentence read out of omp's own prompt, so a re-worded release stops Caveman reaching subagents.

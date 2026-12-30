@@ -83,11 +83,8 @@ function shortName(row: string): string {
   return row
     .replace(/\u0060/g, "")
     .replace(/\(off\)/gi, "")
-    .replace(/^Combo \+ Tokenfold \+ pstack \+ CodeGraph/i, "Stack")
-    .replace(/^Combo \+ Tokenfold \+ pstack/i, "All")
     .replace(/^Combo \+ CodeGraph/i, "CodeGraph")
     .replace(/^Combo \+ Tokenfold/i, "Tokenfold")
-    .replace(/^Combo \+ pstack/i, "pstack")
     .trim()
 }
 
@@ -521,7 +518,7 @@ export function BenchmarksPage() {
 
   /** Gate pass rate by mode family: one radar spoke per family, the mean of every gate it publishes. */
   const radar = useMemo(() => {
-    const families = ["Caveman", "Ponytail", "pstack", "RTK", "Tokenfold", "CodeGraph"]
+    const families = ["Caveman", "Ponytail", "RTK", "Tokenfold", "CodeGraph"]
     const GATES = ["Quality", "Pass", "Fidelity", "Sentinel"]
     return families
       .map((family) => {

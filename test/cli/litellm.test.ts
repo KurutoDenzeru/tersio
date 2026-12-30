@@ -64,8 +64,7 @@ test('a mode or status write never snapshots the legacy store into this file', a
       caveman: 'lite',
       rtk: 'on',
       ponytail: 'off',
-      pstack: 'off',
-      tokenfold: 'off',
+            tokenfold: 'off',
       level: 'custom',
     });
     saveComboSetup('lite');

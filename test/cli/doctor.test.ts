@@ -129,7 +129,7 @@ test('doctor reports an invalid OMP profile without reporting its add-ons', () =
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('Oh My Pi profile: warn Invalid OMP profile');
     expect(result.stdout).toMatch(/Summary: \d+ checks — ✅ \d+ ok, ⚠️ [1-9]\d* warn/);
-    expect(result.stdout).not.toMatch(/(?:Caveman rule|pstack rule|Ponytail): (?:ok|MISSING)/);
+    expect(result.stdout).not.toMatch(/(?:Caveman rule|Ponytail): (?:ok|MISSING)/);
     expect(result.stdout).toMatch(/— {2}Pi\b/);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -862,24 +862,6 @@ test('doctor does not count the exec row when rtk is absent', () => {
   }
 });
 
-test('doctor names the missing pstack tree, not just the rule', () => {
-  const home = missingHome();
-  try {
-    const result = spawnSync(process.execPath, [installer, 'doctor'], {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: 15000,
-      env: doctorEnv(home, { PATH: path.join(home, 'empty-bin') }),
-    });
-
-    expect(result.status, result.stderr).toBe(0);
-    // The index routes to files, so a rule with no leaves serves a mode that cannot apply one.
-    expect(result.stdout).toMatch(/⚠️ pstack tree: warn missing \d+ files: playbooks\//);
-    expect(result.stdout).toMatch(/pstack rule: MISSING/);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
 
 test('doctor finds a marker that straddles a chunk boundary', async () => {
   const home = missingHome();
@@ -1231,23 +1213,6 @@ test('doctor stays silent when the opencode service answers with its URL', () =>
   }
 });
 
-// The pstack body is a Tersio fork with no remote, so the row proves it is usable rather than current.
-test('doctor checks the pstack rule body', () => {
-  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-pstack-body-'));
-  try {
-    const pkg = seedPluginPackage(home);
-    const ok = runDoctor(home, path.join(home, 'empty-bin'));
-    expect(ok.status, ok.stderr).toBe(0);
-    expect(ok.stdout).toMatch(/pstack rule: ok/);
-
-    // A truncated body is the failure the check exists for: it would read to the model as the real one.
-    writeFileSync(path.join(pkg, 'extensions', 'pstack', 'rule.md'), '# pstack\n\n', 'utf8');
-    const broken = runDoctor(home, path.join(home, 'empty-bin'));
-    expect(broken.stdout).toMatch(/pstack rule\.md: warn unusable body \(truncated/);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
 
 // A manager that answers running with nothing behind it is its own failure, not the orphan one. Same Windows limit as the orphan probe above: `pgrep` decides "alive".
 test.skipIf(isWindows())('doctor warns when the service reports running with no serve process', () => {

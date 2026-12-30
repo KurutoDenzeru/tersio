@@ -1501,7 +1501,7 @@ const SETTINGS_SEARCH: Array<{ pane: Pane; label: string; terms: string }> = [
   {
     pane: "about",
     label: "Credits",
-    terms: "about credits licence license authors upstream caveman rtk ponytail pstack port",
+    terms: "about credits licence license authors upstream caveman rtk ponytail port",
   },
 ]
 

@@ -86,7 +86,6 @@ export interface ModeState {
   cavemanDefault: string
   rtkDefault: boolean
   ponytailDefault: string
-  pstackDefault: string
   tokenfoldDefault: string
   codegraphDefault: string
   codegraphSync: string
@@ -113,12 +112,6 @@ const MODE_GLYPHS = [
     glyph: "🧠",
     label: "ponytail",
     level: (m: ModeState) => (m.ponytailDefault ?? "off").toUpperCase(),
-  },
-  {
-    key: "pstack",
-    glyph: "🥔",
-    label: "pstack",
-    level: (m: ModeState) => (m.pstackDefault ?? "off").toUpperCase(),
   },
   {
     key: "codegraph",

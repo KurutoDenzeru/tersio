@@ -11,7 +11,6 @@ Three kinds of switch:
 
 - **A voice switch** changes how a reply reads. Caveman does this.
 - **A size switch** changes how much code changes. Ponytail does this.
-- **A tool switch** changes what the agent reads or runs. RTK, CodeGraph, Tokenfold, and pstack do
   this in different ways.
 
 Every switch is optional. With every switch off, the agent runs as it would without Tersio.
@@ -69,7 +68,6 @@ Both paths add the same text. They differ in when the cost is paid. A saved defa
 from the start. A slash command arrives after the context has grown.
 
 The status line shows what is on. Every mode command, and every session start, prints a line like
-`🧩 Combo | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:LITE | 🥔 pstack:OFF | 🕸️ codegraph:ON`.
 
 ## Caveman
 
@@ -113,14 +111,11 @@ flowchart LR
 Ponytail is measured on the code surface, on fixed prompts with required names, and on the agentic
 fixture.
 
-## pstack
 
-pstack adds design and checking rules. It asks the agent to plan before it edits, to check its own
 work, and to stop at the requested scope. It is scored on quality, not on token size.
 
 ```mermaid
 flowchart LR
-  U["your request"] --> T["Tersio adds the pstack rules"]
   T --> M["model"]
   M --> P["plan, check, verify"]
   P --> R["change with proof"]
@@ -224,7 +219,6 @@ flowchart LR
 - `lite` = Caveman lite, Ponytail lite, RTK on.
 - `balanced` = Caveman full, Ponytail full, RTK on.
 - `max` = Caveman ultra, Ponytail ultra, RTK on.
-- pstack, Tokenfold, and CodeGraph are not part of a preset. They stay where you set them.
 
 A stored per-mode default beats the preset. That is why a benchmark arm removes the stored keys so
 the preset applies.
@@ -239,7 +233,6 @@ Mode switches live on their own commands. Bare `/tersio` prints status.
 | `/caveman <level>\|off\|status` | Caveman reply levels. |
 | `/rtk on\|off\|status` | RTK shell output. |
 | `/ponytail <level>\|off\|status` | Ponytail code levels. |
-| `/pstack on\|off\|status` | pstack rigor mode. |
 | `/tokenfold on\|off\|status` | Tokenfold compression. |
 | `/codegraph on\|off\|status` | CodeGraph code map. |
 | `/tersio status [on\|off\|toggle]` | Show or hide the status line. |

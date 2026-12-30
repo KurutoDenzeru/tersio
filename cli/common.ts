@@ -61,7 +61,6 @@ const CAVEMAN_DEFAULTS = new Set(['off', 'lite', 'full', 'ultra', 'megacave-lite
 // The dashboard's accent picker; the ids match lib/accent.ts, and a new port cannot keep them.
 const ACCENT_DEFAULTS = new Set(['emerald', 'violet', 'slate', 'cyan', 'rose', 'amber', 'orange']);
 const PONYTAIL_DEFAULTS = new Set(['off', 'lite', 'full', 'ultra']);
-const PSTACK_DEFAULTS = new Set(['off', 'on']);
 const TOKENFOLD_DEFAULTS = new Set(['off', 'on']);
 const RTK_DEFAULTS = new Set(['on', 'off']);
 const CODEGRAPH_DEFAULTS = new Set(['on', 'off']);
@@ -119,7 +118,6 @@ const VALUE_FLAGS = new Set([
   '--combo-default',
   '--caveman-default',
   '--ponytail-default',
-  '--pstack-default',
   '--tokenfold-default',
   '--rtk-default',
   '--codegraph-default',
@@ -191,7 +189,6 @@ const rawComboFlag = parseModeFlag('--combo-default', new Set([...COMBO_DEFAULTS
 const comboDefaultFlag = rawComboFlag && COMBO_RETIRED.has(rawComboFlag) ? 'lite' : rawComboFlag;
 const cavemanDefaultFlag = parseModeFlag('--caveman-default', CAVEMAN_DEFAULTS);
 const ponytailDefaultFlag = parseModeFlag('--ponytail-default', PONYTAIL_DEFAULTS);
-const pstackDefaultFlag = parseModeFlag('--pstack-default', PSTACK_DEFAULTS);
 const tokenfoldDefaultFlag = parseModeFlag('--tokenfold-default', TOKENFOLD_DEFAULTS);
 const rtkDefaultFlag = parseModeFlag('--rtk-default', RTK_DEFAULTS);
 const codegraphDefaultFlag = parseModeFlag('--codegraph-default', CODEGRAPH_DEFAULTS);
@@ -202,7 +199,6 @@ const profileFlagsGiven = [
   cavemanDefaultFlag,
   rtkDefaultFlag,
   ponytailDefaultFlag,
-  pstackDefaultFlag,
   tokenfoldDefaultFlag,
   codegraphDefaultFlag,
   codegraphSyncFlag,
@@ -441,7 +437,6 @@ export {
   PACKAGE_VERSION,
   CAVEMAN_DEFAULTS,
   PONYTAIL_DEFAULTS,
-  PSTACK_DEFAULTS,
   TOKENFOLD_DEFAULTS,
   RTK_DEFAULTS,
   CODEGRAPH_DEFAULTS,
@@ -488,7 +483,6 @@ export {
   comboDefaultFlag,
   cavemanDefaultFlag,
   ponytailDefaultFlag,
-  pstackDefaultFlag,
   tokenfoldDefaultFlag,
   rtkDefaultFlag,
   codegraphDefaultFlag,

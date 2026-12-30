@@ -15,7 +15,6 @@ export type EdgeKey =
   | "combo"
   | "tokenfold"
   | "caveman"
-  | "pstack"
   | "rtk"
   | "ponytail"
   | "codegraph"
@@ -40,7 +39,6 @@ export type NodeId =
   | "prompt"
   | "output"
   | "caveman"
-  | "pstack"
   | "tokenfold"
   | "rtk"
   | "ponytail"
@@ -57,7 +55,7 @@ export interface GraphEdge {
 
 /** The nodes one frame wraps. The prompt modes chain inside; the opt-in extras share their own band. */
 export const MODE_GROUP: readonly NodeId[] = ["caveman", "rtk", "ponytail"]
-export const OPTIONAL_GROUP: readonly NodeId[] = ["pstack", "tokenfold", "codegraph"]
+export const OPTIONAL_GROUP: readonly NodeId[] = ["tokenfold", "codegraph"]
 
 /** The injection order: each block appends to the prompt in this sequence. */
 export const CHAIN = ["caveman", "rtk", "ponytail"] as const
@@ -67,7 +65,7 @@ export function pipelineGraph(installedHosts: ReadonlyArray<string>): {
   edges: GraphEdge[]
 } {
   // The opt-in extras are nodes of their own: they hang off the band, not the prompt chain.
-  const nodes: NodeId[] = ["prompt", ...CHAIN, "pstack", "tokenfold", "codegraph", "output"]
+  const nodes: NodeId[] = ["prompt", ...CHAIN, "tokenfold", "codegraph", "output"]
   for (const host of installedHosts) nodes.push(`host-${host}` as NodeId)
   const edges: GraphEdge[] = [
     { from: "prompt", to: "group-modes" },
@@ -261,7 +259,6 @@ export function defaultPositions(installedHosts: ReadonlyArray<string>): Record<
     rtk: { x: 592, y: 264, w: NODE_W, h: NODE_H },
     ponytail: { x: 864, y: 264, w: NODE_W, h: NODE_H },
     // Optional Feedback: the opt-in extras, one row above the feedback band.
-    pstack: { x: 320, y: 56, w: NODE_W, h: NODE_H },
     tokenfold: { x: 592, y: 56, w: NODE_W, h: NODE_H },
     codegraph: { x: 864, y: 56, w: NODE_W, h: NODE_H },
     output: { x: 1136, y: 264, w: NODE_W, h: NODE_H },
@@ -389,7 +386,6 @@ const HOST_FIELDS: Record<
   | "cavemanDefault"
   | "rtkDefault"
   | "ponytailDefault"
-  | "pstackDefault"
   | "tokenfoldDefault"
   | "codegraphDefault"
 > = {
@@ -397,7 +393,6 @@ const HOST_FIELDS: Record<
   rtk: "rtkDefault",
   tokenfold: "tokenfoldDefault",
   ponytail: "ponytailDefault",
-  pstack: "pstackDefault",
   codegraph: "codegraphDefault",
 }
 
@@ -447,13 +442,7 @@ export function agentModeRows(
       label: String(read("ponytail") ?? "off"),
       on: String(read("ponytail") ?? "off") !== "off",
     },
-    {
-      key: "pstack",
-      glyph: "🥔",
-      label: String(read("pstack") ?? "off"),
-      on: String(read("pstack") ?? "off") !== "off",
-    },
-    {
+{
       key: "codegraph",
       glyph: "🕸️",
       label: NO_EXTENSION_HOSTS[host] ? "n/a" : String(read("codegraph") ?? "on"),
@@ -470,14 +459,7 @@ export const MODES = [
     role: "voice",
     note: "terse replies, filler gone",
   },
-  {
-    key: "pstack",
-    glyph: "🥔",
-    name: "pstack",
-    role: "approach",
-    note: "playbook, checks, design",
-  },
-  {
+{
     key: "tokenfold",
     glyph: "🍃",
     name: "tokenfold",
@@ -508,7 +490,7 @@ export const MODES = [
 ] as const
 /** The nodes a click can set, the field each writes, and the levels that field takes. Every per-agent preset shares the combo entry. */
 export const PICKER: Record<
-  "combo" | "caveman" | "rtk" | "ponytail" | "pstack" | "tokenfold" | "codegraph",
+  "combo" | "caveman" | "rtk" | "ponytail" | "tokenfold" | "codegraph",
   { field: string; options: ReadonlyArray<{ id: string; label: string }> }
 > = {
   combo: {
@@ -548,14 +530,7 @@ export const PICKER: Record<
       { id: "ultra", label: "Ultra" },
     ],
   },
-  pstack: {
-    field: "pstackDefault",
-    options: [
-      { id: "off", label: "Off" },
-      { id: "on", label: "On" },
-    ],
-  },
-  tokenfold: {
+tokenfold: {
     field: "tokenfoldDefault",
     options: [
       { id: "off", label: "Off" },
@@ -588,7 +563,6 @@ export interface DefaultsPayload {
   trim2Default: boolean
   rtkDefault: boolean
   ponytailDefault: string
-  pstackDefault: string
   tokenfoldDefault: string
   codegraphDefault: string
   codegraphSync: string
@@ -605,7 +579,7 @@ export const DEFAULT_ROWS_UI: Array<{
     field: "comboDefault",
     label: "Combo preset",
     glyph: "🧩",
-    hint: "Sets caveman, RTK and Ponytail together. pstack is separate.",
+    hint: "Sets caveman, RTK and Ponytail together.",
     options: [
       { id: "off", label: "Off" },
       { id: "lite", label: "Lite (recommended)" },
@@ -671,17 +645,7 @@ export const DEFAULT_ROWS_UI: Array<{
       { id: "ultra", label: "Ultra" },
     ],
   },
-  {
-    field: "pstackDefault",
-    label: "pstack",
-    glyph: "🥔",
-    hint: "Rigor mode. Opt-in, so no preset turns it on or off.",
-    options: [
-      { id: "off", label: "Off" },
-      { id: "on", label: "On" },
-    ],
-  },
-  {
+{
     field: "codegraphDefault",
     label: "CodeGraph",
     glyph: "🕸️",
@@ -700,7 +664,6 @@ export const OFF_DEFAULTS: DefaultsPayload = {
   trim2Default: false,
   rtkDefault: false,
   ponytailDefault: "off",
-  pstackDefault: "off",
   tokenfoldDefault: "off",
   codegraphDefault: "on",
   codegraphSync: "live",
@@ -718,7 +681,6 @@ export const ABOUT: Partial<Record<NodeId, string>> = {
   "host-claude":
     "Claude Code loads Tersio's portable plugin, with slash commands and an always-on mode hook.",
   caveman: "Voice. Terse replies; code, commands, paths, and errors stay exact.",
-  pstack: "Approach. Picks the playbook, the checks, and the design.",
   tokenfold: "Compresses tool outputs and history below the shell; Tersio tracks the savings.",
   rtk: "Tooling. Rewrites a shell command and condenses its output before the model sees it.",
   ponytail: "Size. Caps the diff at the smallest complete change.",
@@ -788,7 +750,7 @@ export function edgeLit(key: EdgeKey, modes: ModeState | null, hostState: HostSt
   if (key === "ponytail") return modes.ponytailDefault !== "off"
   if (key === "tokenfold") return modes.tokenfoldDefault !== "off"
   if (key === "codegraph") return modes.codegraphDefault !== "off"
-  return modes.pstackDefault !== "off"
+  return null
 }
 
 export function nodeTitle(id: NodeId): string {
@@ -814,7 +776,7 @@ export function nodeState(
     const level = id === "caveman" ? modes?.cavemanDefault : modes?.ponytailDefault
     return { label: isOff(on) ? "off" : level || "on", on }
   }
-  if (id === "pstack" || id === "tokenfold" || id === "rtk") {
+  if (id === "tokenfold" || id === "rtk") {
     const on = edgeLit(id, modes, hostState)
     return { label: isOff(on) ? "off" : "on", on }
   }
@@ -829,7 +791,6 @@ export function nodeOff(id: NodeId, modes: ModeState | null, hostState: HostStat
   if (id.startsWith("host-")) return isOff(edgeLit(id.slice(5) as EdgeKey, modes, hostState))
   if (
     id === "caveman" ||
-    id === "pstack" ||
     id === "tokenfold" ||
     id === "rtk" ||
     id === "ponytail" ||
@@ -861,20 +822,7 @@ export function nodeValue(
     }
     return modes.ponytailDefault
   }
-  if (id === "pstack") {
-    if (scope !== "all") {
-      const own = modes.hosts?.[scope]?.pstackDefault
-      if (typeof own === "string") return own
-    }
-    return modes.pstackDefault
-  }
-  if (id === "tokenfold") {
-    if (scope !== "all") {
-      const own = modes.hosts?.[scope]?.tokenfoldDefault
-      if (typeof own === "string") return own
-    }
-    return modes.tokenfoldDefault
-  }
+
   if (id === "rtk") {
     if (scope !== "all") {
       const own = modes.hosts?.[scope]?.rtkDefault

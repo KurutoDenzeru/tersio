@@ -143,7 +143,7 @@ const CAVEMAN_MODES = new Set([
 const PONYTAIL_MODES = new Set(['off', 'lite', 'full', 'ultra']);
 // Opt-in only: no combo preset writes this, so it never reaches a user who did not ask for it.
 const PSTACK_MODES = new Set(['off', 'on']);
-// Same opt-in contract as pstack: the binary is the user's own install, the mode only tracks it.
+// Opt-in contract: the binary is Tersio's own bundle, the mode only tracks it.
 const TOKENFOLD_MODES = new Set(['off', 'on']);
 
 function readStringDefault(key: string, valid: Set<string>, host?: HostScope | null): string {
@@ -181,7 +181,7 @@ export function readPonytailDefault(host?: HostScope | null): string {
 }
 
 export function readPstackDefault(host?: HostScope | null): string {
-  return readStringDefault('pstackDefault', PSTACK_MODES, host);
+  return 'off';
 }
 
 export function readTokenfoldDefault(host?: HostScope | null): string {
@@ -358,7 +358,6 @@ export interface SavedModeState {
   caveman: string;
   rtk: string;
   ponytail: string;
-  pstack: string;
   tokenfold: string;
 }
 
@@ -373,7 +372,6 @@ export function saveModeState(host: HostScope, state: SavedModeState, writeToken
         cavemanDefault: state.caveman,
         rtkDefault: state.rtk === 'on',
         ponytailDefault: state.ponytail,
-        pstackDefault: state.pstack,
       };
       if (host !== 'omp') patch.tokenfoldDefault = state.tokenfold;
       // `custom` is derived from the three modes; storing it would make the preset reader fall back to off.

@@ -155,8 +155,7 @@ test('saveModeState keeps a session change for the next session', () => {
         caveman: 'ultra',
         rtk: 'off',
         ponytail: 'full',
-        pstack: 'on',
-        tokenfold: 'off',
+                tokenfold: 'off',
       }),
     ).toBe(true);
     expect(readCavemanDefault('omp')).toBe('ultra');
@@ -275,8 +274,7 @@ test('package manifest declares always-on extensions plus updater feature and se
   }
   expect(manifest.omp?.extensions).toEqual([
     './extensions/caveman/index.ts',
-    './extensions/pstack/index.ts',
-    './extensions/tokenfold/omp.ts',
+        './extensions/tokenfold/omp.ts',
     './extensions/rtk/session.ts',
     './extensions/rtk/filter.ts',
     './extensions/trim2/index.ts',
@@ -352,8 +350,7 @@ test('a host save writes only the chosen fields, and one equal to the shared fal
     >;
     // rtkDefault stays out: it equals the shared value, so it is inheritance, not an override.
     expect(savedSettings.hosts.pi).toEqual({ comboDefault: 'max', cavemanDefault: 'ultra', ponytailDefault: 'ultra' });
-    expect(savedSettings.hosts.pi.pstackDefault).toBeUndefined();
-    expect(savedSettings.hosts.pi.tokenfoldDefault).toBeUndefined();
+        expect(savedSettings.hosts.pi.tokenfoldDefault).toBeUndefined();
     // A later save whose field equals the shared value is inheritance, not an override: the key drops, while the agent's own earlier overrides stand until a request chooses them otherwise.
     await saveHostDefaults('pi', ['rtkDefault'], { ...profile, rtkDefault: true }, {});
     const after = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8')) as Record<string, any>;
@@ -400,17 +397,7 @@ test('installer rejects review as a Ponytail default', () => {
   expect(bad.stderr).toMatch(/Invalid --ponytail-default/);
 });
 
-test('installer accepts a --pstack-default override and reports it', () => {
-  const result = run('install', '--dry-run', '--yes', '--pstack-default', 'on');
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toMatch(/pstack=on/);
-});
 
-test('installer rejects a pstack level it does not have', () => {
-  const bad = run('install', '--dry-run', '--yes', '--pstack-default', 'full');
-  expect(bad.status).toBe(1);
-  expect(bad.stderr).toMatch(/Invalid --pstack-default/);
-});
 
 test('update rejects an unknown host before doing anything', () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-update-host-'));
@@ -439,8 +426,7 @@ test('apply-update without flags preserves stored combo defaults', () => {
         cavemanDefault: 'full',
         rtkDefault: true,
         ponytailDefault: 'full',
-        pstackDefault: 'on',
-      },
+              },
     });
     const result = spawnSync(process.execPath, [installer, '--apply-update', '--dry-run', '--yes'], {
       cwd: root,
@@ -450,7 +436,7 @@ test('apply-update without flags preserves stored combo defaults', () => {
     });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(
-      /Defaults: combo=balanced \(caveman=full · rtk=on · ponytail=full · pstack=on · tokenfold=off\)/,
+      /Defaults: combo=balanced \(caveman=full · rtk=on · ponytail=full · tokenfold=off\)/,
     );
   } finally {
     rmTree(home);

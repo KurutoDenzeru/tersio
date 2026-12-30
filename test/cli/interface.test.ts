@@ -417,7 +417,7 @@ test('install --host pi writes the pi tree and no OMP files', () => {
     expect(result.status, result.stderr).toBe(0);
     // pi auto-discovers <agent-dir>/extensions, so the tree is the install.
     expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pi[\\/]agent[\\/]extensions[\\/]caveman[\\/]index\.ts/);
-    expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pi[\\/]agent[\\/]extensions[\\/]pstack[\\/]rule\.md/);
+    expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pi[\\/]agent[\\/]extensions[\\/]caveman[\\/]rule\.md/);
     expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pi[\\/]agent[\\/]extensions[\\/]rtk[\\/]session\.ts/);
     // pi reaches rtk/ only through this manifest: without it both files stay dead on disk.
     expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pi[\\/]agent[\\/]extensions[\\/]rtk[\\/]package\.json/);
@@ -438,7 +438,7 @@ test('install --host pig writes the pig tree and no OMP files', () => {
     const result = run(home, ['install', '--host', 'pig', '--dry-run', '--verbose']);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pig[\\/]agent[\\/]extensions[\\/]caveman[\\/]index\.ts/);
-    expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pig[\\/]agent[\\/]extensions[\\/]pstack[\\/]rule\.md/);
+    expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pig[\\/]agent[\\/]extensions[\\/]caveman[\\/]rule\.md/);
     expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pig[\\/]agent[\\/]extensions[\\/]rtk[\\/]session\.ts/);
     expect(result.stdout).toMatch(/\[dry-run\] would write .*\.pig[\\/]agent[\\/]extensions[\\/]rtk[\\/]package\.json/);
     expect(result.stdout).toMatch(
@@ -588,7 +588,7 @@ test('install --host opencode writes the plugin tree and registers it', () => {
       /\[dry-run\] would write .*\.config[\\/]opencode[\\/]plugins[\\/]tersio[\\/]combo[\\/]index\.ts/,
     );
     expect(result.stdout).toMatch(
-      /\[dry-run\] would write .*\.config[\\/]opencode[\\/]plugins[\\/]tersio[\\/]pstack[\\/]rule\.md/,
+      /\[dry-run\] would write .*\.config[\\/]opencode[\\/]plugins[\\/]tersio[\\/]caveman[\\/]rule\.md/,
     );
     expect(result.stdout, 'OMP extension tree must stay untouched').not.toMatch(/\.omp[\\/]agent[\\/]extensions/);
     expect(result.stdout, 'pi tree must stay untouched').not.toMatch(/\.pi[\\/]agent[\\/]extensions/);
@@ -647,7 +647,7 @@ test('uninstall --host pi clears the pi tree, the package, and the shared defaul
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/\[dry-run\] would run: pi remove npm:@krtclcdy\/tersio/);
     expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.pi[\\/]agent[\\/]extensions[\\/]caveman\b/);
-    expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.pi[\\/]agent[\\/]extensions[\\/]pstack\b/);
+    expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.pi[\\/]agent[\\/]extensions[\\/]caveman\b/);
     expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.tersio[\\/]settings\.json/);
     expect(result.stdout, 'OMP targets stay out of a pi uninstall').not.toMatch(/\.omp[\\/]agent[\\/]extensions/);
     // Ponytail now lives in a local package dir we wrote, not in pi's skills dir.
@@ -668,7 +668,7 @@ test('uninstall --host pig clears the pig tree, the package, and the shared defa
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/\[dry-run\] would run: pig remove npm:@krtclcdy\/tersio/);
     expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.pig[\\/]agent[\\/]extensions[\\/]caveman\b/);
-    expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.pig[\\/]agent[\\/]extensions[\\/]pstack\b/);
+    expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.pig[\\/]agent[\\/]extensions[\\/]caveman\b/);
     expect(result.stdout).toMatch(/\[dry-run\] would remove .*\.tersio[\\/]settings\.json/);
     expect(result.stdout, 'OMP targets stay out of a pig uninstall').not.toMatch(/\.omp[\\/]agent[\\/]extensions/);
     expect(result.stdout).toMatch(/\[dry-run\] would run: pig remove npm:@dietrichgebert\/ponytail/);

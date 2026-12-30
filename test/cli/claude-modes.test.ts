@@ -57,7 +57,6 @@ describe('Claude mode output', () => {
             cavemanDefault: 'lite',
             rtkDefault: true,
             ponytailDefault: 'lite',
-            pstackDefault: 'off',
             tokenfoldDefault: 'on',
           },
         },
@@ -75,7 +74,7 @@ describe('Claude mode output', () => {
       console.log = original;
     }
     expect(lines).toEqual([
-      'Session defaults for claude saved: combo=custom (caveman=full · rtk=on · ponytail=lite · pstack=off · tokenfold=on) · codegraph=on · codegraph sync=live',
+      'Session defaults for claude saved: combo=custom (caveman=full · rtk=on · ponytail=lite · tokenfold=on) · codegraph=on · codegraph sync=live',
     ]);
   });
 });

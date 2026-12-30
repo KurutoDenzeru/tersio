@@ -100,7 +100,6 @@ export const SHIPPED_TREE_DIRS = [
   'combo',
   'commands',
   'tokenfold',
-  'pstack',
   'rtk',
   'shared',
   'timing',

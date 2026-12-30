@@ -32,7 +32,6 @@ import {
     parseJsonObject,
     ponytailDefaultFlag,
     profileFlagsGiven,
-    pstackDefaultFlag,
     readPluginsPackage,
     rtkDefaultFlag,
     shortError,
@@ -464,11 +463,6 @@ async function stepCombo(extDir: string, options: InstallOptions): Promise<void>
 }
 
 // The body is a Tersio fork of an upstream skill, so the install copies it and never fetches it.
-async function stepPstack(extDir: string, options: InstallOptions): Promise<void> {
-  if (!options.quiet) reportLine('optional', '🥔 pstack — the rigor mode');
-  await copySources(extDir, filesUnder('pstack'), 'pstack/index.ts', options);
-}
-
 // The mode tracks the user's own Tokenfold install and never installs it: opt-in end to end.
 async function stepTokenfold(extDir: string, options: InstallOptions): Promise<void> {
   if (!options.quiet) reportLine('optional', '🍃 Tokenfold — the token-saver mode');
@@ -522,7 +516,6 @@ async function stepOpencode(options: InstallOptions): Promise<void> {
   await stepTiming(dir, options);
   await copySources(dir, filesUnder('caveman'), 'caveman/index.ts', options);
   await stepCombo(dir, options);
-  await stepPstack(dir, options);
   await stepTokenfold(dir, options);
   await stepCodegraph(dir, options);
   await stepTrim2(dir, options);
@@ -580,7 +573,6 @@ async function resolveProfile(
   if (rtkDefaultFlag !== undefined)
     mutable.rtkDefault = rtkDefaultFlag === 'on' ? true : rtkDefaultFlag === 'off' ? false : 'inherit';
   if (ponytailDefaultFlag !== undefined) mutable.ponytailDefault = ponytailDefaultFlag;
-  if (pstackDefaultFlag !== undefined) profile.pstackDefault = pstackDefaultFlag;
   if (tokenfoldDefaultFlag !== undefined) profile.tokenfoldDefault = tokenfoldDefaultFlag;
   if (codegraphDefaultFlag !== undefined) mutable.codegraphDefault = codegraphDefaultFlag;
   // The sync interval is shared by every agent, so it is written with the shared store on any install.
@@ -589,7 +581,7 @@ async function resolveProfile(
   const rtkLabel = mutable.rtkDefault === 'inherit' ? 'inherit' : profile.rtkDefault ? 'on' : 'off';
   if ((!opts.quiet && verbose) || dryRun)
     console.log(
-      `  Defaults${opts.host ? ` for ${opts.host}` : ''}: combo=${profile.comboDefault} (caveman=${profile.cavemanDefault} · rtk=${rtkLabel} · ponytail=${profile.ponytailDefault} · pstack=${profile.pstackDefault} · tokenfold=${profile.tokenfoldDefault}) · codegraph=${profile.codegraphDefault} · codegraph sync=${profile.codegraphSync}`,
+      `  Defaults${opts.host ? ` for ${opts.host}` : ''}: combo=${profile.comboDefault} (caveman=${profile.cavemanDefault} · rtk=${rtkLabel} · ponytail=${profile.ponytailDefault} · tokenfold=${profile.tokenfoldDefault}) · codegraph=${profile.codegraphDefault} · codegraph sync=${profile.codegraphSync}`,
     );
   // Only a run that actually chose (a preset pick or a per-mode flag) may write a host's own section, and only the fields it chose.
   const chosenFields: HostDefaultField[] = [];
@@ -598,7 +590,6 @@ async function resolveProfile(
   if (rtkDefaultFlag !== undefined && !chosenFields.includes('rtkDefault')) chosenFields.push('rtkDefault');
   if (ponytailDefaultFlag !== undefined && !chosenFields.includes('ponytailDefault'))
     chosenFields.push('ponytailDefault');
-  if (pstackDefaultFlag !== undefined) chosenFields.push('pstackDefault');
   if (tokenfoldDefaultFlag !== undefined) chosenFields.push('tokenfoldDefault');
   if (codegraphDefaultFlag !== undefined) chosenFields.push('codegraphDefault');
   return { profile, choseDefaults: comboChosen || profileFlagsGiven, chosenFields };
@@ -1001,7 +992,6 @@ async function stepPiLayer(options: InstallOptions): Promise<void> {
   await stepTiming(extDir, options);
   await stepCaveman(extDir, options);
   await stepCombo(extDir, options);
-  await stepPstack(extDir, options);
   await stepTokenfold(extDir, options);
   await stepCodegraph(extDir, options);
   await stepTrim2(extDir, options);
@@ -1027,7 +1017,6 @@ async function stepPigLayer(options: InstallOptions): Promise<void> {
   await stepTiming(extDir, options);
   await stepCaveman(extDir, options);
   await stepCombo(extDir, options);
-  await stepPstack(extDir, options);
   await stepTokenfold(extDir, options);
   await stepCodegraph(extDir, options);
   await stepTrim2(extDir, options);
@@ -1132,7 +1121,6 @@ async function stepDsh(installOptions: InstallOptions): Promise<void> {
     reportLine('modes', '🪨 Caveman — session mode and rule bodies');
     reportLine('modes', '🧠 Ponytail — bundled in this plugin');
     reportLine('modes', '🧩 Combo — preset switch');
-    reportLine('optional', '🥔 pstack — the rigor mode');
     reportLine('optional', '🍃 Tokenfold — the token-saver mode');
     reportLine('optional', '🕸️ CodeGraph — knowledge graph extension');
   }
@@ -1424,7 +1412,7 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     console.log(`\nWill install into ${target.label}:`);
     console.log(
       targetHost === 'codex'
-        ? '  caveman · ponytail · pstack session modes'
+        ? '  caveman · ponytail session modes'
         : '  caveman · rtk · ponytail session modes',
     );
     console.log(`  session defaults${verbose ? ` → ${tersioSettingsFile()}` : ''}`);
@@ -1612,7 +1600,6 @@ async function runInstall(forcedHost?: HostId): Promise<void> {
     await capture('timing', () => stepTiming(extDir, installOptions));
     await capture('caveman', () => stepCaveman(extDir, installOptions));
     await capture('combo', () => stepCombo(extDir, installOptions));
-    await capture('pstack', () => stepPstack(extDir, installOptions));
     await capture('tokenfold', () => stepTokenfold(extDir, installOptions));
     await capture('codegraph', () => stepCodegraph(extDir, installOptions));
     await capture('trim2', () => stepTrim2(extDir, installOptions));

@@ -5,7 +5,6 @@ import {
   COMBO_DEFAULTS,
   TOKENFOLD_DEFAULTS,
   PONYTAIL_DEFAULTS,
-  PSTACK_DEFAULTS,
   RTK_DEFAULTS,
 } from './common.ts';
 import { parseHostArg } from './hosts.ts';
@@ -19,13 +18,12 @@ import {
   codegraphReachable,
 } from '../extensions/shared/plugin-settings.ts';
 
-type ModeName = 'combo' | 'caveman' | 'rtk' | 'ponytail' | 'pstack' | 'tokenfold' | 'codegraph' | 'codegraph-sync';
+type ModeName = 'combo' | 'caveman' | 'rtk' | 'ponytail' | 'tokenfold' | 'codegraph' | 'codegraph-sync';
 const MODES = new Set<ModeName>([
   'combo',
   'caveman',
   'rtk',
   'ponytail',
-  'pstack',
   'tokenfold',
   'codegraph',
   'codegraph-sync',
@@ -139,14 +137,12 @@ export async function runModes(argv: string[]): Promise<void> {
       return;
     }
     next = { ...current, codegraphSync: value as CodegraphSyncMode };
-  } else if (['rtk', 'pstack', 'tokenfold', 'codegraph'].includes(mode)) {
+  } else if (['rtk', 'tokenfold', 'codegraph'].includes(mode)) {
     const toggled = booleanMode(value);
     const valid =
       mode === 'rtk'
         ? RTK_DEFAULTS
-        : mode === 'pstack'
-          ? PSTACK_DEFAULTS
-          : mode === 'codegraph'
+        : mode === 'codegraph'
             ? CODEGRAPH_DEFAULTS
             : TOKENFOLD_DEFAULTS;
     if (!toggled || !valid.has(toggled)) {
@@ -155,15 +151,12 @@ export async function runModes(argv: string[]): Promise<void> {
       return;
     }
     if (mode === 'rtk') next = { ...current, rtkDefault: toggled === 'on' };
-    else if (mode === 'pstack') next = { ...current, pstackDefault: toggled };
     else if (mode === 'codegraph') next = { ...current, codegraphDefault: toggled };
     else next = { ...current, tokenfoldDefault: toggled };
     fields.push(
       mode === 'rtk'
         ? 'rtkDefault'
-        : mode === 'pstack'
-          ? 'pstackDefault'
-          : mode === 'codegraph'
+        : mode === 'codegraph'
             ? 'codegraphDefault'
             : 'tokenfoldDefault',
     );

@@ -126,7 +126,6 @@ function useModeState(): readonly [ModeState | null, () => void, boolean] {
           cavemanDefault: typeof d.cavemanDefault === "string" ? d.cavemanDefault : "off",
           rtkDefault: d.rtkDefault === true,
           ponytailDefault: typeof d.ponytailDefault === "string" ? d.ponytailDefault : "off",
-          pstackDefault: typeof d.pstackDefault === "string" ? d.pstackDefault : "off",
           tokenfoldDefault: typeof d.tokenfoldDefault === "string" ? d.tokenfoldDefault : "off",
           codegraphDefault: typeof d.codegraphDefault === "string" ? d.codegraphDefault : "on",
           codegraphSync: typeof d.codegraphSync === "string" ? d.codegraphSync : "live",

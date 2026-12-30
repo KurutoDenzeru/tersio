@@ -94,7 +94,6 @@ const GLYPH: Record<string, string> = {
   Caveman: "🪨",
   RTK: "🗜️",
   Ponytail: "🧠",
-  pstack: "🥔",
   Tokenfold: "🍃",
   CodeGraph: "🕸️",
 }

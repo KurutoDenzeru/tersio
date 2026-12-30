@@ -288,7 +288,6 @@ export function PipelineCanvas({
         (id) =>
           id !== "prompt" &&
           id !== "output" &&
-          id !== "pstack" &&
           id !== "tokenfold" &&
           id !== "codegraph" &&
           !id.startsWith("host-"),
@@ -296,9 +295,9 @@ export function PipelineCanvas({
     [nodeIds],
   )
   const hostIds = useMemo(() => nodeIds.filter((id) => id.startsWith("host-")), [nodeIds])
-  // The opt-in extras share a band of their own: pstack needs a preset to turn on, like tokenfold and CodeGraph.
+  // The opt-in extras share a band of their own.
   const optionalIds = useMemo(
-    () => nodeIds.filter((id) => id === "pstack" || id === "tokenfold" || id === "codegraph"),
+    () => nodeIds.filter((id) => id === "tokenfold" || id === "codegraph"),
     [nodeIds],
   )
 
@@ -669,7 +668,7 @@ export function PipelineCanvas({
       const title = versioned
         ? version.outdated === null
           ? `Upstream version unavailable: ${version.installed}`
-          : `${stale ? "Behind upstream" : "Up to date"}: ${version.installed}${version.upstream ? ` (upstream ${version.upstream})` : ""}${stale && mode.key === "pstack" ? ". Pinned in Tersio; upstream changes require review before a Tersio release." : ""}`
+          : `${stale ? "Behind upstream" : "Up to date"}: ${version.installed}${version.upstream ? ` (upstream ${version.upstream})` : ""}`
         : ""
       return (
         <>

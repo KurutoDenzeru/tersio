@@ -49,7 +49,6 @@ describe('the codegraph mode reaches every host that answers it', () => {
       caveman: 'off',
       rtk: false,
       ponytail: 'off',
-      pstack: 'off',
       tokenfold: 'off',
       codegraph: readCodegraphDefault('dsh'),
     };

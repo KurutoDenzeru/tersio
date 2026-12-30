@@ -8,7 +8,6 @@
 [![Build](https://shieldcn.dev/github/ci/KurutoDenzeru/tersio.svg?variant=branded&size=xs&logo=githubactions&label=Build)](https://github.com/KurutoDenzeru/tersio/actions)
 [![MIT](https://shieldcn.dev/badge/license-MIT-2563eb.svg?variant=branded&size=xs&logo=opensourceinitiative)](./LICENSE)
 
-Token saver & usage tracker for coding agents: Caveman, RTK, Ponytail, Tokenfold, pstack, CodeGraph, and a gain dashboard — one-command combos over one shared extension tree.
 
 
 ## 🎯 What this is, and why you would use it
@@ -26,7 +25,6 @@ Tersio installs into Oh My Pi, Pi, Pi-in-go, OpenCode, DeepSeek Harness, Codex, 
 | 🪨 **Caveman** | Shorter replies. Answer first, filler gone, and code, commands, paths, and errors stay exact. |
 | 🗜️ **RTK** | Condensed shell output, every signal kept. A failing test still names the test, the assertion, and the line. |
 | 🧠 **Ponytail** | Leaner code. YAGNI: no feature, option, or abstraction nobody asked for, and the shortest diff that still works. |
-| 🥔 **pstack** | Rigor mode. It applies a design principle when the moment fits, and owns the approach, the check, and the design. Opt-in, on its own switch. |
 | 🍃 **Tokenfold** | A bundled Rust proxy that shrinks tool output, logs, and JSON before the model reads them. Opt-in, no Python runtime. |
 | 🕸️ **CodeGraph** | A local code graph of symbols, callers, and dependencies, so the agent asks for the blast radius of a change instead of reading whole files. On by default. |
 | 🧩 **Combo** | One command sets Caveman, RTK, and Ponytail, at three strengths. |
@@ -104,26 +102,18 @@ One model, `fireworks-nexus/deepseek-v4.1-flash-1214-flex`, five runs per prompt
 | Ponytail `lite` | +4.5% | -26,974 | 15/15 | — | — |
 | Ponytail `full` | +4.0% | +9,420 | 13/15 | — | — |
 | Ponytail `ultra` | +13.6% | -14,666 | 15/15 | — | — |
-| pstack `on` | +8.7% | +3,543 | 12/15 | +98.3% | +46.0s |
 | RTK `on` | -79.5% find, -10.5% grep | — | 3/3 | +15.9% | +2.0s |
 | CodeGraph `on` | — | — | 3/3 | -0.4% | -3.0s |
 | Combo `lite` | +2.2% | +1,084 | 11/15 | +11.9% | 0.0s |
 | Combo `balanced` | +6.5% | +1,264 | 12/15 | +25.1% | -5.0s |
 | Combo `max` | -13.0% | +725 | 10/15 | +7.3% | -6.0s |
-| Combo + pstack `lite` | -2.2% | +4,703 | 9/15 | +51.7% | +6.0s |
-| Combo + pstack `balanced` | +2.2% | +4,872 | 9/15 | +53.2% | +19.0s |
-| Combo + pstack `max` | -8.7% | +4,319 | 10/15 | +48.0% | -6.0s |
 | Combo + CodeGraph `lite` | +2.2% | +1,084 | 11/15 | +30.8% | +21.0s |
 | Combo + CodeGraph `balanced` | +6.5% | +1,264 | 12/15 | +11.1% | -5.0s |
 | Combo + CodeGraph `max` | -13.0% | +725 | 10/15 | +38.0% | 0.0s |
-| Combo + pstack + CodeGraph `lite` | -2.2% | +4,703 | 9/15 | +60.1% | 0.0s |
-| Combo + pstack + CodeGraph `balanced` | +2.2% | +4,872 | 9/15 | +34.7% | -6.0s |
-| Combo + pstack + CodeGraph `max` | -8.7% | +4,319 | 10/15 | +72.0% | +5.0s |
 | Combo + all `lite` | -2.2% | +4,703 | 9/15 | +49.7% | -4.0s |
 | Combo + all `balanced` | +2.2% | +4,872 | 9/15 | +35.7% | -4.0s |
 | Combo + all `max` | -8.7% | +4,319 | 10/15 | +31.2% | -1.0s |
 
-Base: 46 reply tokens, 9,223 total, 10 of 15 on prose; 772 reply tokens, 124,616 total, 14 of 15 on code; 105,117 tokens at 37.0s on the agentic fixture (3 runs). Agentic rows rest on 3 runs, so read them as smoke tests; no bill savings are claimed. `CodeGraph` was on in every agentic run and `codegraph_explore` was called in 0 of them. Per-mode files: [Caveman](./docs/BENCH_CAVEMAN.md), [Ponytail](./docs/BENCH_PONYTAIL.md), [pstack](./docs/BENCH_PSTACK.md), [RTK](./docs/BENCH_RTK.md), [CodeGraph](./docs/BENCH_CODEGRAPH.md), [Combo](./docs/BENCH_COMBO.md), [Combo + pstack](./docs/BENCH_COMBO_PSTACK.md), [Combo + CodeGraph](./docs/BENCH_COMBO_CODEGRAPH.md), [Combo + Tokenfold + pstack](./docs/BENCH_COMBO_ALL.md), [Combo + pstack + CodeGraph](./docs/BENCH_COMBO_CODEGRAPH_PSTACK.md), [Stack](./docs/BENCH_STACK.md).
 
 ## 🔌 MCP
 
@@ -172,29 +162,24 @@ Two resources answer without using a tool: `tersio://settings` and `tersio://hos
 | `tersio uninstall` | Remove extensions, registrations, the Ponytail plugin, and the `rtk.ts` OMP wiring (`--keep-ponytail` keeps Ponytail; `--remove-rtk` also removes that wiring, never the binary) |
 | `tersio version` | Print version |
 
-Flags: `--dry-run`, `--yes`/`-y`, `--verbose`, `--combo-default`/`--caveman-default`/`--rtk-default`/`--ponytail-default`/`--pstack-default`/`--tokenfold-default`/`--codegraph-default`, `--codegraph-sync <live\|5m\|15m\|1h\|manual>`, `--currency <code>` (usage/dashboard display currency; flag wins, then the dashboard's own default, then USD). Legacy `--doctor` / `--uninstall` forms still work.
 
 `--bind lan` exposes dashboard data without authentication to the local network. State-changing requests are accepted only from the local machine and the dashboard's own origin. The dashboard prints LAN addresses at startup and a QR code for each address when stdout is a terminal and `NO_COLOR` is unset.
 
-pstack is an adapted fork pinned in each Tersio release. `tersio update --host <agent>` installs that release's copy; newer upstream changes first need review and a new Tersio release.
 
 ## ⌨️ Commands reference
 
 Mode switches live on their own commands; bare `/tersio` prints status. A switch also saves the default for the next session, while reopening a session restores the entries that session already carries. Every mode command, and every session start, prints the status line:
 
 ```
-🧩 COMBO MAX: 🪨 caveman=ULTRA | 🗜️ rtk=ON | 🍃 tokenfold=ON | 🧠 ponytail=ULTRA | 🥔 pstack=ON | 🕸️ codegraph:ON
 ```
 
 It is display-only — it never enters the model context, so it costs the session nothing.
 
 | Command | Purpose |
 |---|---|
-| `/combo off\|lite\|balanced\|max\|status` | One preset for caveman, RTK, and Ponytail. pstack and tokenfold stay separate. |
 | `/caveman lite\|full\|ultra\|megacave-lite\|megacave-full\|megacave-ultra\|off\|status` | [Caveman](https://github.com/JuliusBrussee/caveman) reply levels. Legacy `wenyan` names still work. |
 | `/rtk on\|off\|status` | [RTK](https://github.com/rtk-ai/rtk) shell output. Exact bytes skip it. |
 | `/ponytail off\|lite\|full\|ultra\|status` | [Ponytail](https://github.com/DietrichGebert/ponytail) code levels. |
-| `/pstack on\|off\|status` | [pstack](https://github.com/cursor/plugins/tree/main/pstack) rigor mode. Opt-in; `normal mode` clears it. |
 | `/tokenfold on\|off\|status` | [Tokenfold](https://github.com/snchimata/tokenfold) compression. Opt-in; Tersio downloads the native bundle and runs the loopback proxy for you. |
 | `/codegraph on\|off\|status` | [CodeGraph](https://github.com/colbymchenry/codegraph) code search. On by default on OMP, pi, PiG, and OpenCode; the sync interval is shared across agents. |
 | `/tersio status [on\|off\|toggle]` | Active modes and combo level. `on`, `off`, or `toggle` shows or hides the footer status line and saves the choice for this agent. |
@@ -210,7 +195,6 @@ Shared, and identical for every host:
 
 | What | Path |
 |---|---|
-| Session defaults | `~/.tersio/settings.json` — combo, caveman, rtk, ponytail, pstack, tokenfold, status line (`statusVisible`), and currency. `hosts.<agent>` overrides one agent; `inherit` restores the shared value |
 | RTK binary | Not Tersio's: whatever `rtk` resolves to on `PATH` (or `~/.bun/bin`). rtk installs and updates it |
 | Ledger and caches | `~/.tersio/usage.db` — usage rows, prices, scorecard, state, Tokenfold records, and layout. Local only |
 | Activity log | `~/.tersio/activity.jsonl` — one line per change, as the Logs page reads it |

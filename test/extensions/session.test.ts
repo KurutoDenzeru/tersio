@@ -211,7 +211,6 @@ test('opencode sessions restore modes independently', async () => {
         cavemanDefault: 'full',
         rtkDefault: true,
         ponytailDefault: 'full',
-        pstackDefault: 'on',
       }),
       'utf8',
     );
@@ -230,7 +229,6 @@ test('opencode sessions restore modes independently', async () => {
         cavemanDefault: 'full',
         rtkDefault: true,
         ponytailDefault: 'full',
-        pstackDefault: 'on',
       }),
       'utf8',
     );
@@ -762,7 +760,6 @@ test('parent Combo max is inherited by separately instantiated marked children',
     caveman: 'ultra',
     rtk: 'on',
     ponytail: 'ultra',
-    pstack: 'off',
     tokenfold: 'off',
     codegraph: 'off',
   });
@@ -788,7 +785,6 @@ test('lite maps to Caveman lite, RTK on, and Ponytail lite', async () => {
     caveman: 'lite',
     rtk: 'on',
     ponytail: 'lite',
-    pstack: 'off',
     tokenfold: 'off',
     codegraph: 'off',
   });
@@ -811,7 +807,6 @@ test('Combo off gives marked children no inherited guidance', async () => {
     caveman: 'off',
     rtk: 'off',
     ponytail: 'off',
-    pstack: 'off',
     tokenfold: 'off',
     codegraph: 'off',
   });
@@ -832,7 +827,6 @@ test('an unmarked headless prompt does not make caveman or rtk inherit', async (
       cavemanDefault: 'off',
       rtkDefault: false,
       ponytailDefault: 'off',
-      pstackDefault: 'off',
       tokenfoldDefault: 'off',
     }),
     'utf8',
@@ -909,12 +903,11 @@ test('individual Caveman change immediately makes Combo CUSTOM and children inhe
     caveman: 'lite',
     rtk: 'on',
     ponytail: 'ultra',
-    pstack: 'off',
     tokenfold: 'off',
     codegraph: 'off',
   });
   expect(status(comboCtx.statuses)).toBe(
-    '🧩 CUSTOM | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 CUSTOM | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
   expect(instruction(await inject(instantiate(cavemanSessionExtension), MARKED_PROMPT))).toMatch(/Caveman lite active/);
   expect(instruction(await inject(instantiate(rtkSessionExtension), MARKED_PROMPT))).toMatch(/RTK guidance active/);
@@ -923,7 +916,7 @@ test('individual Caveman change immediately makes Combo CUSTOM and children inhe
   await command(caveman, 'caveman', 'ultra', context(entries, true));
   expect(getSharedComboState().level).toBe('max');
   expect(status(comboCtx.statuses)).toBe(
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
 });
 
@@ -942,19 +935,18 @@ test('individual RTK change returns Combo to its preset when values realign', as
     caveman: 'ultra',
     rtk: 'off',
     ponytail: 'ultra',
-    pstack: 'off',
     tokenfold: 'off',
     codegraph: 'off',
   });
   expect(status(comboCtx.statuses)).toBe(
-    '🧩 CUSTOM | 🪨 caveman:ULTRA | 🗜️ rtk:OFF | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 CUSTOM | 🪨 caveman:ULTRA | 🗜️ rtk:OFF | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
   expect(await inject(instantiate(rtkSessionExtension), MARKED_PROMPT)).toBe(undefined);
 
   await command(rtk, 'rtk', 'on', context(entries, true));
   expect(getSharedComboState().level).toBe('max');
   expect(status(comboCtx.statuses)).toBe(
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
 });
 
@@ -963,7 +955,6 @@ test('individually matching preset values activates Combo', async () => {
   const entries = [
     { type: 'custom', customType: 'caveman-mode', data: { mode: 'ultra' } },
     { type: 'custom', customType: 'ponytail-mode', data: { mode: 'ultra' } },
-    { type: 'custom', customType: 'pstack-mode', data: { mode: 'on' } },
   ];
   const combo = instantiate(comboToggleExtension, entries);
   const comboCtx = context(entries, true);
@@ -971,18 +962,17 @@ test('individually matching preset values activates Combo', async () => {
 
   await command(combo, 'combo', 'status', comboCtx);
   await command(rtk, 'rtk', 'on', context(entries, true));
-  // The three preset modes now match max, so the level reads max even though pstack is on beside it.
+  // The three preset modes now match max, so the level reads max.
   expect(getSharedComboState()).toEqual({
     level: 'max',
     caveman: 'ultra',
     rtk: 'on',
     ponytail: 'ultra',
-    pstack: 'on',
     tokenfold: 'off',
     codegraph: 'off',
   });
   expect(status(comboCtx.statuses)).toBe(
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:ON | 🕸️ codegraph:OFF',
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
 });
 
@@ -1001,12 +991,11 @@ test('Combo status restores the preset indicator when persisted modes realign', 
     caveman: 'ultra',
     rtk: 'on',
     ponytail: 'lite',
-    pstack: 'off',
     tokenfold: 'off',
     codegraph: 'off',
   });
   expect(status(ctx.statuses)).toBe(
-    '🧩 CUSTOM | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:LITE | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 CUSTOM | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:LITE | 🕸️ codegraph:OFF',
   );
   expect(instruction(await inject(instantiate(comboToggleExtension), MARKED_PROMPT))).toMatch(/level: lite/);
 
@@ -1017,12 +1006,11 @@ test('Combo status restores the preset indicator when persisted modes realign', 
     caveman: 'ultra',
     rtk: 'on',
     ponytail: 'ultra',
-    pstack: 'off',
     tokenfold: 'off',
     codegraph: 'off',
   });
   expect(status(ctx.statuses)).toBe(
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
 });
 
@@ -1042,12 +1030,11 @@ test('redundant trailing entries do not drop a matching preset (#21)', async () 
     caveman: 'ultra',
     rtk: 'on',
     ponytail: 'ultra',
-    pstack: 'off',
     tokenfold: 'off',
     codegraph: 'off',
   });
   expect(status(ctx.statuses)).toBe(
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
   resetSharedComboState();
 });
@@ -1059,19 +1046,19 @@ test('mode commands confirm the session-wide active set', async () => {
   const ctx = context(entries, true);
   await command(combo, 'combo', 'max', ctx);
   expect(status(ctx.statuses)).toBe(
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
   const caveman = instantiate(cavemanSessionExtension, entries);
   const cavemanCtx = context(entries, true);
   await command(caveman, 'caveman', 'full', cavemanCtx);
   expect(status(cavemanCtx.statuses)).toBe(
-    '🧩 CUSTOM | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 CUSTOM | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
   const rtk = instantiate(rtkSessionExtension, entries);
   const rtkCtx = context(entries, true);
   await command(rtk, 'rtk', 'off', rtkCtx);
   expect(status(rtkCtx.statuses)).toBe(
-    '🧩 CUSTOM | 🪨 caveman:FULL | 🗜️ rtk:OFF | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 CUSTOM | 🪨 caveman:FULL | 🗜️ rtk:OFF | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
   resetSharedComboState();
 });
@@ -1084,13 +1071,13 @@ test('Combo status names the preset, and a later mode entry moves it to CUSTOM',
 
   await command(combo, 'combo', 'lite', ctx);
   expect(status(ctx.statuses)).toBe(
-    '🧩 LITE | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:LITE | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 LITE | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:LITE | 🕸️ codegraph:OFF',
   );
 
   entries.push({ type: 'custom', customType: 'ponytail-mode', data: { mode: 'ultra' } });
   await command(combo, 'combo', 'status', ctx);
   expect(status(ctx.statuses)).toBe(
-    '🧩 CUSTOM | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 CUSTOM | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
 });
 
@@ -1329,7 +1316,7 @@ test('/combo max syncs sibling mirrors with no reload', async () => {
 
   expect(reloaded()).toBe(0);
   expect(notifications.filter((n) => n.startsWith('🧩 '))).toContain(
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
   const cave = (await caveman.handlers.get('before_agent_start')!(MAIN_PROMPT, ctx)) as { systemPrompt: string[] };
   expect(cave.systemPrompt.join('\n')).toMatch(/Caveman ultra/);
@@ -1420,7 +1407,7 @@ const loadExtension = async (segments: readonly string[]) => {
 // Every extension entry point, each registering exactly one command.
 const EXTENSIONS = [
   ['caveman', 'index.ts'],
-  ['pstack', 'index.ts'],
+  ['tokenfold', 'index.ts'],
   ['combo', 'index.ts'],
   ['rtk', 'session.ts'],
   ['commands', 'index.ts'],
@@ -1481,7 +1468,7 @@ test('no tersio command handler resolves a value', async () => {
     }
   }
   // The mode switches the tree owns, so a dropped registration fails here rather than passing quietly.
-  for (const registered of ['/caveman', '/pstack', '/rtk', '/combo', '/ponytail', '/tersio']) {
+  for (const registered of ['/caveman', '/tokenfold', '/rtk', '/combo', '/ponytail', '/tersio']) {
     expect(seen, `${registered} must be registered`).toContain(registered);
   }
 });
@@ -1508,7 +1495,7 @@ test('a combo change is persisted before the host is told about it', async () =>
 
   await pi.commands.get('combo')?.('balanced', { ...ctx, hasUI: true, ui: pi.ui });
 
-  // Every preset mode entry lands first, in the preset's own order. pstack is opt-in, so it writes none.
+  // Every preset mode entry lands first, in the preset's own order.
   expect(order.slice(0, 4)).toEqual([
     'entry:caveman-mode',
     'entry:rtk-mode',
@@ -1517,7 +1504,7 @@ test('a combo change is persisted before the host is told about it', async () =>
   ]);
   const notices = order.slice(4);
   expect(notices).toEqual([
-    'setstatus:🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:FULL | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    'setstatus:🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:FULL | 🕸️ codegraph:OFF',
   ]);
 });
 
@@ -1825,7 +1812,7 @@ test('restore skips a corrupt latest rtk-mode entry and uses the older valid one
   await handlers.get('session_start')!({}, restoreContext(entries, notifications));
   // The corrupt trailing entry is skipped, so the branch restores rtk:on.
   expect(notifications.at(-1)).toBe(
-    '🧩 CUSTOM | 🪨 caveman:OFF | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:OFF | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 CUSTOM | 🪨 caveman:OFF | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:OFF | 🕸️ codegraph:OFF',
   );
 });
 
@@ -1950,7 +1937,6 @@ test('a persisted Combo default applies to a new empty session', async () => {
         cavemanDefault: 'full',
         rtkDefault: true,
         ponytailDefault: 'full',
-        pstackDefault: 'on',
       }),
       'utf8',
     );
@@ -2023,27 +2009,6 @@ test("a headless worker still inherits the parent's Ponytail level", async () =>
   });
 });
 
-test('a stored pstack default survives without a sibling mode key', async () => {
-  // `tersio install --pstack-default on` alone must not be read back as the Combo preset's `off`.
-  await withHome(async (home) => {
-    mkdirSync(path.join(home, '.tersio'), { recursive: true });
-    writeFileSync(
-      path.join(home, '.tersio', 'settings.json'),
-      JSON.stringify({
-        comboDefault: 'off',
-        comboSetupComplete: true,
-        pstackDefault: 'on',
-      }),
-      'utf8',
-    );
-
-    const h = firstRunHarness(undefined);
-    await h.handlers.get('session_start')!({}, h.ctx);
-
-    expect(h.entries.find((entry) => entry.customType === 'pstack-mode')?.data?.mode).toBe('on');
-    expect(getSharedComboState().pstack).toBe('on');
-  });
-});
 
 test('a new session restores persisted per-mode defaults with the Combo preset', async () => {
   await withHome(async (home) => {
@@ -2180,7 +2145,7 @@ test('a new session announces the status', async () => {
   const resumed = statusContext(entries);
   await statusFire(pi2, 'session_start', resumed);
   expect(statusLines(resumed.statuses)).toEqual([
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   ]);
 });
 
@@ -2196,7 +2161,7 @@ test('every session event announces the status, and an unchanged state stays sil
     const worker = statusInstantiate(comboToggleExtension, entries);
     await statusFire(worker, event, fresh);
     expect(statusLines(fresh.statuses), `${event} announces`).toEqual([
-      '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:FULL | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+      '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:FULL | 🕸️ codegraph:OFF',
     ]);
 
     // A second restore of the same state repaints nothing new on the bar.
@@ -2216,7 +2181,7 @@ test('a /new session switch restores the configured defaults', async () => {
   const fresh = statusContext(entries);
   await statusFire(pi, 'session_switch', fresh);
   expect(statusLines(fresh.statuses)).toEqual([
-    '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:FULL | 🥔 pstack:OFF | 🕸️ codegraph:ON',
+    '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:FULL | 🕸️ codegraph:ON',
   ]);
 });
 
@@ -2232,7 +2197,7 @@ test('a subagent session announces the inherited status', async () => {
     const workerCtx = statusContext([], false);
     await statusFire(worker, 'session_start', workerCtx);
     expect(statusLines(workerCtx.statuses)).toEqual([
-      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
     ]);
   }
 });
@@ -2249,7 +2214,7 @@ test('the status survives compaction and still matches the live state', async ()
   await statusFire(worker, 'session_compact', afterCompact);
 
   expect(statusLines(afterCompact.statuses)).toEqual([
-    '🧩 LITE | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:LITE | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 LITE | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:LITE | 🕸️ codegraph:OFF',
   ]);
   expect(formatStatus(getSharedComboState())).toBe(statusLines(afterCompact.statuses)[0]);
 });
@@ -2268,7 +2233,7 @@ test('persisted entries win over the configured default', async () => {
 
   // HOME points at a missing dir, so any default read here is "off".
   expect(statusLines(statusCtx.statuses)).toEqual([
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   ]);
 });
 
@@ -2279,14 +2244,14 @@ test('a mode command reports the new state, and /tersio status agrees', async ()
   const statusCtx = statusContext(entries);
   await combo.commands.get('combo')!('max', statusCtx);
   expect(statusLines(statusCtx.statuses)).toEqual([
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   ]);
 
   const tersio = statusInstantiate(tersioCommandsExtension, entries);
   const asked = statusContext(entries);
   await tersio.commands.get('tersio')!('status', asked);
   expect(statusLines(asked.statuses)).toEqual([
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   ]);
 });
 
@@ -2320,7 +2285,7 @@ test('a marked subagent prompt still injects guidance and stays consistent with 
   };
   expect(injected?.systemPrompt?.at(-1)).toMatch(/Caveman ultra active/);
   expect(formatStatus(getSharedComboState())).toBe(
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF',
   );
 });
 test('the combo line names every mode, so every other surface keeps its text', () => {
@@ -2330,12 +2295,11 @@ test('the combo line names every mode, so every other surface keeps its text', (
       caveman: 'full',
       rtk: 'on',
       ponytail: 'full',
-      pstack: 'off',
-      tokenfold: 'off',
+        tokenfold: 'off',
       codegraph: 'on',
     }),
   ).toBe(
-    '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:FULL | 🥔 pstack:OFF | 🕸️ codegraph:ON',
+    '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:FULL | 🕸️ codegraph:ON',
   );
 });
 

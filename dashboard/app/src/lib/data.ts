@@ -494,7 +494,7 @@ export interface HealthReport {
   rtk: { present: boolean; version: string | null; path: string }
   tokenfold: { present: boolean; version: string | null; path: string }
   /** The versions this build's own tree pins for the Tersio-forked modes; pstack has no upstream version. */
-  modes: { caveman: string | null; ponytail: string | null; pstack: string | null }
+  modes: { caveman: string | null; ponytail: string | null }
   /** Each mode's shipped version against the newest upstream the last check saw; null when unknown. */
   modeVersions?: Record<
     string,

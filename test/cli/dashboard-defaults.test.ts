@@ -180,7 +180,7 @@ test('dashboard omits unavailable OMP add-ons and reports the active OpenCode co
     try {
       const report: { rows: Array<{ label: string; warn?: boolean }> } = await (await fetch(`${url}/doctor`)).json();
       expect(report.rows).toContainEqual(expect.objectContaining({ label: 'Oh My Pi profile', warn: true }));
-      for (const label of ['🪨 Caveman rule', '🥔 pstack', '🧠 Ponytail']) {
+      for (const label of ['🪨 Caveman rule', '🧠 Ponytail']) {
         expect(report.rows.map((row) => row.label)).toEqual(expect.not.arrayContaining([label]));
       }
       expect(report.rows.map((row) => row.label)).toContain('🗜️ RTK binary');

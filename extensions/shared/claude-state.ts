@@ -17,13 +17,11 @@ export const CLAUDE_PLUGIN_FILES = [
   'hooks/hooks.json',
   'hooks/register.ts',
   'hooks/mode-context.json',
-  'skills/pstack/SKILL.md',
   // A registered command never reaches the slash menu; a commands/*.md file is what lists.
   'commands/tersio.md',
   'commands/combo.md',
   'commands/caveman.md',
   'commands/rtk.md',
-  'commands/pstack.md',
   'commands/ponytail.md',
   'commands/tokenfold.md',
   'commands/help.md',

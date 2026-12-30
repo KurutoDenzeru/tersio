@@ -5,7 +5,6 @@ export interface ComboState {
   caveman: string;
   rtk: string;
   ponytail: string;
-  pstack: string;
   tokenfold: string;
   codegraph: string;
 }

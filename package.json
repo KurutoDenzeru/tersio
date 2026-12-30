@@ -119,7 +119,6 @@
     "description": "Toggleable Caveman/RTK/Ponytail session modes with Combo presets, plus the opt-in pstack rigor mode",
     "extensions": [
       "./extensions/caveman/index.ts",
-      "./extensions/pstack/index.ts",
       "./extensions/tokenfold/omp.ts",
       "./extensions/rtk/session.ts",
       "./extensions/rtk/filter.ts",
@@ -258,7 +257,6 @@
   "pi": {
     "extensions": [
       "./extensions/caveman/caveman.ts",
-      "./extensions/pstack/pstack.ts",
       "./extensions/tokenfold/tokenfold.ts",
       "./extensions/rtk/session.ts",
       "./extensions/rtk/filter.ts",
