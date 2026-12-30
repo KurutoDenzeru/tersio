@@ -17,7 +17,7 @@ Conditions: base, control (the prompt "Answer concisely."), the mode levels, and
 Each case runs the fixed prompts N times and reports the median reply tokens, the median session tokens,
 and the gate pass count.`;
 
-/** Conditions per surface, each with the scratch-home changes. Prose covers Caveman, Combo and pstack; code covers Ponytail. */
+/** Conditions per surface, each with the scratch-home changes. Prose covers Caveman and Combo; code covers Ponytail. */
 const CONDITIONS: Record<Surface, Record<string, HomeChanges>> = {
   prose: {
     base: ALL_OFF,
@@ -31,10 +31,6 @@ const CONDITIONS: Record<Surface, Record<string, HomeChanges>> = {
     'combo-lite': presetChanges('lite', []),
     'combo-balanced': presetChanges('balanced', []),
     'combo-max': presetChanges('max', []),
-    pstack: { ...ALL_OFF, pstackDefault: 'on' },
-    'combo-lite-ps': presetChanges('lite', ['ps']),
-    'combo-balanced-ps': presetChanges('balanced', ['ps']),
-    'combo-max-ps': presetChanges('max', ['ps']),
   },
   code: {
     base: ALL_OFF,

@@ -1,5 +1,5 @@
 // Scratch Tersio homes for the benchmark runners: a copy of the live settings with the condition's
-// changes, and a link to every other live home entry so CodeGraph bundles and Headroom state match.
+// changes, and a link to every other live home entry so CodeGraph bundles and Tokenfold state match.
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tersioSettingsFile } from '../extensions/shared/plugin-settings.ts';
@@ -17,7 +17,6 @@ export const ALL_OFF: HomeChanges = {
   cavemanDefault: 'off',
   rtkDefault: false,
   ponytailDefault: 'off',
-  pstackDefault: 'off',
   tokenfoldDefault: 'off',
   codegraphDefault: 'off',
 };

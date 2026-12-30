@@ -135,7 +135,7 @@ function aggregate(out: string): string {
   return renderMarkdown(summarize(runs, skipped));
 }
 
-// comboDefault 'off' applies no preset, so the explicit levels hold; RTK and Headroom stay on (checked with a probe run).
+// comboDefault 'off' applies no preset, so the explicit levels hold; RTK stays on (checked with a probe run).
 // rtkDefault is a boolean, so 'off' would be ignored and the live true would hold.
 const CONDITION_DEFAULTS: Partial<Record<Condition, HomeChanges>> = {
   codegraph: { ...ALL_OFF, codegraphDefault: 'on', codegraphSync: 'manual' },
@@ -144,15 +144,12 @@ const CONDITION_DEFAULTS: Partial<Record<Condition, HomeChanges>> = {
   tokenfold: { ...ALL_OFF, tokenfoldDefault: 'on' },
   'combo-lite': presetChanges('lite', []),
   'combo-lite-tf': presetChanges('lite', ['tf']),
-  'combo-lite-cg': presetChanges('lite', ['cg']),
   'combo-lite-tf-cg': presetChanges('lite', ['tf', 'cg']),
   'combo-balanced': presetChanges('balanced', []),
   'combo-balanced-tf': presetChanges('balanced', ['tf']),
-  'combo-balanced-cg': presetChanges('balanced', ['cg']),
   'combo-balanced-tf-cg': presetChanges('balanced', ['tf', 'cg']),
   'combo-max': presetChanges('max', []),
   'combo-max-tf': presetChanges('max', ['tf']),
-  'combo-max-cg': presetChanges('max', ['cg']),
   'combo-max-tf-cg': presetChanges('max', ['tf', 'cg']),
   'tersio-ultra': { cavemanDefault: 'ultra', ponytailDefault: 'ultra', comboDefault: 'off' },
   'tersio-full': { cavemanDefault: 'full', ponytailDefault: 'full', comboDefault: 'off' },

@@ -45,7 +45,6 @@ result file that skips one is a hole in the matrix. Every preset has all eight r
 | Stack | Presets | What it is |
 |---|---|---|
 | Combo + Tokenfold | \`lite\`, \`balanced\`, \`max\` | The preset with Tokenfold \`on\`. |
-| Combo + CodeGraph | \`lite\`, \`balanced\`, \`max\` | The preset with CodeGraph \`on\`. |
 | Combo + Tokenfold + CodeGraph | \`lite\`, \`balanced\`, \`max\` | The preset with Tokenfold and CodeGraph \`on\`. |
 
 There are two ways to turn a mode on, and they are measured separately:
@@ -199,8 +198,7 @@ bun run bench:agentic --yes --out /tmp/agentic-run   # one warm-up per arm, then
 bun run bench:agentic --aggregate /tmp/agentic-run   # re-print the table, no omp
 ```
 
-An arm is one setup to compare. The default is `base` against `tersio`. `--conditions` picks others:
-(`-ps`), CodeGraph (`-cg`), or all three (`-all`). The preset is `lite`, `balanced`, or `max`.
+An arm is one setup to compare. The default is `base` against `tersio`. `--conditions` picks others: `codegraph`, `rtk`, `tokenfold`, `combo-<preset>`, `combo-<preset>-tf`, and `combo-<preset>-tf-cg`. The preset is `lite`, `balanced`, or `max`.
 `--runs` sets the measured runs per arm, and `--max-time` caps one run.
 
 Each arm gets a scratch `TERSIO_HOME` that copies your settings and links the rest of your Tersio home,
@@ -518,10 +516,8 @@ Write one file per mode or stack. Do not create a single `BENCHMARK_<AGENT>.md`.
 | [BENCH_PONYTAIL.md](./BENCH_PONYTAIL.md) | Ponytail, all three levels |
 | [BENCH_RTK.md](./BENCH_RTK.md) | RTK command output and the agentic row |
 | [BENCH_COMBO.md](./BENCH_COMBO.md) | Combo `lite`, `balanced`, `max` |
-| [BENCH_COMBO_CODEGRAPH.md](./BENCH_COMBO_CODEGRAPH.md) | Combo plus CodeGraph |
 | [BENCH_CODEGRAPH.md](./BENCH_CODEGRAPH.md) | 🕸️ CodeGraph index on the agentic surface |
 
-part of it. The stack files add those layers explicitly: `BENCH_COMBO_CODEGRAPH.md` is Combo with
 
 Each file starts with the agent and model header. If one file holds more than one agent, repeat the
 header under its own second-level agent heading. Use one mode or stack per file.
