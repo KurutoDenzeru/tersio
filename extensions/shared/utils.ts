@@ -10,6 +10,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -256,7 +257,7 @@ export const RTK_REPO = 'rtk-ai/rtk';
 export const RTK_INSTALL_DOCS = 'https://www.rtk-ai.app/docs/getting-started/installation/';
 export const RTK_RELEASE_API = `https://api.github.com/repos/${RTK_REPO}/releases/latest`;
 /** The Tokenfold project, read the same way: the binary's version against the latest release tag. */
-export const TOKENFOLD_REPO = 'tokenfoldlabs-ai/tokenfold';
+export const TOKENFOLD_REPO = 'snchimata/tokenfold';
 export const TOKENFOLD_RELEASE_API = `https://api.github.com/repos/${TOKENFOLD_REPO}/releases/latest`;
 /** Caveman's bodies, as paths in the repository. A body is fetched at a release tag, never at the tip. */
 export const CAVEMAN_BODY_PATHS = {
@@ -363,34 +364,20 @@ export function resolveRtkBinary(managedDir = path.join(homeDir(), '.bun', 'bin'
   ]);
 }
 
-// `pip install --user` drops console scripts in a directory that is usually not on PATH (macOS: ~/Library/Python/3.x/bin), so the probe reads python's own user base.
-let tokenfoldUserDir: { home: string; dir: string | null } | null = null;
-function tokenfoldUserScriptDir(): string | null {
-  const home = homeDir();
-  if (tokenfoldUserDir?.home === home) return tokenfoldUserDir.dir;
-  let dir: string | null = null;
-  try {
-    const base = execFileSync('python3', ['-m', 'site', '--user-base'], {
-      encoding: 'utf8',
-      timeout: 3000,
-      windowsHide: true,
-    }).trim();
-    if (base) dir = path.join(base, process.platform === 'win32' ? 'Scripts' : 'bin');
-  } catch {
-    /* no python3 on PATH: the static candidates still stand */
-  }
-  tokenfoldUserDir = { home, dir };
-  return dir;
-}
-
-// Tokenfold ships as a pip/uv package whose console script often lands off PATH, so the probe walks python's user-script dir and ~/.local/bin (uv's tool bin) after PATH; no managed dir by default.
+// Tokenfold is a bundled native binary: the newest Tersio bundle first, then a pinned path, then PATH.
 export function resolveTokenfoldBinary(managedDir: string | null = null): string | null {
-  // A pinned path wins: a uv or pipx install somewhere unusual, and the tests that need a known binary.
   const pinned = (process.env.TERSIO_TOKENFOLD_BIN ?? '').trim();
   if (pinned) return existsSync(pinned) && !statSync(pinned).isDirectory() ? pinned : null;
-  const user = tokenfoldUserScriptDir();
-  const extraDirs = [user, path.join(homeDir(), '.local', 'bin')].filter((dir): dir is string => dir !== null);
-  return firstExecutable(process.platform === 'win32' ? 'tokenfold.exe' : 'tokenfold', managedDir, extraDirs);
+  const bundles = path.join(tersioHome(), 'tokenfold', 'bundles');
+  try {
+    for (const name of readdirSync(bundles).toSorted().reverse()) {
+      const bin = path.join(bundles, name, process.platform === 'win32' ? 'tokenfold.exe' : 'tokenfold');
+      if (existsSync(bin)) return bin;
+    }
+  } catch {
+    /* no bundle installed yet */
+  }
+  return firstExecutable(process.platform === 'win32' ? 'tokenfold.exe' : 'tokenfold', managedDir);
 }
 
 // A host binary to scan for its subagent marker.

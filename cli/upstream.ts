@@ -960,10 +960,10 @@ async function checkPonytail(hosts: HostRow[]): Promise<SourceRow> {
   };
 }
 
-/** Tokenfold prints `tokenfold, version 0.40.0`; its releases tag `v<version>`, so both sides read `0.40.0`. */
+/** Tokenfold prints `tokenfold 0.7.0`; its releases tag `v<version>`, so both sides read `0.7.0`. */
 function normalizeTokenfoldVersion(value: string | undefined): string {
   return String(value || '')
-    .replace(/^tokenfold,\s*version\s*/i, '')
+    .replace(/^tokenfold,?\s*(version\s*)?/i, '')
     .replace(/^v/i, '')
     .trim();
 }
