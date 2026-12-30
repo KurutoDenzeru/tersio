@@ -903,7 +903,7 @@ async function runCommandMenu(): Promise<void> {
           closeRL();
           process.exit(130);
         }
-        await updateSelectedBinaries([binaries.value]);
+        await withInteractiveSpinner(`Updating ${labels[binaries.value] ?? binaries.value}`, () => updateSelectedBinaries([binaries.value]));
         closeRL();
         break;
       }

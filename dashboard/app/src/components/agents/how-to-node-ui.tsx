@@ -452,6 +452,40 @@ export function ModeDrawer({
   useEffect(() => {
     if (open) void fetchHealth().then(setHealth)
   }, [open])
+  const [updateRow, setUpdateRow] = useState<{ pin: string; upstream: string; stale: boolean } | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const SOURCE_OF: Record<string, string> = {
+    caveman: "Caveman",
+    ponytail: "Ponytail",
+    tokenfold: "Tokenfold",
+    codegraph: "CodeGraph",
+  }
+  const checkUpdate = async (): Promise<void> => {
+    setCheckingUpdate(true)
+    try {
+      const res = await fetch("/api/upstream")
+      const body = (await res.json()) as {
+        card?: { sources?: Array<{ source: string; pin: string; upstream: string; candidate: string | null }> }
+      }
+      const source = SOURCE_OF[String(node)]
+      const row = body.card?.sources?.find((entry) => entry.source === source)
+      if (!row) setUpdateRow(null)
+      else
+        setUpdateRow({
+          pin: row.pin,
+          upstream: row.candidate ?? row.upstream,
+          stale: Boolean(row.candidate) || (row.pin !== "not installed" && row.pin !== row.upstream),
+        })
+    } catch {
+      setUpdateRow(null)
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
+  useEffect(() => {
+    if (open && SOURCE_OF[String(node)]) void checkUpdate()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, node])
   const key = (MODES.find((m) => m.key === node)?.key ?? "tokenfold") as keyof typeof PICKER
   const picker = PICKER[key]
   const installed = HOSTS.filter(
@@ -549,7 +583,25 @@ export function ModeDrawer({
             {picked ? ` · /${key} ${picked}` : ""}
           </p>
         </div>
-      </DrawerContent>
+              <DrawerFooter className="border-t border-line px-6 pb-4 pt-3.5">
+          <div className="grid w-full gap-2">
+            {updateRow?.stale ? (
+              <p className="mono m-0 rounded-md border border-warn-border bg-warn-soft px-2.5 py-1.5 text-[10px] text-warn-text">
+                Update available: {updateRow.pin} → {updateRow.upstream}
+              </p>
+            ) : null}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={checkingUpdate}
+              onClick={() => void checkUpdate()}
+              className="w-full gap-1.5"
+            >
+              {checkingUpdate ? "Checking" : "Check for updates"}
+            </Button>
+          </div>
+        </DrawerFooter>
+</DrawerContent>
     </Drawer>
   )
 }

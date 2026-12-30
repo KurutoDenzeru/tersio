@@ -640,7 +640,13 @@ export async function updateSelectedBinaries(names: readonly string[]): Promise<
     } else if (name === 'caveman') {
       console.log('Caveman rule: refresh it per agent with tersio update --host <agent>.');
     } else if (name === 'ponytail') {
-      console.log('Ponytail: bundled with Tersio, so it updates with the Tersio CLI.');
+      try {
+        const version = await updatePonytail();
+        console.log(`Ponytail ${version} installed`);
+      } catch (error) {
+        ok = false;
+        console.error(`[fail] Ponytail: ${error instanceof Error ? error.message : String(error)}`);
+      }
     } else {
       ok = false;
       console.error(`[fail] unknown binary: ${raw}`);
@@ -662,4 +668,58 @@ export async function binaryUpdateStatus(): Promise<Array<{ name: string; curren
     { name: 'caveman', current: plan.ruleLocal ? plan.rule?.tag ?? CAVEMAN_PIN : null, latest: plan.rule?.tag ?? null, stale: Boolean(plan.ruleLocal && plan.rule && plan.ruleLocal !== plan.rule.hashes) },
     { name: 'ponytail', current: plan.ponytail, latest: plan.ponytail, stale: !plan.ponytail },
   ];
+}
+
+/** Fetch the newest @dietrichgebert/ponytail package and copy its files over the vendored copy, keeping Tersio's TypeScript forks. */
+export async function updatePonytail(): Promise<string> {
+  const { promises: fsp } = await import('node:fs');
+  const os = await import('node:os');
+  const { execFile: execFileCb } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const execFile = promisify(execFileCb);
+  const metaRes = await fetch('https://registry.npmjs.org/@dietrichgebert/ponytail/latest');
+  if (!metaRes.ok) throw new Error(`npm registry answered ${metaRes.status}`);
+  const meta = (await metaRes.json()) as { version?: string; dist?: { tarball?: string } };
+  const version = meta.version;
+  const tarball = meta.dist?.tarball;
+  if (!version || !tarball) throw new Error('npm metadata has no version or tarball');
+  const bytes = Buffer.from(await (await fetch(tarball)).arrayBuffer());
+  const stage = await fsp.mkdtemp(path.join(os.tmpdir(), 'tersio-ponytail-'));
+  try {
+    const archive = path.join(stage, 'pkg.tgz');
+    await fsp.writeFile(archive, bytes);
+    await execFile('tar', ['-xzf', archive, '-C', stage]);
+    const pkgRoot = path.join(stage, 'package');
+    const target = path.join(findPackageRoot(path.dirname(process.argv[1] ?? '.')), 'extensions', 'ponytail');
+    const keepLocal = new Set(['package.json', 'hooks/ponytail-config.ts', 'hooks/ponytail-instructions.ts', 'pi-extension/index.ts']);
+    const forkUpstream = new Set(['hooks/ponytail-config.js', 'hooks/ponytail-instructions.js', 'pi-extension/index.js']);
+    const copy = async (dir: string, rel: string): Promise<void> => {
+      for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
+        if (entry.name === '.DS_Store' || entry.name === '.git') continue;
+        const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+        const child = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await copy(child, childRel);
+          continue;
+        }
+        if (keepLocal.has(childRel) || forkUpstream.has(childRel)) continue;
+        const out = path.join(target, ...childRel.split('/'));
+        await fsp.mkdir(path.dirname(out), { recursive: true });
+        await fsp.copyFile(child, out);
+      }
+    };
+    await copy(pkgRoot, '');
+    const pkgFile = path.join(target, 'package.json');
+    try {
+      const pkg = JSON.parse(await fsp.readFile(pkgFile, 'utf8')) as Record<string, unknown>;
+      pkg.version = version;
+      await fsp.writeFile(pkgFile, `${JSON.stringify(pkg, null, 2)}
+`);
+    } catch {
+      /* a missing manifest still leaves the copied files */
+    }
+    return version;
+  } finally {
+    await fsp.rm(stage, { recursive: true, force: true });
+  }
 }
