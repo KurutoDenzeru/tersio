@@ -817,7 +817,7 @@ async function runCommandMenu(): Promise<void> {
     ? `CLI ${PACKAGE_VERSION} → ${newer}; choose all agents or one`
     : 'choose all agents or one; the CLI refreshes with the update';
   const choice = await askInteractiveChoice(
-    `Tersio — what next? (shared defaults; OMP: Codex session gateway; routes off; fallback bypass)\n${formatCliStatus(storedProfileSync())}`,
+    `Tersio — what next?\n${formatCliStatus(storedProfileSync())}`,
     [
       {
         value: 'install',

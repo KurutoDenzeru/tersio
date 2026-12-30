@@ -691,24 +691,25 @@ export async function updatePonytail(): Promise<string> {
     await execFile('tar', ['-xzf', archive, '-C', stage]);
     const pkgRoot = path.join(stage, 'package');
     const target = path.join(findPackageRoot(path.dirname(process.argv[1] ?? '.')), 'extensions', 'ponytail');
-    const keepLocal = new Set(['package.json', 'hooks/ponytail-config.ts', 'hooks/ponytail-instructions.ts', 'pi-extension/index.ts']);
-    const forkUpstream = new Set(['hooks/ponytail-config.js', 'hooks/ponytail-instructions.js', 'pi-extension/index.js']);
-    const copy = async (dir: string, rel: string): Promise<void> => {
-      for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
-        if (entry.name === '.DS_Store' || entry.name === '.git') continue;
-        const childRel = rel ? `${rel}/${entry.name}` : entry.name;
-        const child = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          await copy(child, childRel);
-          continue;
-        }
-        if (keepLocal.has(childRel) || forkUpstream.has(childRel)) continue;
-        const out = path.join(target, ...childRel.split('/'));
-        await fsp.mkdir(path.dirname(out), { recursive: true });
-        await fsp.copyFile(child, out);
+    // Only the files Tersio ships: the skills and the licence. The TypeScript hooks and the
+    // pi extension are Tersio forks, and the rest of the package is not part of our tree.
+    const allowed = new Set<string>([
+      'LICENSE',
+      ...['ponytail', 'ponytail-audit', 'ponytail-debt', 'ponytail-gain', 'ponytail-help', 'ponytail-review'].map(
+        (name) => `skills/${name}/SKILL.md`,
+      ),
+    ]);
+    for (const rel of allowed) {
+      const source = path.join(pkgRoot, ...rel.split('/'));
+      try {
+        await fsp.access(source);
+      } catch {
+        continue;
       }
-    };
-    await copy(pkgRoot, '');
+      const out = path.join(target, ...rel.split('/'));
+      await fsp.mkdir(path.dirname(out), { recursive: true });
+      await fsp.copyFile(source, out);
+    }
     const pkgFile = path.join(target, 'package.json');
     try {
       const pkg = JSON.parse(await fsp.readFile(pkgFile, 'utf8')) as Record<string, unknown>;

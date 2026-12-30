@@ -10,7 +10,7 @@ import {claudeMcpConfigured} from './claude-state.ts';
 export type HostId = 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh' | 'codex' | 'claude';
 
 export const OMP_TOKENFOLD_DISABLED =
-  'Tokenfold is disabled for OMP models.yml routing because its upstream cannot be verified before sending; use the Tokenfold session gateway instead';
+  'Tokenfold for OMP runs through the session path; its models.yml route stays disabled because the upstream cannot be verified before sending';
 
 type McpShape = 'mcpServers' | 'mcp' | 'plugin';
 
