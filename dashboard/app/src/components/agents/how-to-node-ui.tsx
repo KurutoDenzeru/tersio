@@ -586,6 +586,7 @@ export function ModeDrawer({
         </div>
               <DrawerFooter className="border-t border-line px-6 pb-4 pt-3.5">
           <div className="grid w-full gap-2">
+            {checkingUpdate ? <Progress value={null} className="w-full" /> : null}
             {updateRow?.stale ? (
               <p className="mono m-0 rounded-md border border-warn-border bg-warn-soft px-2.5 py-1.5 text-[10px] text-warn-text">
                 Update available: {updateRow.pin} → {updateRow.upstream}
@@ -598,27 +599,33 @@ export function ModeDrawer({
                   variant="outline"
                   disabled={checkingUpdate}
                   onClick={async () => {
-                    await fetch("/api/vendor/update", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ tool: node }),
-                    })
-                    await checkUpdate()
+                    setCheckingUpdate(true)
+                    try {
+                      await fetch("/api/vendor/update", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ tool: node }),
+                      })
+                      await checkUpdate()
+                    } finally {
+                      setCheckingUpdate(false)
+                    }
                   }}
                   className="w-full gap-1.5 border-accent/40 text-accent"
                 >
-                  Update
+                  Update to {updateRow.upstream}
                 </Button>
-              ) : null}
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={checkingUpdate}
-                onClick={() => void checkUpdate()}
-                className="w-full gap-1.5"
-              >
-                {checkingUpdate ? "Checking" : "Check for updates"}
-              </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={checkingUpdate}
+                  onClick={() => void checkUpdate()}
+                  className="w-full gap-1.5"
+                >
+                  {checkingUpdate ? "Checking" : "Check for updates"}
+                </Button>
+              )}
             </ButtonGroup>
           </div>
         </DrawerFooter>
@@ -897,10 +904,6 @@ export function VendorFooter({
               {phase === "checking" ? dots : <Icon name="refresh-cw" className="size-3.5" />}
             </Button>
           </ButtonGroup>
-          <p className="mb-0 mt-0 text-[11px] leading-4 text-dim">
-            rtk is its own install. Update it with rtk&apos;s installer; Tersio only binds it into
-            this agent.
-          </p>
         </div>
       </DrawerFooter>
     )
