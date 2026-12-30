@@ -500,17 +500,17 @@ async function callTool(
         throw new RpcError(-32602, `${label} must be one of ${[...set].join(', ')}`);
       return value;
     };
-    const rtkOrPstack = (value: unknown, set: Set<string>, label: string): 'on' | 'off' | null => {
+    const toggleMode = (value: unknown, set: Set<string>, label: string): 'on' | 'off' | null => {
       const picked = oneOf(value, set, label);
       return picked === null ? null : (picked as 'on' | 'off');
     };
     const want: ModeWants = {
       combo: oneOf(args.combo, COMBO_DEFAULTS, 'combo'),
       caveman: oneOf(args.caveman, CAVEMAN_DEFAULTS, 'caveman'),
-      rtk: rtkOrPstack(args.rtk, RTK_DEFAULTS, 'rtk'),
+      rtk: toggleMode(args.rtk, RTK_DEFAULTS, 'rtk'),
       ponytail: oneOf(args.ponytail, PONYTAIL_DEFAULTS, 'ponytail'),
-      tokenfold: rtkOrPstack(args.tokenfold, TOKENFOLD_DEFAULTS, 'tokenfold'),
-      codegraph: rtkOrPstack(args.codegraph, CODEGRAPH_DEFAULTS, 'codegraph'),
+      tokenfold: toggleMode(args.tokenfold, TOKENFOLD_DEFAULTS, 'tokenfold'),
+      codegraph: toggleMode(args.codegraph, CODEGRAPH_DEFAULTS, 'codegraph'),
       codegraphSync: oneOf(
         args.codegraphSync,
         new Set(CODEGRAPH_SYNC_MODES),

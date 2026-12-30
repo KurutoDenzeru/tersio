@@ -75,7 +75,6 @@ const PONYTAIL_REPO = 'DietrichGebert/ponytail';
 /** Pins are deliberate: bump one only after reviewing the upstream diff it names. */
 export const CAVEMAN_PIN = 'v5.1.0';
 // Keep TRIM2_PIN and its release asset digests in extensions/shared/trim2-sidecar.ts in step.
-// c742dd6 is the newest commit that touched a body we track; every tracked pstack body was re-ported to it.
 
 const HISTORY_KEY = 'upstream.history';
 const SCORECARD_KEY = 'upstream.scorecard';
@@ -120,8 +119,6 @@ async function migrateLayout(): Promise<void> {
   await fs.rm(legacy, { force: true }).catch(() => {});
 }
 
-/** Upstream path for one local pstack file: the port renamed leaves into the skill tree it came from. */
-/** Every markdown file in the shipped pstack tree, relative to extensions/pstack. */
 /** Upstream paths whose bytes Tersio carries, keyed by upstream path → local tree path. */
 interface SourcePin {
   id: string;
@@ -716,7 +713,6 @@ async function checkCaveman(): Promise<SourceRow> {
   };
 }
 
-/** pstack: every body is a declared fork, so presence is the match and drift is the review signal. */
 /** Every file in the vendored copy, as paths under its root. */
 function vendoredFiles(root: string): string[] {
   const out: string[] = [];

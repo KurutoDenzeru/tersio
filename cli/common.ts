@@ -65,7 +65,7 @@ const TOKENFOLD_DEFAULTS = new Set(['off', 'on']);
 const RTK_DEFAULTS = new Set(['on', 'off']);
 const CODEGRAPH_DEFAULTS = new Set(['on', 'off']);
 
-// Mirrors COMBO_LEVELS in extensions/shared/session-state.ts: a preset owns three modes, and pstack stays opt-in.
+// Mirrors COMBO_LEVELS in extensions/shared/session-state.ts: a preset owns three modes.
 const COMBO_PRESET_MODES: Record<string, { caveman: string; rtk: boolean; ponytail: string }> = {
   off: { caveman: 'off', rtk: false, ponytail: 'off' },
   lite: { caveman: 'lite', rtk: true, ponytail: 'lite' },

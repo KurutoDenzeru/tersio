@@ -560,7 +560,7 @@ async function resolveProfile(
   // Explicit flags always win over the Combo preset; `inherit` hands those fields back to the shared store. SAFETY: a flag may set the literal 'inherit', which the stored type omits but the shared store accepts.
   const mutable = profile as unknown as Record<string, unknown>;
   if (comboDefaultFlag !== undefined) mutable.comboDefault = comboDefaultFlag;
-  // A stored per-mode choice survives installs and updates; only a chosen preset rewrites it. pstack stays opt-in, so a preset never touches it.
+  // A stored per-mode choice survives installs and updates; only a chosen preset rewrites it.
   if (comboDefaultFlag === 'inherit') {
     Object.assign(mutable, { cavemanDefault: 'inherit', rtkDefault: 'inherit', ponytailDefault: 'inherit' });
   } else if (comboChosen) {

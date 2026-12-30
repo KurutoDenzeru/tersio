@@ -22,7 +22,7 @@ export const ALL_OFF: HomeChanges = {
   codegraphDefault: 'off',
 };
 
-/** A Combo preset with the named opt-in layers on: hr is Headroom, ps is pstack, cg is CodeGraph. */
+/** A Combo preset with the named opt-in layers on: tf is Tokenfold, cg is CodeGraph. */
 export function presetChanges(level: string, layers: readonly string[]): HomeChanges {
   const cg = layers.includes('cg');
   return {
@@ -31,8 +31,7 @@ export function presetChanges(level: string, layers: readonly string[]): HomeCha
     ponytailDefault: null,
     rtkDefault: null,
     comboDefault: level,
-    pstackDefault: layers.includes('ps') ? 'on' : 'off',
-    tokenfoldDefault: layers.includes('hr') ? 'on' : 'off',
+    tokenfoldDefault: layers.includes('tf') ? 'on' : 'off',
     codegraphDefault: cg ? 'on' : 'off',
     // The map is built once from the fixture commit, so no run may resync it.
     ...(cg ? { codegraphSync: 'manual' } : {}),

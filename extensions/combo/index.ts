@@ -36,7 +36,6 @@ import {
     readTokenfoldDefault,
     readPluginSettings,
     readPonytailDefault,
-    readPstackDefault,
     readRtkDefault,
     saveComboSetup,
     saveModeState,

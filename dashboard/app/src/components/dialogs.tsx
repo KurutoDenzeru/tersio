@@ -1712,15 +1712,9 @@ const CREDITS: ReadonlyArray<{ label: string; hint: string; href: string; glyph:
     href: "https://github.com/DietrichGebert/ponytail",
   },
   {
-    label: "pstack",
-    glyph: "🥔",
-    hint: "Lauren Tan, ported from cursor/plugins",
-    href: "https://github.com/cursor/plugins",
-  },
-  {
     label: "Tokenfold",
     glyph: "🍃",
-    hint: "tokenfoldlabs-ai — the compression Tersio wraps",
+    hint: "snchimata, Apache-2.0",
     href: "https://github.com/tokenfoldlabs-ai/tokenfold",
   },
   {

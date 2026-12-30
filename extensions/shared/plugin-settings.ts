@@ -142,7 +142,6 @@ const CAVEMAN_MODES = new Set([
 ]);
 const PONYTAIL_MODES = new Set(['off', 'lite', 'full', 'ultra']);
 // Opt-in only: no combo preset writes this, so it never reaches a user who did not ask for it.
-const PSTACK_MODES = new Set(['off', 'on']);
 // Opt-in contract: the binary is Tersio's own bundle, the mode only tracks it.
 const TOKENFOLD_MODES = new Set(['off', 'on']);
 
@@ -180,7 +179,7 @@ export function readPonytailDefault(host?: HostScope | null): string {
   return readStringDefault('ponytailDefault', PONYTAIL_MODES, host);
 }
 
-export function readPstackDefault(host?: HostScope | null): string {
+export function readPstackDefault(_host?: HostScope | null): string {
   return 'off';
 }
 

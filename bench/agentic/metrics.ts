@@ -3,13 +3,9 @@ import { isRecord } from '../../extensions/shared/utils.ts';
 
 const COMBO_ARMS = ['lite', 'balanced', 'max'].flatMap((preset) => [
   `combo-${preset}`,
-  `combo-${preset}-hr`,
-  `combo-${preset}-ps`,
+  `combo-${preset}-tf`,
   `combo-${preset}-cg`,
-  `combo-${preset}-hr-ps`,
-  `combo-${preset}-hr-cg`,
-  `combo-${preset}-ps-cg`,
-  `combo-${preset}-all`,
+  `combo-${preset}-tf-cg`,
 ]);
 
 export const CONDITIONS = [
@@ -29,8 +25,7 @@ export const CONDITIONS = [
 /**
  * base: omp without Tersio. tersio: the live setup. tersio-nocg: the same with CodeGraph off.
  * codegraph: every mode off except CodeGraph. rtk: every mode off except RTK. pstack: every mode off except pstack.
- * combo-<preset>[-hr][-ps][-cg]: a Combo preset with Headroom (hr), pstack (ps) and CodeGraph (cg) added;
- * -all is all three, and the plain arm is the preset alone.
+ * combo-<preset>[-tf][-cg]: a Combo preset with Tokenfold (tf) and CodeGraph (cg) added; the plain arm is the preset alone.
  * tersio-ultra / tersio-full / tersio-lite / tersio-off: Caveman and Ponytail at ultra / full / lite / off; tersio-nohr: with Headroom off.
  */
 export type Condition = (typeof CONDITIONS)[number];

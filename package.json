@@ -1,7 +1,7 @@
 {
   "name": "@krtclcdy/tersio",
   "version": "2.25.31",
-  "description": "✂️ Token saver & usage tracker for coding agents: Caveman, RTK, Ponytail, Tokenfold, pstack, CodeGraph, and a gain dashboard — one-command combos over one shared extension tree.",
+  "description": "✂️ Token saver & usage tracker for coding agents: Caveman, RTK, Ponytail, Tokenfold, CodeGraph, and a gain dashboard — one-command combos over one shared extension tree.",
   "keywords": [
     "ai-agent",
     "ai-tools",
@@ -24,7 +24,6 @@
     "pi",
     "pi-package",
     "ponytail",
-    "pstack",
     "rtk",
     "rtk-rust-token-killer",
     "token-saving",
@@ -53,7 +52,6 @@
     "extensions/caveman/rule-megacave-ultra.md",
     "extensions/caveman/rule-ultra.md",
     "extensions/caveman/rule-megacave.md",
-    "extensions/pstack/**/*.md",
     "extensions/dsh/**/*",
     "extensions/ponytail/**/*"
   ],
@@ -116,7 +114,7 @@
   },
   "omp": {
     "name": "Tersio",
-    "description": "Toggleable Caveman/RTK/Ponytail session modes with Combo presets, plus the opt-in pstack rigor mode",
+    "description": "Toggleable Caveman/RTK/Ponytail/Tokenfold session modes with Combo presets",
     "extensions": [
       "./extensions/caveman/index.ts",
       "./extensions/tokenfold/omp.ts",
@@ -191,16 +189,6 @@
           "lite",
           "full",
           "ultra"
-        ],
-        "default": "inherit"
-      },
-      "pstackDefault": {
-        "type": "enum",
-        "description": "Session-start default; independent of the combo preset",
-        "values": [
-          "inherit",
-          "off",
-          "on"
         ],
         "default": "inherit"
       },

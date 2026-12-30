@@ -20,8 +20,6 @@ bun bench/agentic/run.ts --aggregate DIR    re-aggregate a finished run, no omp
 
 Host: omp only. base = omp --no-extensions with every MCP server except tersio; tersio = omp as installed.
 tersio-nocg = tersio with CodeGraph off; codegraph = Tersio with CodeGraph on and every other mode off.
-tersio-ultra / tersio-full / tersio-lite / tersio-off = tersio with Caveman and Ponytail at ultra / full / lite / off; tersio-nohr = tersio with Headroom off.
-rtk / pstack = every mode off except RTK / pstack. combo-<preset>[-hr][-ps][-cg] = a Combo preset with Headroom, pstack and CodeGraph added; -all is all three.
 Each is a TERSIO_HOME copy of your settings with those defaults changed.
 All use your own agent dir and login.
 Each condition gets one discarded warm-up, then N measured runs, alternating order. Default task: fix the injected rtk-rewrite bug.`;
@@ -145,34 +143,21 @@ const CONDITION_DEFAULTS: Partial<Record<Condition, HomeChanges>> = {
   rtk: { ...ALL_OFF, rtkDefault: true },
   tokenfold: { ...ALL_OFF, tokenfoldDefault: 'on' },
   'combo-lite': presetChanges('lite', []),
-  'combo-lite-hr': presetChanges('lite', ['hr']),
-  'combo-lite-ps': presetChanges('lite', ['ps']),
+  'combo-lite-tf': presetChanges('lite', ['tf']),
   'combo-lite-cg': presetChanges('lite', ['cg']),
-  'combo-lite-hr-ps': presetChanges('lite', ['hr', 'ps']),
-  'combo-lite-hr-cg': presetChanges('lite', ['hr', 'cg']),
-  'combo-lite-ps-cg': presetChanges('lite', ['ps', 'cg']),
-  'combo-lite-all': presetChanges('lite', ['hr', 'ps', 'cg']),
+  'combo-lite-tf-cg': presetChanges('lite', ['tf', 'cg']),
   'combo-balanced': presetChanges('balanced', []),
-  'combo-balanced-hr': presetChanges('balanced', ['hr']),
-  'combo-balanced-ps': presetChanges('balanced', ['ps']),
+  'combo-balanced-tf': presetChanges('balanced', ['tf']),
   'combo-balanced-cg': presetChanges('balanced', ['cg']),
-  'combo-balanced-hr-ps': presetChanges('balanced', ['hr', 'ps']),
-  'combo-balanced-hr-cg': presetChanges('balanced', ['hr', 'cg']),
-  'combo-balanced-ps-cg': presetChanges('balanced', ['ps', 'cg']),
-  'combo-balanced-all': presetChanges('balanced', ['hr', 'ps', 'cg']),
+  'combo-balanced-tf-cg': presetChanges('balanced', ['tf', 'cg']),
   'combo-max': presetChanges('max', []),
-  'combo-max-hr': presetChanges('max', ['hr']),
-  'combo-max-ps': presetChanges('max', ['ps']),
+  'combo-max-tf': presetChanges('max', ['tf']),
   'combo-max-cg': presetChanges('max', ['cg']),
-  'combo-max-hr-ps': presetChanges('max', ['hr', 'ps']),
-  'combo-max-hr-cg': presetChanges('max', ['hr', 'cg']),
-  'combo-max-ps-cg': presetChanges('max', ['ps', 'cg']),
-  'combo-max-all': presetChanges('max', ['hr', 'ps', 'cg']),
+  'combo-max-tf-cg': presetChanges('max', ['tf', 'cg']),
   'tersio-ultra': { cavemanDefault: 'ultra', ponytailDefault: 'ultra', comboDefault: 'off' },
   'tersio-full': { cavemanDefault: 'full', ponytailDefault: 'full', comboDefault: 'off' },
   'tersio-lite': { cavemanDefault: 'lite', ponytailDefault: 'lite', comboDefault: 'off' },
   'tersio-off': { cavemanDefault: 'off', ponytailDefault: 'off', comboDefault: 'off' },
-  'tersio-nohr': { headroomDefault: 'off' },
 };
 
 /** The main session file of a run folder, or null when omp wrote none. */

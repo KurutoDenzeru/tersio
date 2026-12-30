@@ -18,7 +18,6 @@
     "tokenfold",
     "mcp",
     "ponytail",
-    "pstack",
     "rtk",
     "token-saving",
     "usage"
@@ -29,7 +28,7 @@
       "interface": {
         "displayName": "Tersio",
         "shortDescription": "Token-saving agent modes",
-        "longDescription": "Always-on Caveman, Ponytail, and pstack mode blocks plus Tersio's local usage and activity tools.",
+        "longDescription": "Always-on Caveman and Ponytail mode blocks plus Tersio's local usage and activity tools.",
         "developerName": "KurutoDenzeru",
         "category": "Developer Tools",
         "capabilities": [

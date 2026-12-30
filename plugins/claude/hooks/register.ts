@@ -123,7 +123,6 @@ async function readModeContext($: SettingsReader): Promise<ModeContext> {
     const path = plugin + '/hooks/mode-context.json';
     if (!(await $.fs.exists(path))) return {};
     const context = JSON.parse(String(await $.fs.read(path))) as ModeContext;
-    // The file ships in git too, so it names the pstack folder by token, not by a machine path.
     // A replacer function: a plain string would read `$&` and friends in the path as replacement patterns.
     modeContextCache = context;
     return modeContextCache;
