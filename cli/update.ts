@@ -610,3 +610,41 @@ async function runLatestUpdate(hostOverride?: string | string[] | null): Promise
   return graphOk;
 }
 export { checkForUpdate, newerThan, runLatestUpdate };
+
+/** Refresh the selected binaries: Tersio owns tokenfold and codegraph bundles; rtk, caveman, and ponytail update through their own paths. */
+export async function updateSelectedBinaries(names: readonly string[]): Promise<boolean> {
+  let ok = true;
+  for (const raw of names) {
+    const name = raw.trim().toLowerCase();
+    if (name === 'tokenfold') {
+      try {
+        const { installTokenfoldBundle } = await import('../extensions/tokenfold/install.ts');
+        const version = await installTokenfoldBundle();
+        console.log(`Tokenfold bundle ${version} installed`);
+      } catch (error) {
+        ok = false;
+        console.error(`[fail] Tokenfold: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else if (name === 'codegraph') {
+      try {
+        await disableCodeGraphTelemetry();
+        const version = await installCodeGraphBundle();
+        await linkCodeGraphCli();
+        console.log(`CodeGraph runtime ${version} installed`);
+      } catch (error) {
+        ok = false;
+        console.error(`[fail] CodeGraph: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else if (name === 'rtk') {
+      console.log('RTK binary: rtk updates itself with its own installer; Tersio only binds it.');
+    } else if (name === 'caveman') {
+      console.log('Caveman rule: refresh it per agent with tersio update --host <agent>.');
+    } else if (name === 'ponytail') {
+      console.log('Ponytail: bundled with Tersio, so it updates with the Tersio CLI.');
+    } else {
+      ok = false;
+      console.error(`[fail] unknown binary: ${raw}`);
+    }
+  }
+  return ok;
+}

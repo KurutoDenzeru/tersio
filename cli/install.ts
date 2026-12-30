@@ -42,6 +42,7 @@ import {
 } from './common.ts';
 import {
     askInteractiveChoice,
+    askInteractiveMultiSelect,
     askInteractiveConfirm,
     closeRL,
     execNetwork,
@@ -876,6 +877,7 @@ async function runCommandMenu(): Promise<void> {
             ]
           : []),
         { value: 'cli', label: 'Tersio CLI only', hint: 'leave agent extensions as they are' },
+        { value: 'binaries', label: 'Binaries', hint: 'rtk, tokenfold, codegraph, ponytail, caveman' },
       ];
       const pick = await askInteractiveChoice('Update what?', targets, targets[0].value);
       if (pick.status !== 'selected') {
@@ -883,6 +885,27 @@ async function runCommandMenu(): Promise<void> {
         process.exit(130);
       }
       let hosts: string[] = [];
+      if (pick.value === 'binaries') {
+        const binaries = await askInteractiveMultiSelect(
+          'Which binaries?',
+          [
+            { value: 'tokenfold', label: 'Tokenfold', hint: 'bundled proxy binary' },
+            { value: 'codegraph', label: 'CodeGraph', hint: 'bundled code map' },
+            { value: 'rtk', label: 'RTK', hint: 'updates with its own installer' },
+            { value: 'caveman', label: 'Caveman', hint: 'rule bodies, per agent' },
+            { value: 'ponytail', label: 'Ponytail', hint: 'bundled with Tersio' },
+          ],
+          ['tokenfold', 'codegraph'],
+        );
+        if (binaries.status !== 'selected') {
+          closeRL();
+          process.exit(130);
+        }
+        const { updateSelectedBinaries } = await import('./update.ts');
+        await updateSelectedBinaries(binaries.values);
+        closeRL();
+        break;
+      }
       if (pick.value === 'agents') {
         const agents = [
           {
