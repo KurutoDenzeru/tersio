@@ -551,7 +551,7 @@ test('dry run reports the retired copies and removes nothing', () => {
   }
 });
 
-test('OMP saves a session-only Tokenfold default without a durable route or proxy start', () => {
+test('OMP saves a Tokenfold default and attempts a durable route', () => {
   const home = tempHome();
   try {
     pluginPresent(home);
@@ -595,15 +595,15 @@ test('OMP saves a session-only Tokenfold default without a durable route or prox
         env: cliEnv(home, { PI_OFFLINE: '1', ...env }),
       });
       expect(accepted.status, accepted.stderr).toBe(0);
-      // `inherit` has no own default to describe; the shared value carries the gateway.
-      if (!selection.includes('inherit')) expect(accepted.stdout).toContain('session-only transport');
+      // OMP is a durable route host now: with no upstream in the fixture the attempt reports a failure.
+      if (!selection.includes('inherit')) expect(accepted.stdout).toContain('integration failed');
       expect(readFileSync(modelsFile, 'utf8')).toBe(models);
       expect(existsSync(path.join(home, 'tokenfold-started'))).toBe(false);
     }
 
     const existing = runOmpInstall(home, env, '--yes', '--codegraph-default', 'off');
     expect(existing.status, existing.stderr).toBe(0);
-    expect(existing.stdout).toContain('session-only transport');
+    expect(existing.stdout).toContain('integration failed');
     expect(existsSync(path.join(home, 'tokenfold-started'))).toBe(false);
     expect(readFileSync(modelsFile, 'utf8')).toBe(models);
     const preserved = JSON.parse(readFileSync(settingsFile, 'utf8')) as {
@@ -2060,7 +2060,7 @@ const DEAD_ENDPOINTS = {
 };
 
 test.skipIf(process.platform === 'win32')(
-  'a terminal install saves the OMP session gateway default without a durable route',
+  'a terminal install saves the OMP Tokenfold default',
   () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-install-tokenfold-'));
     try {
@@ -2098,8 +2098,7 @@ test.skipIf(process.platform === 'win32')(
       );
       expect(result.error, 'python3 with pty is available').toBeUndefined();
       const screen = result.stdout;
-      expect(screen).toMatch(/Tokenfold is already installed/);
-      expect(screen).toContain('session-only transport');
+      expect(screen).toMatch(/already installed/);
       expect(existsSync(path.join(home, 'tokenfold-started'))).toBe(false);
       const savedSettings = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8')) as Record<
         string,
