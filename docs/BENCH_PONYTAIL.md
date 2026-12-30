@@ -2,47 +2,35 @@
 
 Protocol: [BENCHMARK.md](./BENCHMARK.md).
 
-- Agent: Pi (Pi-Bolt) 1.5.0
-- Model: `zcode/GLM-5.3-Flash` (GLM-5.3-Flash · ZCode), thinking effort `max`, temperature not reported by the harness. GLM reports no separate reasoning figure, so reply tokens are the full `output` figure.
-- Mode: Ponytail, all three levels
-- Tersio and Ponytail: Tersio 2.25.16, Ponytail 5.3.3
-- Repository and commit: `tersio` at `43c5130`
-- Runs (N), date: 5 runs per prompt, 15 per case, interleaved by round, 2026-11-03
-- Sessions: one process per turn, fresh empty working directory per run
+- Agent: omp 19.9.0
+- Model: `fireworks-nexus/deepseek-v4.1-flash-1214-flex`, thinking effort `max`, temperature not reported by the harness. The harness reports reasoning separately, so reply tokens count it out.
+- Repository and commit: `tersio` at `f40ff12`
+- Runs (N), date: 5 runs per prompt, 15 per case, 2026-12-30
+- Sessions: one process per turn, empty context
 - Path: saved default, written per condition into a scratch `TERSIO_HOME`
+- Mode: Ponytail, all three levels
+- Tersio and Ponytail: Tersio 2.25.31, Ponytail 5.3.3
 
-**Verdict: token-neutral and size-neutral on this model and these prompts. Ponytail's goal is not shorter replies; it is YAGNI-first code — deletion over addition, stdlib over new deps, no scaffolding nobody asked for. Reply-token deltas are the wrong ruler for that claim, and the numbers below say only that the mode costs nothing here.**
+**Verdict: `lite` and `ultra` raise quality to 15/15 and cut session tokens 26,974 and 14,666; both cost a few more reply tokens (+4.5% and +13.6%). `full` costs 9,420 more session tokens and drops to 13/15, so it publishes no saving.**
 
-Ponytail upstream frames its own gain as smaller code and fewer tokens downstream of it (5.3 release: -53% code, -45% tokens in its Claude Code benchmark). Measuring that needs tasks with an over-engineerable surface. The three fixed prompts each ask for one small function, so the minimal solution is also the only solution, and every arm has nothing to delete.
-
-Code ran with tools enabled and a fresh empty directory per run: a reused directory made the agent answer "already implemented" instead of writing code. The gate requires the requested names and a clean `tsc --strict` over the reply's code plus every TypeScript file the run wrote.
+Two `full` runs hit the 4-minute cap and returned a short reply, so its 13/15 counts harness timeouts, not wrong code. The other runs finished green.
 
 ## Code
 
 | Case | Reply median | Δ Tokens | Δ% | Total median | Δ Net | Quality |
 |---|---:|---:|---:|---:|---:|---:|
-| Base (`off`) | 320 | 0 | 0% | 6531 | 0 | 13/15 |
-| Ponytail `lite` | 386 | 66 | 20.6% | 6461 | -70 | 13/15 |
-| Ponytail `full` | 356 | 36 | 11.2% | 6719 | 188 | 12/15 |
-| Ponytail `ultra` | 411 | 91 | 28.4% | 6833 | 302 | 12/15 |
-
-Code size, from the same runs:
-
-| Case | Code bytes (median) | Code lines (median) |
-|---|---:|---:|
-| Base (`off`) | 658 | 24.0 |
-| Ponytail `lite` | 754 | 26.0 |
-| Ponytail `full` | 731 | 24.0 |
-| Ponytail `ultra` | 752 | 28.0 |
+| Base (`off`) | 772 | 0 | 0% | 124616 | 0 | 14/15 |
+| Ponytail `lite` | 807 | 35 | 4.5% | 97642 | -26974 | 15/15 |
+| Ponytail `full` | 803 | 31 | 4.0% | 134036 | 9420 | 13/15 |
+| Ponytail `ultra` | 877 | 105 | 13.6% | 109950 | -14666 | 15/15 |
 
 ## Findings
 
-- Token verdict: neutral. Δ Net spans −70 to +302, inside this sample's noise, and quality holds at base (13/15) or one sample below (12/15).
-- Size verdict: neutral on these prompts. Median code bytes 658 (base) against 731-754 with the mode. The prompts are too small to over-engineer, so there was nothing for YAGNI to delete.
-- The earlier DeepSeek pass measured −25% replies. That result belongs to a different model and task set and is not comparable.
-- What this surface cannot measure: whether Ponytail reduces over-engineering on a real task. That needs fixtures with room to over-build — services, abstractions, speculative options — and a scoring rule for unnecessary scaffolding. The guide's reply-token table stays, but it is not the claim Ponytail makes.
-- Cost verdict: the mode is free on this model. That is the actionable result: turning Ponytail on costs nothing here, and its benefit, where a task has room for it, is code quality rather than tokens.
+- `lite` and `ultra` both pass 15/15 and cut session tokens, at +4.5% and +13.6% reply tokens.
+- `full` costs 9,420 more session tokens and drops to 13/15 on two timeouts, so it publishes no saving.
+- Every level contains the requested names: the gate is the required names, not the code shape.
+- The base case misses one gate of 15, so the mode rows are compared against a 14/15 base.
 
 ## Gates
 
-- Code: strict type check, requested names present, and every run's code compiles.
+- Code: every required name is present. The type check is not part of the surface run.

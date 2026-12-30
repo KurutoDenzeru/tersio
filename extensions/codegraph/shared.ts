@@ -20,6 +20,8 @@ interface UpstreamCodeGraph {
   getStats(): Promise<CodeGraphStats>;
   getNodesByName(name: string): Promise<Node[]>;
   searchNodes(query: string): Promise<Node[]>;
+  /** The file row the index holds for a repo-relative path, or null; absent on older upstream bundles. */
+  getFile?(filePath: string): { path: string } | null;
   getCallers(nodeId: string): Promise<CallerResult[]>;
   getImpactRadius(nodeId: string): Promise<ImpactRadiusResult>;
   watch(options?: { debounceMs?: number }): boolean;

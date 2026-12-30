@@ -394,6 +394,8 @@ export function BenchmarksPage() {
   const net = useMemo(() => seriesFrom(files, ["Prose", "Code"], "\u0394 Net"), [files])
   const agentic = useMemo(() => seriesFrom(files, ["Agentic"], "\u0394%"), [files])
   const wall = useMemo(() => seriesFrom(files, ["Agentic"], "Wall median"), [files])
+  // The CodeGraph effect: how many files the agent opened on the fixture task.
+  const opened = useMemo(() => seriesFrom(files, ["Files opened"], "Files opened"), [files])
 
   const bestReply = reply.reduce<Point | null>(
     (best, row) => (best === null || row.value < best.value ? row : best),
@@ -446,6 +448,24 @@ export function BenchmarksPage() {
     if (codeQuality) rows.push({ label: "Code gate", value: codeQuality })
     if (agentic) rows.push({ label: "Agentic tokens", value: agentic })
     return rows
+  }, [files])
+
+  /** Base gate pass rates, read from the Base rows: the reference the families are read against. */
+  const baseGates = useMemo(() => {
+    const pick = (titles: string[]) => {
+      for (const file of files) {
+        for (const table of file.tables) {
+          if (!titles.includes(table.title)) continue
+          const at = columnIndex(table, "Quality")
+          if (at < 0) continue
+          const row = table.rows.find((cells) => /^base/i.test(cells[0]))
+          const value = cellNumber(row?.[at])
+          if (value !== null) return Math.round(value)
+        }
+      }
+      return null
+    }
+    return { prose: pick(["Prose"]), code: pick(["Code"]) }
   }, [files])
 
   /** Transport figures, read from the tables that carry them: no hand-typed numbers. */
@@ -659,6 +679,15 @@ export function BenchmarksPage() {
                   </span>
                 </div>
               </Card>
+              {opened.length > 0 && (
+                <Card
+                  title="Files opened"
+                  icon="file-search"
+                  description="Distinct files the agent opened with the read tool on the fixture task. Fewer files means the map narrowed the search."
+                >
+                  <Ladder points={opened} format={(v) => String(Math.round(v))} />
+                </Card>
+              )}
               <Card
                 title="Gate pass rate"
                 icon="radar"
@@ -697,8 +726,11 @@ export function BenchmarksPage() {
                     ))}
                   </figcaption>
                   <p className="mono mt-1 border-t border-line pt-2 text-[10px] leading-relaxed text-dim">
-                    Reference: base scores 73% on prose and 87% on code. A family below base
-                    publishes no saving. CodeGraph is scored on the agentic gate only.
+                    {baseGates.prose !== null && baseGates.code !== null
+                      ? `Reference: base scores ${baseGates.prose}% on prose and ${baseGates.code}% on code. `
+                      : "Reference: the base gate is the pass rate every family is read against. "}
+                    A family below base publishes no saving. CodeGraph is scored on the agentic gate
+                    only.
                   </p>
                 </figure>
               </Card>

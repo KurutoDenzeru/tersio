@@ -52,6 +52,14 @@ Reviewed 2026-10-11. Each entry below is resolved in the repo, so its log entry 
 
 **Prevention rule:** a test that seeds a binary through `fakeRtkBin` passes its `cmdBody` whenever the assertion reads the stub's output. Windows now runs on every PR, so the leg answers before the merge instead of after.
 
+## 2026-12-30 — The CodeGraph probe looked for a session entry that print mode never writes
+
+**What happened:** the agentic runner asserted a CodeGraph arm from a `codegraph-mode` session entry. The warm-up of a paid run stopped with "CodeGraph read none", though the extension had loaded and the arm was correct. A live `omp -p` probe showed no `codegraph-mode` entry and no injected guidance text in the session either: the combo extension writes that entry only when a preset runs, and print mode does not record the `before_agent_start` prompt block. `omp render-system` omits the injected block as well.
+
+**Root cause:** the probe read evidence from a session shape that only an interactive session with a preset writes. The condition lives in the scratch `TERSIO_HOME`, and the resolver the extension calls is `readCodegraphDefault(host)`.
+
+**Prevention rule:** prove a config condition before spending quota by resolving it through the same function the extension calls, with `TERSIO_HOME` pointed at the scratch home. A read tool path also carries selectors (`path:30-80`, `path:raw`); strip them before comparing a file path with the index.
+
 ## Format
 
 ```md

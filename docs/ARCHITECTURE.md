@@ -1,32 +1,49 @@
-# Architecture
+# How Tersio works
 
-Tersio has two parts. The CLI installs and repairs. The plugin runs inside an agent. A local dashboard shows what the agents did.
+A plain-language tour of Tersio: what each part does, how you use it, and how the parts fit together.
+
+## What Tersio is
+
+Tersio is a small layer that sits beside your coding agent. It does not replace the agent. It adds
+switches that change how the agent works, and it keeps a record of what the agent did.
+
+Three kinds of switch:
+
+- **A voice switch** changes how a reply reads. Caveman does this.
+- **A size switch** changes how much code changes. Ponytail does this.
+- **A tool switch** changes what the agent reads or runs. RTK, CodeGraph, Headroom, and pstack do
+  this in different ways.
+
+Every switch is optional. With every switch off, the agent runs as it would without Tersio.
 
 ## The parts
 
+Tersio has two halves and two helpers.
+
+- **The CLI** installs Tersio into an agent, updates it, and checks its health.
+- **The plugin** runs inside the agent. It adds mode rules to each turn and watches the session.
+- **The dashboard** is a local page that shows what the agents did and what they cost.
+- **MCP** is a small server that lets other apps read the same numbers.
+
 ```mermaid
 flowchart LR
-  CLI["tersio CLI<br/>install · update · doctor"] --> SETUP["writes Tersio into each agent"]
-  SETUP --> AGENT["agent loads Tersio"]
-  AGENT --> MODES["adds mode instructions to each turn"]
-  AGENT --> FILES["writes session files"]
-  FILES --> DB["~/.tersio/usage.db"]
-  DB --> DASH["local dashboard"]
-  DASH -->|saves| SET["~/.tersio/settings.json"]
-  SET --> AGENT
+  CLI["tersio install"] --> AGENT["your agent<br/>omp, pi, PiG, OpenCode, Codex, Claude Code, DSH"]
+  AGENT --> PLUGIN["Tersio plugin<br/>adds mode rules each turn"]
+  PLUGIN --> MODEL["the model"]
+  AGENT --> FILES["session files"]
+  FILES --> DB["usage store"]
+  DB --> DASH["dashboard page"]
+  MCP["tersio mcp"] --> DB
 ```
 
-- **One release covers both parts.** The installed plugin and the CLI share a version.
+- **One release covers both halves.** The CLI and the plugin share a version.
 - **The plugin starts no background service.** It runs only while the agent runs.
-- **The dashboard mostly reads.** It writes saved mode defaults, its own layout and update preferences, and Headroom's setup through Headroom's own commands.
+- **The agent owns its files.** Tersio reads them and never writes to them.
 
-## How the plugin works
+## How a mode works
 
-An agent loads the plugin at startup. A mode is one switch that changes one part of the work. Before each turn, the plugin adds one short instruction block for each active mode. The agent sends those instructions with your prompt. When the reply ends, the plugin waits for the next turn.
-
-Inside the agent, a switch updates the running session and every loaded copy at once. The session record keeps the choice. The dashboard instead writes a saved default, which an agent reads when a session starts. Nothing restarts.
-
-Say you pick `/combo balanced` and ask a question. Tersio saves the choice. At the next turn it adds the active blocks. A voice mode sets the reply style, an approach mode picks the checks, a tool mode shortens shell output, and a size mode caps the change. The model reads them with your request. The reply follows the same modes.
+A mode is one switch. When a mode is on, Tersio adds a short block of instructions to every turn.
+The model reads that block with your request, so the reply or the work follows the mode.
 
 ```mermaid
 sequenceDiagram
@@ -35,133 +52,272 @@ sequenceDiagram
   participant A as Agent
   participant M as Model
   U->>T: pick a mode
-  T->>T: notify loaded copies and save
+  T->>T: save it and update the session
   A->>T: a turn starts
   T-->>A: one block per active mode
-  A->>M: prompt with mode instructions
-  M-->>A: tool call
-  A->>T: rtk shortens the call and its result
-  M-->>U: reply
+  A->>M: your prompt plus those blocks
+  M-->>A: reply or tool call
+  A-->>U: answer
 ```
 
-| Load order | Mode | What it controls | Plain effect |
-|---|---|---|---|
-| 1 | 🪨 caveman | Voice | Terse replies; code, paths, and errors stay exact |
-| 2 | 🥔 pstack | Approach | Picks the playbook, the checks, and the design |
-| 3 | 🍃 headroom | Transport | Tells the model how to recover compressed detail |
-| 4 | 🗜️ rtk | Tool output | Rewrites shell commands and shortens what comes back |
-| 5 | 🧠 ponytail | Size | Keeps the change as small as the task allows |
+Two ways to turn a mode on, and they are different:
 
-- **Load order is not priority.** No mode reads another mode's text. An inactive mode adds no block.
-- **The blocks describe roles.** Caveman owns how a reply reads. Ponytail owns how much changes. Pstack owns the checks.
-- **A switch replaces its own block.** Two levels of the same mode never stack.
-- **Headroom adds nothing unless its runtime answers.** An undelivered promise would read as an active mode.
+- **Saved default.** Set before a session starts. The block is there from the first turn.
+- **Slash command.** Sent mid-session. The block is added when you send it.
 
-## The dashboard
+Both paths add the same text. They differ in when the cost is paid. A saved default is in the prompt
+from the start. A slash command arrives after the context has grown.
+
+The status line shows what is on. Every mode command, and every session start, prints a line like
+`🧩 Combo | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:LITE | 🥔 pstack:OFF | 🕸️ codegraph:ON`.
+
+## Caveman
+
+Caveman makes replies shorter. It adds a rule about how to write: fewer words, same facts. Code, file
+paths, commands, and error text stay exact, because those are what you copy.
 
 ```mermaid
 flowchart LR
-  OMP["omp · pi · PiG<br/>session files"] --> SYNC["sync"]
-  OC["OpenCode<br/>messages and database"] --> SYNC
-  SYNC --> DB["~/.tersio/usage.db"]
-  DB --> API["local dashboard server"]
-  ACT["activity.jsonl"] --> API
-  SET["settings.json"] --> API
-  API --> PAGES["data pages"]
+  U["your question"] --> T["Tersio adds the Caveman rule"]
+  T --> M["model"]
+  M --> R["short reply<br/>same facts"]
 ```
 
-- **One store feeds every page.** Overview, Models, Providers, Costs, Carbon, Requests, Errors, Traces, Tools, and Projects read the same store.
-- **The server syncs before it reads.** A 15-second throttle keeps a page current without rereading every transcript on each poll.
-- **History survives schema changes.** A new column backfills in place. An additive change never forces a rebuild from rotated transcripts.
-- **Agent files stay agent-owned.** Tersio reads them and never writes to them. Reset statistics writes a watermark, not a delete.
-- **Some facts stay with their source.** The omp quota view reads omp's own database. A trace reads the session file, because the store keeps facts, not message bodies.
-- **Per-request savings have a defined baseline.** Requests and the request drawer compare the recorded API-equivalent cost with the same request's cache-read tokens priced at the full input rate. Output and cache-write costs stay unchanged, so this is a cache-read discount estimate, not a reconstruction of an uncompressed prompt or a provider invoice. Unknown model rates have no comparison; zero-cost requests never receive hypothetical savings. Headroom's aggregate savings are not attributed to individual requests without a matching record.
-- **One activity log, two writers.** The CLI and the dashboard append to `~/.tersio/activity.jsonl`, so a terminal install appears on the Logs page.
+- **Six levels:** `lite`, `full`, `ultra`, and three `megacave` levels.
+- **`lite`** keeps sentences and cuts filler.
+- **`full`** keeps the short-sentence rule and cuts more.
+- **`ultra`** cuts the most while staying readable.
+- **`megacave`** answers in Classical Chinese, so its replies are short but fail an English keyword
+  gate.
+
+Caveman shapes the reply, not the work. It is measured on the prose surface, on fixed questions with
+a keyword check.
+
+## Ponytail
+
+Ponytail makes code changes smaller. It adds a rule about size: do what was asked, reuse what is
+already there, and skip features nobody asked for. It does not touch the reply style.
+
+```mermaid
+flowchart LR
+  U["your request"] --> T["Tersio adds the Ponytail rule"]
+  T --> M["model"]
+  M --> C["small change<br/>fewer files touched"]
+```
+
+- **Three levels:** `lite`, `full`, `ultra`.
+- **`lite`** builds what was asked and names a smaller option in one line.
+- **`full`** adds the full rule set.
+- **`ultra`** also asks the agent to question the request before building.
+
+Ponytail is measured on the code surface, on fixed prompts with required names, and on the agentic
+fixture.
+
+## pstack
+
+pstack adds design and checking rules. It asks the agent to plan before it edits, to check its own
+work, and to stop at the requested scope. It is scored on quality, not on token size.
+
+```mermaid
+flowchart LR
+  U["your request"] --> T["Tersio adds the pstack rules"]
+  T --> M["model"]
+  M --> P["plan, check, verify"]
+  P --> R["change with proof"]
+```
+
+- **One switch:** `on` or `off`. It is opt-in.
+- **`normal mode`** clears it, the same way other modes turn off.
+- **A green suite with a wrong turn is a failure.** The gate reads the work, not only the test result.
+
+## RTK
+
+RTK sits between the agent and the shell. Before a command runs, RTK looks for a shorter form. After
+it runs, RTK shortens the output that comes back, so the model reads less.
+
+```mermaid
+flowchart LR
+  A["agent runs a command"] --> R["RTK rewrites it"]
+  R --> S["shell"]
+  S --> F["RTK shortens the output"]
+  F --> A2["agent reads less"]
+```
+
+- **Two places it acts:** `grep` and `find` tool output, and one rewrite lookup before each Bash call.
+- **It keeps what matters:** every match line, every failing test name, and the exit code.
+- **Below 1,200 bytes it skips.** The lookup costs more than the filter saves.
+- **Measured by a bench, not a session.** The fixtures are committed, so the byte ratios reproduce.
 
 ## CodeGraph
 
-CodeGraph is the code map Tersio installs. It reads your project once, remembers every name, who calls it, and what it depends on, and keeps that map current while you work. The agent then asks what a change touches instead of reading whole files.
+CodeGraph builds a map of your project: which names exist, who calls them, and what depends on what.
+The map is stored in the project, and it stays current while you work.
+
+The agent then asks the map what a change touches, instead of reading whole files.
 
 ```mermaid
 flowchart LR
-  PKG["official package<br/>one download per machine"] --> HELPER["helper program<br/>watches and answers"]
-  FILES["your files"] -->|edits| HELPER
-  HELPER --> MAP["project map<br/>.codegraph/"]
-  ASK["agent · CLI · dashboard"] -->|what does this change touch?| HELPER
+  F["your project files"] --> H["helper program<br/>watches and indexes"]
+  H --> M["project map<br/>symbols and links"]
+  A["agent"] -->|"what does this change touch?"| B["codegraph_explore"]
+  B --> H
+  H -->|"source and blast radius"| A
 ```
 
-- **One download per machine, not per project.** Tersio fetches the official package for your computer, checks that it works, and keeps it under `~/.tersio/codegraph/bundles`. A copy you installed yourself stays where it is.
-- **The heavy work stays out of the agent.** A helper program owns the map and the file watching, so the agent's own runtime never carries the parsing code. When a session closes, its helper closes with it.
-- **A session can install it in the background.** The first session that needs it fetches the package and builds the map without a prompt.
-- **Update and uninstall are yours to ask for.** `tersio update` compares the installed package with npm and installs a newer one. Uninstalling Tersio removes the Tersio files but leaves the downloaded package and your project maps in place.
-- **One switch per agent, one timer for all.** OMP, pi, PiG, and OpenCode get the map by default; Codex, Claude Code, and DeepSeek Harness reach it through Tersio's MCP server instead. The interval is shared: live watches files, the timers check on a clock, manual waits until you ask.
-- **Any harness can start it.** The MCP tool installs the missing package once on first use, so a machine with only Codex or Claude Code still gets the map. Codex keeps an existing map fresh at each prompt; Claude Code and DeepSeek Harness read what the extension hosts, the CLI, or the dashboard built, and sync on request.
-- **The dashboard touches only its own project.** Indexing and sync accept requests from this machine for the folder the dashboard runs in.
-- **Tersio adds no language rules of its own.** Which languages the map reads is the upstream package's job.
+- **One download per machine.** Tersio fetches the official package once and keeps it under its own
+  folder.
+- **One tool by default.** `codegraph_explore` returns the source of the symbols you name, the call
+  paths, and what else depends on them.
+- **On by default** on omp, pi, PiG, and OpenCode. Codex, Claude Code, and DeepSeek Harness (DSH)
+  reach it through MCP.
+- **Sync modes:** `live` watches files, a timer checks on a clock, `manual` waits for you.
+- **The heavy work stays out of the agent.** A helper program owns the map and the file watching.
 
 ## Headroom
 
-Headroom is a separate tool that compresses tool output, file reads, and history before a turn reaches the model. Tersio writes the same configuration headroom writes, through headroom's own commands. A switch starts headroom's runtime first, so an agent never points at a dead port. Headroom still owns the proxy and its settings.
+Headroom is a separate tool that compresses what the agent sends: tool output, logs, file reads, and
+history. It sits as a proxy between the agent and the model provider.
 
 ```mermaid
 flowchart LR
-  ROW["drawer row"] -->|switch on| CMD["headroom's own setup"]
-  CMD --> CFG["agent config"]
-  CFG --> PX["headroom proxy<br/>headroom owns it"]
-  PX --> UP["the agent's provider"]
-  ROW -->|switch off| UNDO["headroom's own undo"]
-  UNDO --> CFG
+  A["agent"] --> P["Headroom proxy"]
+  P -->|"compressed request"| M["model provider"]
+  M --> P
+  P --> A
 ```
 
-- **Only Tersio's supported agents appear.** Extra Headroom tools never enter the drawer. A present agent without its Tersio tree reads as `Tersio missing` and offers Install. An absent agent reads as `not installed` with no switch.
-- **The runtime comes before the switch.** Tersio starts headroom's saved deployment, or headroom's proxy when none exists, and waits for health. Dashboard start restores an enabled runtime. The Tools page also carries a Start Headroom action.
-- **Each writer owns its undo.** Every tool that changes a setting keeps what it needs to undo it. Tersio restores the OMP overrides it marked. Pi, PiG, OpenCode, and DeepSeek Harness use Tersio's saved records, and Codex and Claude Code keep Headroom's own paths.
-- **A row states its own path.** A switch means a durable setup Tersio manages. `headroom install` means headroom's installer owns it. `routed by hand` means an endpoint Tersio found but cannot undo. `session only` means no durable setup exists.
-- **No wrapper process per session.** Runtime hooks update model metadata rather than launching `headroom wrap` for every agent.
-- **Persistent routes keep their service.** Closing one agent does not stop a service that other agents still use. Tersio never restarts a healthy service to change one setting.
-- **Undo belongs to the writer.** Headroom's own writers use `headroom unwrap`; Tersio's route writer restores the endpoint it saved.
-- **OMP gets session-only compression.** `/headroom on` starts a private helper that shrinks what the agent sends, without changing any saved setting. Some traffic skips it, so compression is best effort, not a guarantee. No permanent OMP routes are written, so restore existing routes first.
-- **One request has one compression owner.** A `litellm` model follows `litellmCompression` on every host (shared by default, or per host): `local` (the session helper or route proxy compresses; the default), `gateway` (the LiteLLM guardrail compresses; Tersio skips), or `off` (nobody compresses). Other providers ignore the policy, and route writers leave the `litellm` provider unrouted under `gateway`/`off` so the local proxy never becomes a second owner. The opt-in stack is a `litellm[proxy]` plus its own Headroom compressor on loopback, run by `tersio litellm`. `init` writes and validates a placeholder config once; Tersio never edits your model list or keys. The proxy also carries `litellm/<alias>` models and its guardrail is `default_on`, so the stack starts only under `gateway`, and a policy change away from `gateway` is refused while it answers — stop it first; the cut-off stays your decision.
-- **An override needs a trusted path.** A request can name a different provider, but naming it does not prove the request goes there. Private providers need Headroom's explicit allowlist.
-- **Original endpoints are recoverable.** Tersio reads both legacy YAML-key and comment upstream markers, preserves model-specific URLs separately, and restores only endpoints still pointing at its proxy. Catalog recovery prefers the exact provider deterministically and excludes proxy URLs as upstreams.
-- **The proxy is started directly, never through `install start`.** That command keeps a second Python process alive for the life of the proxy, about 82MB to forward one start. Tersio reuses the saved deployment's flags and spawns `headroom proxy` itself; headroom's launcher is the fallback when the direct start does not answer.
-- **A built-in provider is read, not guessed.** Where an agent keeps its own provider list, Tersio reads it instead of inventing an endpoint.
-- **The route record is the undo.** Tersio stores the file, provider, old URL, and written URL. The off switch restores the old URL only while the file still holds the written URL, so a newer edit survives.
-- **Retrieval is Tersio's.** A compressed item leaves a marker with a code. With the optional `tersio mcp` server, `tersio_headroom` and `action: retrieve` fetch the original. OMP leaves no marker.
-- **The pill states configuration, the counters state traffic.** `/stats` supplies requests, compressed requests, and live tokens saved; the durable ledger supplies lifetime savings.
-- **One port has one owner, and the durable proxy wins.** The proxy port sits in other agents' settings, so it cannot move. OMP's session dashboard never binds it: it listens on `TERSIO_OMP_HEADROOM_DASHBOARD_PORT` (default 8790), and a session that finds that port taken runs without a dashboard, silently when a sibling Tersio session holds it and with a warning when another program does.
+- **Tersio flips the switch.** It writes the setup through Headroom's own commands.
+- **Headroom owns the proxy.** It owns the settings and the undo.
+- **A compressed item leaves a marker.** Tersio can fetch the original through MCP.
+- **Compression is best effort.** Some traffic skips the proxy, so a green switch is not proof.
+- **Measured from the proxy record,** not from the switch.
 
-## Setup, update, and health
+## Trim-2
 
-- **One host table names every capability.** `extensions/shared/host-caps.ts` owns labels, commands, MCP shape, RTK binding, and Headroom support. Install, uninstall, MCP, and RTK read it instead of repeating host conditionals.
-- **Codex is a plugin, not an extension tree.** `plugins/tersio/plugin.json` carries the manifest, `mcp.json` carries the server, per-mode `skills/` provide the composer shortcuts, and `hooks/hooks.json` applies literal `/combo`, `/caveman`, and `/ponytail` commands to a per-`session_id` overlay before injecting those modes into later prompts. `tersio install --host codex` materializes a local marketplace with absolute command paths, writes `/prompts:*` fallbacks under `$CODEX_HOME/prompts/`, and manages the plugin lifecycle. Codex exposes no plugin API for native slash autocomplete.
-- **Claude Code is a plugin whose mod draws and injects.** `plugins/claude/` carries the manifest, `hooks/hooks.json`, and a typed `hooks/register.ts` that runs *inside* Claude Code: the combo line sits in the `AbovePrompt` band and costs no rows when every mode is off, and `prompt.submit` attaches the active Caveman, Ponytail, pstack, and CodeGraph blocks as context. Headroom's recovery block rides only while the endpoint is routed. `commands/*.md` is what puts the entries in the slash menu, because a name passed to `$.command.register` answers when typed but never appears there. The loader statically rejects a mod that imports `node:fs`, or that hands the API object to a helper; both are why each hook does its own read.
-- **Claude sessions are read like every other host.** `~/.claude/projects/<slug>/<session>.jsonl` joins `sessionsDirs()`, `hostOfSessionFile()` maps that tree to `claude`, and `normaliseUsage()` translates Claude's snake_case token buckets at the parse boundary. Without the last one the rows parse with a model and zero tokens.
-- **Codex rollout files are the usage source.** `extensions/shared/codex-transcript.ts` folds `session_meta`, `turn_context`, completed command and patch items, MCP calls, token records, and task timing into the same request rows every dashboard page reads. The session's real `cwd` drives Projects and Traces; Codex's date-based `sessions/<year>/<month>/<day>/` path is never mistaken for a subagent tree.
-- **rtk's binary is rtk's.** Tersio installs rtk only when no binary is found, from a pinned rtk release's own install script, then runs rtk's `rtk init` binding. Update, `doctor --fix`, and uninstall never re-run that install, replace, or delete the binary; they stop at detection and wiring.
-- **Install writes one tree per agent and one manifest.** A second copy of the same file is treated as the bug.
-- **Doctor repairs or names the cleanup.** A partial tree reads as not installed. Legacy entries are removed.
-- **Update checks two sources.** The npm registry and the GitHub release feed are read together, and the newer version wins.
-- **The server owns the clock.** The page sends durations, not timestamps, so a waking laptop cannot show a stale window.
-- **Nothing installs without a click.** Update now spawns `tersio update --yes` and prints the child's output.
+Trim-2 works on long tool results. When a tool returns a lot of plain text, Trim-2 keeps the useful
+part in the session and stores the whole text in Tersio's cache. The agent can ask for the original
+by its short id.
 
-Caveman, pstack, ponytail, and rtk are ports. `cli/upstream.ts` records a pin for each source and compares the local files with that pin. `tersio upstream` is a hidden engineering check: it reports gaps, separates reviewed drift from new drift, and writes Markdown only when `--md` names a file. No scheduled job runs it.
+```mermaid
+flowchart LR
+  T["tool returns a long text"] --> TR["Trim-2 keeps the useful part"]
+  TR --> C["original stored by hash"]
+  TR --> A["agent sees the short part"]
+  A -->|"trim2_retrieve"| C
+```
+
+- **Not a mode.** It is an internal engine, not a switch in the status line.
+- **The original is always kept.** Nothing is lost, only moved.
+
+## Combo
+
+Combo is a preset. One choice sets three modes at once: Caveman, Ponytail, and RTK.
+
+```mermaid
+flowchart LR
+  C["/combo balanced"] --> V["Caveman full"]
+  C --> P["Ponytail full"]
+  C --> R["RTK on"]
+```
+
+- `lite` = Caveman lite, Ponytail lite, RTK on.
+- `balanced` = Caveman full, Ponytail full, RTK on.
+- `max` = Caveman ultra, Ponytail ultra, RTK on.
+- pstack, Headroom, and CodeGraph are not part of a preset. They stay where you set them.
+
+A stored per-mode default beats the preset. That is why a benchmark arm removes the stored keys so
+the preset applies.
+
+## Commands
+
+Mode switches live on their own commands. Bare `/tersio` prints status.
+
+| Command | What it does |
+|---|---|
+| `/combo off\|lite\|balanced\|max\|status` | One preset for Caveman, RTK, and Ponytail. |
+| `/caveman <level>\|off\|status` | Caveman reply levels. |
+| `/rtk on\|off\|status` | RTK shell output. |
+| `/ponytail <level>\|off\|status` | Ponytail code levels. |
+| `/pstack on\|off\|status` | pstack rigor mode. |
+| `/headroom on\|off\|status` | Headroom compression. |
+| `/codegraph on\|off\|status` | CodeGraph code map. |
+| `/tersio status [on\|off\|toggle]` | Show or hide the status line. |
+| `/tersio update <rtk\|caveman\|all>` | Update add-ons. |
+| `/tersio dashboard` | Open the dashboard. |
+| `/tersio help` | The command table. |
 
 ## MCP
 
-`tersio mcp` serves the Model Context Protocol over stdio. Any compatible client can read Tersio's numbers and set its mode defaults.
+`tersio mcp` is a small server that speaks the Model Context Protocol over stdio. Any compatible
+client can read Tersio's numbers and set saved mode defaults.
 
-- **The client starts it.** There is no daemon, port, or token.
-- **It reads the same store as the dashboard.** A dashboard figure and an MCP figure are the same figure.
-- **Its write path matches Settings.** A mode change lands in `settings.json` and in the activity log. A `host` argument writes that agent's own `hosts.<id>` section instead, which is the same section the dashboard and `tersio install` write.
-- **stdout carries only the protocol.** Settings output is captured and returned as the tool's answer.
-- **The entry belongs to the host, not to this process.** `tersio install` asks before writing it, except for DeepSeek Harness and Codex, whose plugin bundles carry it. The written command is an absolute path when the binary resolves, because a desktop-launched agent inherits no shell PATH.
-- **A `.jsonc` config is edited in place.** Only the `mcp` block is spliced, so the user's comments and layout survive a write that a JSON round-trip would flatten.
-- **Resources are static snapshots.** `tersio://settings` and `tersio://hosts` read on demand; there is no subscription or change notification.
+```mermaid
+flowchart LR
+  C["MCP client<br/>Claude Code, Codex, an editor"] --> S["tersio mcp"]
+  S --> DB["usage store"]
+  S --> SET["settings.json"]
+```
+
+- **No daemon, no port, no token.** The client starts the server.
+- **Same store as the dashboard.** A dashboard figure and an MCP figure are the same figure.
+- **The write path matches Settings.** A mode change lands in `settings.json` and the activity log.
+- **The entry belongs to the host.** `tersio install` writes it; the server does not.
+
+## Dashboard
+
+The dashboard is a local page at `127.0.0.1:3456`. It reads the agent session files into one usage
+store, then shows that store.
+
+```mermaid
+flowchart LR
+  OMP["omp, pi, PiG session files"] --> SYNC["sync"]
+  OC["OpenCode messages"] --> SYNC
+  SYNC --> DB["usage store"]
+  DB --> API["local server"]
+  API --> PAGES["Overview, Costs, Tools,<br/>Sessions, Benchmarks"]
+  SET["settings.json"] --> API
+```
+
+- **One store feeds every page.** Overview, Models, Providers, Costs, Requests, Errors, Traces, Tools,
+  Projects, and Benchmarks read the same data.
+- **The server syncs before it reads.** A short throttle keeps a page current without rereading every
+  transcript on each poll.
+- **Agent files stay agent-owned.** Tersio reads them and never writes to them. Reset statistics
+  writes a watermark, not a delete.
+- **Settings changes go through the dashboard's controls.** They write saved defaults, layout, and
+  update preferences.
+- **The Benchmarks page reads the result files in `docs/BENCH_*.md`.** Every number on the page comes
+  from those files, so the page cannot claim a figure the docs do not carry.
+- **Per-request savings have a defined baseline.** Requests compare the recorded cost with the same
+  request's cache-read tokens at the full input rate. That is an estimate, not a bill.
+
+## Install, update, and health
+
+```mermaid
+flowchart LR
+  I["tersio install"] --> T["one tree per agent"]
+  T --> D["tersio doctor"]
+  D -->|"ok"| RUN["agent loads Tersio"]
+  D -->|"broken"| FIX["doctor --fix"]
+  FIX --> D
+```
+
+- `tersio install` writes one tree per agent and one manifest. A second copy of the same file is a
+  bug.
+- `tersio doctor` checks the install and names what is wrong.
+- `tersio update` reads the npm registry and the GitHub release feed, then takes the newer one.
+- `tersio uninstall` removes Tersio's files and leaves your project maps and the downloaded CodeGraph
+  package in place.
+- `tersio upstream` compares the vendored mode texts with their upstream pins. It is an engineering
+  check, not a daily task.
 
 ## Limits
 
-- **The shared state is process-wide.** One process serving two sessions would share it. The supported hosts run one user and one session per process.
-- **Prompt blocks append.** A mode change replaces its own old block, but no extension can rewrite another mode's prompt text.
-- **Agent detection is mostly by name.** An agent that rewrites its subagent prompt loses that detection silently.
-- **A store from a newer Tersio is kept.** The older build skips the re-parse, because rotated transcripts cannot rebuild it.
+- **The plugin runs only while the agent runs.** There is no background service.
+- **Prompt blocks append.** A mode replaces its own block; it cannot rewrite another mode's text.
+- **Headroom compression is best effort.** Some traffic skips the proxy.
+- **CodeGraph covers the languages its upstream package reads.** Tersio adds no language rules.
+- **A mode's cost is paid on every turn.** A saved default is in the prompt from turn one, so the
+  session total grows even when the replies get shorter.
+- **Benchmarks compare one setup at a time.** A different model, agent, or harness is a different
+  experiment, so do not compare results across them.

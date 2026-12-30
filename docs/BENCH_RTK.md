@@ -2,17 +2,19 @@
 
 Protocol: [BENCHMARK.md](./BENCHMARK.md).
 
-- Agent: Pi (Pi-Bolt) 1.5.0
-- Model: `zcode/GLM-5.3-Flash` (GLM-5.3-Flash · ZCode), thinking effort `max`, temperature not reported by the harness
+- Agent: omp 19.9.0
+- Model: `fireworks-nexus/deepseek-v4.1-flash-1214-flex`, thinking effort `max`, temperature not reported by the harness
 - Mode: RTK on
-- Tersio and RTK: Tersio 2.25.16, RTK 1.1.0
-- Repository and commit: `tersio` at `43c5130`
-- Runs (N), date: command output 15 timed runs per fixture, 12 rewrite commands, agentic 2 runs, 2026-11-03
+- Tersio and RTK: Tersio 2.25.31, RTK 1.1.0
+- Repository and commit: `tersio` at `f40ff12`, fixture commit `a6b1017`
+- Runs (N), date: command output 15 timed runs per fixture, 12 rewrite commands (2026-11-03); agentic 3 runs per case, 2026-12-30
 - Sessions: none for command output; one process per agentic run
 
-The command-output surface runs at the rtk binary layer and does not depend on the chat model, so its numbers reproduce across machines. The agentic surface is short of the guide's 5 runs per case: RTK `on` has 2 runs.
+The command-output surface runs at the rtk binary layer and does not depend on the chat model, so its
+numbers carry over from the earlier pass on the same fixtures and filter code. The agentic surface is
+from the 2026-12-30 run.
 
-**Verdict: solid, reproducible savings at the rtk layer — `find` −79.5%, `grep` −10.5%, fidelity green on every run. The agentic surface shows no saving on this fixture (2 runs, straddling 58K-145K tokens); RTK pays off when the agent's commands produce dense output, and this suite's output is short.**
+**Verdict: solid, reproducible savings at the rtk layer — `find` −79.5%, `grep` −10.5%, fidelity green on every run. On the agentic surface RTK costs 15.9% more session tokens at 3/3, because the suite output is short and the rewrite lookup adds work.**
 
 ## Command output
 
@@ -28,15 +30,15 @@ The command-output surface runs at the rtk binary layer and does not depend on t
 
 | Case | Reply median | Total median | Δ Net | Δ% | Wall median | Pass |
 |---|---:|---:|---:|---:|---:|---:|
-| Base (`off`) | 511 | 40176 | 0 | 0% | 135.5s | 5/5 |
-| RTK `on` | 1238 | 101372 | 61196 | 152.3% | 244.0s | 2/2 |
+| Base (`off`) | 791 | 105117 | 0 | 0% | 37.0s | 3/3 |
+| RTK `on` | 851 | 121797 | 16680 | 15.9% | 39.0s | 3/3 |
 
 ## Findings
 
 - Command output: `find` drops 79.5%, `grep` 10.5%, with fidelity green. Verdict: solid, reproducible savings on the two paths Tersio actually filters.
 - `find` saves most of its bytes because the filter folds directories; `grep` saves little because it keeps every match line, as designed.
-- Agentic: no saving is visible. The RTK arm's two runs straddle 57,844 and 144,901 tokens (12 turns against base's 5-7), so its median is an outlier, not a rate. Verdict: unproven on this task; more runs are needed before any claim either way.
-- RTK changes what the model sees, not what it says. A task whose suite output is already short gives the filter nothing to condense.
+- Agentic: RTK costs 15.9% more session tokens and 2 seconds more wall time, at 3/3 on both arms.
+- RTK changes what the model sees, not what it says. This suite's output is short, so the filter has little to condense.
 - The rewrite lookup costs 10.8 ms per Bash call, which is why `MIN_FILTER_BYTES` is 1200: below that, the spawn costs more than the filter saves.
 
 ## Gates

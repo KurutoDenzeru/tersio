@@ -40,6 +40,22 @@ result file that skips a row is incomplete, so two people running this guide pro
 | CodeGraph | `on` | A local code map: symbols, callers, and blast radius. It writes no prompt text, so it is measured on the agentic surface, not on reply tokens. |
 | Combo | `lite`, `balanced`, `max` | Presets. `lite` is lite/lite, `balanced` is full/full, and `max` is ultra/ultra. RTK is on. pstack, Headroom, and CodeGraph stay where you set them. |
 
+### The stacks
+
+pstack, Headroom, and CodeGraph are not part of a Combo preset. Each combination has its own row, so a
+result file that skips one is a hole in the matrix. Every preset has all eight rows:
+
+| Stack | Presets | What it is |
+|---|---|---|
+| Combo | `lite`, `balanced`, `max` | The preset alone. pstack, Headroom, and CodeGraph are off. |
+| Combo + Headroom | \`lite\`, \`balanced\`, \`max\` | The preset with Headroom \`on\`. |
+| Combo + pstack | \`lite\`, \`balanced\`, \`max\` | The preset with pstack \`on\`. |
+| Combo + CodeGraph | \`lite\`, \`balanced\`, \`max\` | The preset with CodeGraph \`on\`. |
+| Combo + Headroom + pstack | \`lite\`, \`balanced\`, \`max\` | The preset with Headroom and pstack \`on\`. |
+| Combo + Headroom + CodeGraph | \`lite\`, \`balanced\`, \`max\` | The preset with Headroom and CodeGraph \`on\`. |
+| Combo + pstack + CodeGraph | \`lite\`, \`balanced\`, \`max\` | The preset with pstack and CodeGraph \`on\`. |
+| Combo + Headroom + pstack + CodeGraph | \`lite\`, \`balanced\`, \`max\` | The full stack: every mode \`on\`. |
+
 There are two ways to turn a mode on, and they are measured separately:
 
 - **Saved default.** The mode is set before the session starts. Its block is in the system prompt from turn one.
@@ -184,41 +200,52 @@ again, so the context and the working tree both go back to their starting state 
 
 ### The agentic runner
 
-`bench/agentic/run.ts` measures the agentic surface: `omp -p` runs on a clone of this repository with one
-bug injected, base and Tersio alternating. Each session is paid, so the plan starts only with `--yes`:
+`bench/agentic/run.ts` measures the agentic surface. It copies this repository, adds one bug, and runs
+`omp -p` on the copy once per arm. Every run spends real quota, so a plan starts only with `--yes`.
 
 ```bash
 bun run bench:agentic --dry-run                      # print the plan, start nothing
-bun run bench:agentic --yes --out /tmp/agentic-run   # 2 warm-ups, then 3 measured pairs
-bun run bench:agentic --aggregate /tmp/agentic-run   # re-print the table from a finished folder, no omp
+bun run bench:agentic --yes --out /tmp/agentic-run   # one warm-up per arm, then 3 measured runs
+bun run bench:agentic --aggregate /tmp/agentic-run   # re-print the table, no omp
 ```
 
-Other flags: `--runs <n>`, `--prompt <text>` and `--max-time <duration>` (per session, default `10m`).
-`--conditions base,tersio,tersio-ultra,tersio-full,tersio-lite,tersio-off,tersio-nohr` picks the arms (default `base,tersio`).
-`tersio-ultra`, `tersio-full`, `tersio-lite` and `tersio-off` run Tersio with Caveman and Ponytail at `ultra`, `full`, `lite` or `off`, and
-`tersio-nohr` runs Tersio with Headroom off, through a `TERSIO_HOME` that holds a copy of
-your settings with the condition's changes and links every other entry of your Tersio home except the usage database, so your real settings stay untouched and CodeGraph and Headroom state match the `tersio` arm. On Windows, the links to files in that home need Developer Mode or an administrator shell (the fixture's `node_modules` and the folder links are junctions and need no privilege). Rounds rotate the order, so `--runs` a multiple of the arm
-count puts every arm in every position equally often.
-By default the output goes to a timestamped folder under `~/.cache/tersio-bench/`. The clone and the condition homes live in `~/.cache/tersio-bench/work-<hash of --out>`, always under that cache folder, never beside a custom `--out`, so two benchmarks with different `--out` never touch each other's fixture; two on the same `--out` are refused. `--conditions` must not repeat an arm.
+An arm is one setup to compare. The default is `base` against `tersio`. `--conditions` picks others:
+`codegraph`, `rtk`, `pstack`, `combo-<preset>`, and the Combo stacks with Headroom (`-hr`), pstack
+(`-ps`), CodeGraph (`-cg`), or all three (`-all`). The preset is `lite`, `balanced`, or `max`.
+`--runs` sets the measured runs per arm, and `--max-time` caps one run.
 
-The base arm is `omp -p --no-extensions --only-mcp=<every server of your mcp.json except tersio>`. The
-tersio arm is `omp -p`. Both run on your live agent directory and login: a copied `agent.db` was signed out
-in testing, so the runner copies nothing. `--out` must name a folder that is empty or does not exist yet; any earlier content, finished or interrupted, is refused. Plugins that omp loads from
-`~/.omp/plugins`, such as the Tersio skills, load in both arms, so
-their prompt cost is not part of the difference. Each run is a fresh `omp -p` process with its own session
-directory. That is not the one-session procedure above, so do not compare these numbers with it.
+Each arm gets a scratch `TERSIO_HOME` that copies your settings and links the rest of your Tersio home,
+so your live settings never change. A Combo arm removes the live per-mode keys, because a stored level
+beats the preset. Before spending quota, the runner reads the arm's `codegraphDefault` back from its
+scratch home and stops when it disagrees.
 
-The fixture is a `git clone --no-hardlinks` of this repository, with `node_modules` symlinked from it.
-Unlike `The fixture repo` above, it runs no `bun install` and no build. The runner removes the `case 3:`
-line of `extensions/shared/rtk-rewrite.ts` and commits that, so HEAD carries the bug. Before any paid
-run, the RTK rewrite test must pass on the unmodified clone and then report exactly one failed test on the bugged one, or the run stops. After each turn, `test/` is checked with a `git diff` against the bug commit plus a list of untracked files, so a test edited and committed by omp, or a new test file, counts as an edited test; a failing git check stops the run. On Windows, omp runs through `cmd.exe`, which cannot take a `"`, `%` or line break in `--prompt` or `--out` (nor `& | < > ^ ( ) !` in an argument without spaces); the runner stops before spending quota when it meets one. Each run first resets the whole clone to that commit with
-`git reset --hard` and `git clean -fd`; ignored files such as `node_modules` and `.codegraph/` stay.
+One run is one `omp -p` process on the bugged copy. The runner resets the copy before each run, so every
+run meets the same bug. It scores a run on three things:
 
-Output goes to `--out`: `results.jsonl`, `summary.md`, and one folder per run (`warm-base`, `base-1`,
-`tersio-1`, ...) with omp's session files, `stdout.txt` and `stderr.txt`. Sub-sessions such as the advisor
-are summed into the spend line and into the `cost` row; the other rows are the main session only. A run whose folder holds no session file is listed on a `Skipped` line instead of stopping the summary, and `omp exited non-zero` counts runs whose `omp` failed. The `target test green` row is the verify
-result after the turn. A red run still counts for turns, time and cost, so check it before you read the
-cost row.
+- The target test passes.
+- No test file was edited.
+- For an arm with CodeGraph on, the map holds every file the run opened.
+
+The output folder holds `results.jsonl`, `summary.md`, and one folder per run. By default it goes to a
+timestamped folder under `~/.cache/tersio-bench/`. `--out` must name a folder that is empty or missing.
+The `cost` row adds advisor sub-sessions; the other rows are the main session only. Each run has its own
+session directory, which is not the one-session procedure above, so do not compare the two.
+
+### The surface runner
+
+`bench/surface/run.ts` measures the prose and code surfaces with the fixed prompts from section 7. It runs
+`omp -p --tools=read` once per turn, with one scratch `TERSIO_HOME` per case.
+
+```bash
+bun run bench:surface --surface prose --runs 5 --yes
+bun run bench:surface --surface code --runs 5 --yes
+bun run bench:surface --aggregate /tmp/surface-run
+```
+
+A case is one mode or preset: `base`, `control`, each Caveman level, each Ponytail level, each Combo
+preset, `pstack`, and Combo plus pstack. Each case runs every prompt of its surface N times. The table
+reports the median reply tokens, the median session tokens, and the gate pass count. Reply tokens count
+the reply only: a harness that reports reasoning separately counts it out.
 
 ## 3. Surfaces
 
@@ -264,6 +291,7 @@ the suite output changes how the agent fixes the bug.
 | **Δ Net** | Session change | Median total session tokens − base median. Negative is a saving. |
 | **Δ Time** | Time change | Median time − base median. |
 | **Quality** | Pass rate | Passing runs out of N. |
+| **Files opened** | Map effect | Distinct files the agent opened with the read tool. |
 
 Reply tokens are the assistant's generated text. A harness that reports thinking tokens as a
 separate number counts them out, and the result file says which it counted.
@@ -511,13 +539,18 @@ Write one file per mode or stack. Do not create a single `BENCHMARK_<AGENT>.md`.
 | [BENCH_COMBO.md](./BENCH_COMBO.md) | Combo `lite`, `balanced`, `max` |
 | [BENCH_COMBO_HEADROOM.md](./BENCH_COMBO_HEADROOM.md) | Combo plus Headroom |
 | [BENCH_COMBO_PSTACK.md](./BENCH_COMBO_PSTACK.md) | Combo plus pstack |
+| [BENCH_COMBO_CODEGRAPH.md](./BENCH_COMBO_CODEGRAPH.md) | Combo plus CodeGraph |
+| [BENCH_COMBO_CODEGRAPH_PSTACK.md](./BENCH_COMBO_CODEGRAPH_PSTACK.md) | Combo plus CodeGraph plus pstack |
+| [BENCH_COMBO_CODEGRAPH_HEADROOM.md](./BENCH_COMBO_CODEGRAPH_HEADROOM.md) | Combo plus Headroom plus CodeGraph |
 | [BENCH_COMBO_ALL.md](./BENCH_COMBO_ALL.md) | 🧩 Combo plus 🍃 Headroom plus 🥔 pstack |
 | [BENCH_CODEGRAPH.md](./BENCH_CODEGRAPH.md) | 🕸️ CodeGraph index on the agentic surface |
 | [BENCH_STACK.md](./BENCH_STACK.md) | 🧩 Combo + 🍃 Headroom + 🥔 pstack + 🕸️ CodeGraph |
 
 `Combo` means the preset only: Caveman, RTK, and Ponytail. pstack, Headroom, and CodeGraph are not
-part of it. The last four files add those layers explicitly: `BENCH_COMBO_ALL.md` is Combo with
-Headroom and pstack, `BENCH_CODEGRAPH.md` measures the map alone, and `BENCH_STACK.md` is every mode
+part of it. The stack files add those layers explicitly: `BENCH_COMBO_CODEGRAPH.md` is Combo with
+CodeGraph, `BENCH_COMBO_CODEGRAPH_PSTACK.md` adds pstack, `BENCH_COMBO_CODEGRAPH_HEADROOM.md` adds
+Headroom, `BENCH_COMBO_ALL.md` is Combo with Headroom and pstack, `BENCH_CODEGRAPH.md` measures the map
+alone, and `BENCH_STACK.md` is every mode
 at once.
 
 Each file starts with the agent and model header. If one file holds more than one agent, repeat the
