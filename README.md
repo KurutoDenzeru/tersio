@@ -90,37 +90,50 @@ npm exec --yes --prefer-online --package=@krtclcdy/tersio@latest -- tersio insta
 
 ## 🧪 Benchmarks
 
-One model, `GLM-5.3-Flash`, five runs per prompt. Method: [docs/BENCHMARK.md](./docs/BENCHMARK.md).
+One model, `fireworks-nexus/deepseek-v4.1-flash-1214-flex`, five runs per prompt on prose and code, three per case on the agentic surface. Method: [docs/BENCHMARK.md](./docs/BENCHMARK.md).
 
 | Case | Reply Δ% | Δ Net | Quality | Agentic Δ% | Wall Δ |
 |---|---:|---:|---:|---:|---:|
-| Base | 0 | 0 | 11/15 | 0 | 0 |
-| Caveman `lite` | -10.9% | +1,044 | 8/15 | — | — |
-| Caveman `full` | -8.4% | +1,182 | 8/15 | — | — |
-| Caveman `ultra` | -15.1% | +612 | 12/15 | — | — |
-| Caveman `megacave-lite` | +8.4% | +817 | 2/15 | — | — |
-| Caveman `megacave-full` | +58.0% | +844 | 0/15 | — | — |
-| Caveman `megacave-ultra` | +46.2% | +789 | 4/15 | — | — |
-| Ponytail `lite` | +20.6% | -70 | 13/15 | — | — |
-| Ponytail `full` | +11.2% | +188 | 12/15 | — | — |
-| Ponytail `ultra` | +28.4% | +302 | 12/15 | — | — |
-| pstack `on` | — | — | 5/5 | +17.9% | -4.3s |
-| RTK `on` | -79.5% find, -10.5% grep | — | 3/3 | +152.3% | +108.5s |
+| Base | 0 | 0 | 10/15 · 14/15 | 0 | 0 |
+| Caveman `lite` | -8.7% | +930 | 11/15 | — | — |
+| Caveman `full` | -4.3% | +1,085 | 10/15 | — | — |
+| Caveman `ultra` | -6.5% | +576 | 10/15 | — | — |
+| Caveman `megacave-lite` | +6.5% | +929 | 5/15 | — | — |
+| Caveman `megacave-full` | +45.7% | +850 | 0/15 | — | — |
+| Caveman `megacave-ultra` | +2.2% | +886 | 4/15 | — | — |
+| Ponytail `lite` | +4.5% | -26,974 | 15/15 | — | — |
+| Ponytail `full` | +4.0% | +9,420 | 13/15 | — | — |
+| Ponytail `ultra` | +13.6% | -14,666 | 15/15 | — | — |
+| pstack `on` | +8.7% | +3,543 | 12/15 | +98.3% | +46.0s |
+| RTK `on` | -79.5% find, -10.5% grep | — | 3/3 | +15.9% | +2.0s |
 | Headroom `on` | -94.9% payload | — | sentinel | — | — |
-| Combo `lite` | -16.0% | +1,743 | 5/15 | -27.8% | -18.8s |
-| Combo `balanced` | -0.8% | +1,882 | 10/15 | -3.1% | +46.1s |
-| Combo `max` | +6.7% | +1,343 | 8/15 | -31.5% | -19.2s |
-| Combo + Headroom `lite` | -13.4% | +1,744 | 9/15 | +10.6% | +103.7s |
-| Combo + Headroom `balanced` | -7.6% | +1,874 | 9/15 | -27.6% | -12.2s |
-| Combo + Headroom `max` | +0.8% | +1,333 | 12/15 | -20.0% | -20.9s |
-| Combo + pstack `lite` | -0.8% | +5,337 | 9/15 | +1.9% | -27.2s |
-| Combo + pstack `balanced` | -7.6% | +5,452 | 6/15 | +45.1% | +6.7s |
-| Combo + pstack `max` | +0.8% | +4,909 | 9/15 | +15.2% | -22.0s |
-| Combo + all `lite` | -3.4% | +5,334 | 9/15 | +20.3% | -13.9s |
-| Combo + all `balanced` | -13.4% | +5,445 | 8/15 | +5.7% | +2.9s |
-| Combo + all `max` | -12.6% | +4,896 | 10/15 | -16.6% | -25.1s |
+| CodeGraph `on` | — | — | 3/3 | -0.4% | -3.0s |
+| Combo `lite` | +2.2% | +1,084 | 11/15 | +11.9% | 0.0s |
+| Combo `balanced` | +6.5% | +1,264 | 12/15 | +25.1% | -5.0s |
+| Combo `max` | -13.0% | +725 | 10/15 | +7.3% | -6.0s |
+| Combo + Headroom `lite` | +2.2% | +1,084 | 11/15 | +8.0% | -2.0s |
+| Combo + Headroom `balanced` | +6.5% | +1,264 | 12/15 | +28.6% | -4.0s |
+| Combo + Headroom `max` | -13.0% | +725 | 10/15 | +19.4% | -5.0s |
+| Combo + pstack `lite` | -2.2% | +4,703 | 9/15 | +51.7% | +6.0s |
+| Combo + pstack `balanced` | +2.2% | +4,872 | 9/15 | +53.2% | +19.0s |
+| Combo + pstack `max` | -8.7% | +4,319 | 10/15 | +48.0% | -6.0s |
+| Combo + CodeGraph `lite` | +2.2% | +1,084 | 11/15 | +30.8% | +21.0s |
+| Combo + CodeGraph `balanced` | +6.5% | +1,264 | 12/15 | +11.1% | -5.0s |
+| Combo + CodeGraph `max` | -13.0% | +725 | 10/15 | +38.0% | 0.0s |
+| Combo + Headroom + pstack `lite` | -2.2% | +4,703 | 9/15 | +54.8% | +7.0s |
+| Combo + Headroom + pstack `balanced` | +2.2% | +4,872 | 9/15 | +55.6% | +4.0s |
+| Combo + Headroom + pstack `max` | -8.7% | +4,319 | 10/15 | +73.7% | -8.0s |
+| Combo + Headroom + CodeGraph `lite` | +2.2% | +1,084 | 11/15 | +19.5% | +1.0s |
+| Combo + Headroom + CodeGraph `balanced` | +6.5% | +1,264 | 12/15 | +7.4% | -11.0s |
+| Combo + Headroom + CodeGraph `max` | -13.0% | +725 | 10/15 | +41.2% | +11.0s |
+| Combo + pstack + CodeGraph `lite` | -2.2% | +4,703 | 9/15 | +60.1% | 0.0s |
+| Combo + pstack + CodeGraph `balanced` | +2.2% | +4,872 | 9/15 | +34.7% | -6.0s |
+| Combo + pstack + CodeGraph `max` | -8.7% | +4,319 | 10/15 | +72.0% | +5.0s |
+| Combo + all `lite` | -2.2% | +4,703 | 9/15 | +49.7% | -4.0s |
+| Combo + all `balanced` | +2.2% | +4,872 | 9/15 | +35.7% | -4.0s |
+| Combo + all `max` | -8.7% | +4,319 | 10/15 | +31.2% | -1.0s |
 
-Base: 119 reply tokens, 1,616 total, 11 of 15. Agentic base: 40,176 tokens at 135.5s (pstack, RTK) and 70,784 at 150.3s (combo stacks). Agentic rows rest on 1 to 5 runs, so read them as smoke tests; no bill savings are claimed. Per-mode files: [Caveman](./docs/BENCH_CAVEMAN.md), [Ponytail](./docs/BENCH_PONYTAIL.md), [pstack](./docs/BENCH_PSTACK.md), [RTK](./docs/BENCH_RTK.md), [Headroom](./docs/BENCH_HEADROOM.md), [Combo](./docs/BENCH_COMBO.md), [Combo + Headroom](./docs/BENCH_COMBO_HEADROOM.md), [Combo + pstack](./docs/BENCH_COMBO_PSTACK.md), [Combo + all](./docs/BENCH_COMBO_ALL.md).
+Base: 46 reply tokens, 9,223 total, 10 of 15 on prose; 772 reply tokens, 124,616 total, 14 of 15 on code; 105,117 tokens at 37.0s on the agentic fixture (3 runs). Agentic rows rest on 3 runs, so read them as smoke tests; no bill savings are claimed. `CodeGraph` was on in every agentic run and `codegraph_explore` was called in 0 of them. Per-mode files: [Caveman](./docs/BENCH_CAVEMAN.md), [Ponytail](./docs/BENCH_PONYTAIL.md), [pstack](./docs/BENCH_PSTACK.md), [RTK](./docs/BENCH_RTK.md), [Headroom](./docs/BENCH_HEADROOM.md), [CodeGraph](./docs/BENCH_CODEGRAPH.md), [Combo](./docs/BENCH_COMBO.md), [Combo + Headroom](./docs/BENCH_COMBO_HEADROOM.md), [Combo + pstack](./docs/BENCH_COMBO_PSTACK.md), [Combo + CodeGraph](./docs/BENCH_COMBO_CODEGRAPH.md), [Combo + Headroom + pstack](./docs/BENCH_COMBO_ALL.md), [Combo + Headroom + CodeGraph](./docs/BENCH_COMBO_CODEGRAPH_HEADROOM.md), [Combo + pstack + CodeGraph](./docs/BENCH_COMBO_CODEGRAPH_PSTACK.md), [Stack](./docs/BENCH_STACK.md).
 
 ## 🔌 MCP
 

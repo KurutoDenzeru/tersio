@@ -2,40 +2,39 @@
 
 Protocol: [BENCHMARK.md](./BENCHMARK.md).
 
-- Agent: Pi (Pi-Bolt) 1.5.0
-- Model: `zcode/GLM-5.3-Flash` (GLM-5.3-Flash · ZCode), thinking effort `max`, temperature not reported by the harness. GLM reports no separate reasoning figure, so reply tokens are the full `output` figure.
-- Repository and commit: `tersio` at `43c5130`
-- Runs (N), date: 5 runs per prompt, 15 per case, interleaved by round, 2026-11-03
+- Agent: omp 19.9.0
+- Model: `fireworks-nexus/deepseek-v4.1-flash-1214-flex`, thinking effort `max`, temperature not reported by the harness. The harness reports reasoning separately, so reply tokens count it out.
+- Repository and commit: `tersio` at `f40ff12`
+- Runs (N), date: 5 runs per prompt, 15 per case, 2026-12-30
 - Sessions: one process per turn, empty context
 - Path: saved default, written per condition into a scratch `TERSIO_HOME`
 - Mode: Caveman, all six levels
-- Tersio and Caveman: Tersio 2.25.16, Caveman pin v4.0.1
+- Tersio and Caveman: Tersio 2.25.31, Caveman pin v4.0.1
 
-**Verdict: `ultra` is the only level that both saves reply tokens (−15.1%) and raises quality (12/15); its session cost is the lowest of the six (+612). `lite` and `full` match base quality but cost more per turn than they save. All three `megacave` levels fail the prose gate, so they publish no saving.**
+**Verdict: `lite` is the only level that saves reply tokens (−8.7%) and raises quality (11/15 against base 10/15). Every level costs more session tokens than it saves, because the rule body rides in every turn's prompt. All three `megacave` levels fall below base quality, so they publish no saving.**
 
-A probe confirmed each level's body lands in the system prompt before any measured run. Prose ran with `--no-tools`, and pi's `packages` list was emptied for the run, so the standalone Ponytail package could not leak into the base case. The base case itself misses the `reus` group on P1 and the `scan` group on P2, so per the guide those gate misses measure the gate, not the mode.
+The base case misses the `reus` group on P1 and the `concurren`/`wait` group on P2, so per the guide those gate misses measure the gate, not the mode.
 
 ## Prose
 
 | Case | Reply median | Δ Tokens | Δ% | Total median | Δ Net | Quality |
 |---|---:|---:|---:|---:|---:|---:|
-| Base (`off`) | 119 | 0 | 0% | 1616 | 0 | 8/15 |
-| Control (`Answer concisely.`) | 109 | -10 | -8.4% | 1613 | -3 | 7/15 |
-| Caveman `lite` | 106 | -13 | -10.9% | 2660 | 1044 | 8/15 |
-| Caveman `full` | 109 | -10 | -8.4% | 2798 | 1182 | 8/15 |
-| Caveman `ultra` | 101 | -18 | -15.1% | 2228 | 612 | 12/15 |
-| Caveman `megacave-lite` | 129 | 10 | 8.4% | 2433 | 817 | 2/15 |
-| Caveman `megacave-full` | 188 | 69 | 58.0% | 2460 | 844 | 0/15 |
-| Caveman `megacave-ultra` | 174 | 55 | 46.2% | 2405 | 789 | 4/15 |
+| Base (`off`) | 46 | 0 | 0% | 9223 | 0 | 10/15 |
+| Control (`Answer concisely.`) | 46 | 0 | 0% | 9127 | -96 | 7/15 |
+| Caveman `lite` | 42 | -4 | -8.7% | 10153 | 930 | 11/15 |
+| Caveman `full` | 44 | -2 | -4.3% | 10308 | 1085 | 10/15 |
+| Caveman `ultra` | 43 | -3 | -6.5% | 9799 | 576 | 10/15 |
+| Caveman `megacave-lite` | 49 | 3 | 6.5% | 10152 | 929 | 5/15 |
+| Caveman `megacave-full` | 67 | 21 | 45.7% | 10073 | 850 | 0/15 |
+| Caveman `megacave-ultra` | 47 | 1 | 2.2% | 10109 | 886 | 4/15 |
 
 ## Findings
 
-- `ultra` is the strongest case: reply tokens −15.1%, quality 12/15, the only level above base quality, and Δ Net +612 is the smallest session cost of the six levels. Verdict: a small reply saving at a modest fixed prompt cost.
-- `lite` and `full` match base quality exactly (8/15) and cut reply tokens 10.9% and 8.4%, but their bodies cost more per turn than the replies save. Verdict: no session saving.
-- Per-prompt comparison: `ultra` fixes P2 (5/5 against base 3/5) while holding P3 at 5/5, so its quality gain is on P2, not noise spread evenly.
-- All three `megacave` levels fall below base quality (2, 0, and 4 of 15). Per the guide's rule, no saving is published for them: `megacave-full` also raises reply tokens 58%.
-- The control prompt saves 8.4% on its own. Caveman `lite` and `full` beat it by only a few points on replies, so most of their raw delta is the short-answer instruction, not the mode.
-- Every level's Δ Net is positive: the rule body rides in every turn's prompt. Caveman changes replies, not session cost, on a model that answers briefly already.
+- `lite` saves 8.7% of reply tokens and raises quality to 11/15 against base 10/15.
+- `full` and `ultra` match base quality at 10/15 with smaller reply savings.
+- Every level has a positive Δ Net: the rule body costs more per turn than the shorter reply saves.
+- The control prompt saves nothing on replies here (46 against 46) and lowers quality to 7/15.
+- All three `megacave` levels fall below base quality (5, 0, and 4 of 15), so they publish no saving.
 
 ## Gates
 

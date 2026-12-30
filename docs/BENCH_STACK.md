@@ -1,59 +1,50 @@
 # Tersio benchmark: 🧩 Combo + 🍃 Headroom + 🥔 pstack + 🕸️ CodeGraph
 
-Protocol: [BENCHMARK.md](./BENCHMARK.md). This is the full stack: every mode Tersio ships, on.
+Protocol: [BENCHMARK.md](./BENCHMARK.md). Stack: Combo plus Headroom `on`, pstack `on`, and CodeGraph `on`.
 
-- Agent: <name and version>
-- Model: `<provider/model>`, thinking effort `<level>`, temperature not reported by the harness
+- Agent: omp 19.9.0
+- Model: `fireworks-nexus/deepseek-v4.1-flash-1214-flex`, thinking effort `max`, temperature not reported by the harness
 - Mode or stack: Combo `lite`, `balanced`, `max`, each with Headroom `on`, pstack `on`, and CodeGraph `on`
-- CodeGraph index: bundle `<version>`, sync mode `<mode>`, built from the fixture commit
-- Tersio, RTK, Ponytail, Caveman: <versions>
-- Caveman release <version> and pstack pin <commit>: the upstream bodies this run measured
-- Repository and commit: <repo> at <commit>
-- Runs (N), date: prose 5 runs per prompt (15 per case); agentic 5 per case, <date>
-- Sessions: one for the whole benchmark, the context cleared between runs
+- CodeGraph index: bundle 1.6.7, sync mode `manual`, built from the fixture commit
+- Tersio: 2.25.31
+- Repository and commit: `tersio` at `f40ff12`, fixture commit `a6b1017`
+- Runs (N), date: prose 5 runs per prompt (15 per case); agentic 3 per case, 2026-12-30
+- Sessions: one process per run, the fixture reset before each run
 - Path: saved default, written per condition into a scratch `TERSIO_HOME`
-- Headroom: <proxy mode>, JSONL path `<path>`, upstream `<url>`
+
+The scratch home removes the live per-mode keys and sets `comboDefault`, plus the layers this stack names. A probe confirmed the preset blocks land in the system prompt. Three agentic runs per case is short of the guide's five.
 
 ## Prose
 
-Caveman shapes the reply and the other three cost prompt or transport overhead, so this table shows
-whether the short replies still pay for the stack.
+pstack writes prompt text, so these rows are the Combo plus pstack rows.
 
 | Case | Reply median | Δ Tokens | Δ% | Total median | Δ Net | Quality |
 |---|---:|---:|---:|---:|---:|---:|
-| Base (`off`) | ___ | 0 | 0% | ___ | 0 | ___/15 |
-| Combo `lite` + all | ___ | ___ | ___% | ___ | ___ | ___/15 |
-| Combo `balanced` + all | ___ | ___ | ___% | ___ | ___ | ___/15 |
-| Combo `max` + all | ___ | ___ | ___% | ___ | ___ | ___/15 |
+| Base (`off`) | 46 | 0 | 0% | 9223 | 0 | 10/15 |
+| Combo `lite` + stack | 45 | -1 | -2.2% | 13926 | 4703 | 9/15 |
+| Combo `balanced` + stack | 47 | 1 | +2.2% | 14095 | 4872 | 9/15 |
+| Combo `max` + stack | 42 | -4 | -8.7% | 13542 | 4319 | 10/15 |
 
 ## Agentic
 
-The gate is the suite: pass, and no test file edited. The CodeGraph file count rides in the note.
-
 | Case | Reply median | Total median | Δ Net | Δ% | Wall median | Pass |
 |---|---:|---:|---:|---:|---:|---:|
-| Base (`off`) | ___ | ___ | 0 | 0% | ___ | ___/5 |
-| Combo `lite` + all | ___ | ___ | ___ | ___% | ___ | ___/5 |
-| Combo `balanced` + all | ___ | ___ | ___ | ___% | ___ | ___/5 |
-| Combo `max` + all | ___ | ___ | ___ | ___% | ___ | ___/5 |
+| Base (`off`) | 791 | 105117 | 0 | 0% | 37.0s | 3/3 |
+| Combo `lite` + stack | 711 | 157410 | 52293 | +49.7% | 33.0s | 3/3 |
+| Combo `balanced` + stack | 774 | 142599 | 37482 | +35.7% | 33.0s | 3/3 |
+| Combo `max` + stack | 798 | 137951 | 32834 | +31.2% | 36.0s | 3/3 |
 
-Files opened, base: ___ · full stack: ___
+## Files opened
 
-## Compression
+| Case | Files opened | Indexed | Uncovered |
+|---|---:|---:|---:|
+| Base (`off`) | 2 | n/a | n/a |
+| Combo `lite` + stack | 2 | 2 | 0 |
+| Combo `balanced` + stack | 2 | 2 | 0 |
+| Combo `max` + stack | 2 | 2 | 0 |
 
-Headroom's own record, from section 9 of the protocol.
-
-| Measure | Value |
-|---|---|
-| `tokens_before` | ___ |
-| `tokens_after` | ___ |
-| `tokens_saved` | ___ |
-| Saved share | ___% |
-| `transforms_applied` | ___ |
-| Sentinel survived | ___ (pass or fail) |
-| `request_id` | ___ |
+No run edited a test file, and every run finished with the target test green.
 
 ## Verdict
 
-<One sentence for prose and one for the agentic surface: the deltas, the pass rate, the file count,
-and the one condition that decided it. Name the fixture commit and the Headroom `request_id`.>
+Verdict: the full stack costs +49.7%, +35.7% and +31.2% session tokens, all 3/3, 2 files opened, fixture `a6b1017`.
