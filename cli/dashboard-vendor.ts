@@ -11,7 +11,7 @@ export interface VendorRouteCtx {
   json: (res: Pick<http.ServerResponse, 'writeHead' | 'end'>, code: number, body: unknown) => void;
   bodyOf: (req: http.IncomingMessage) => Promise<Record<string, unknown>>;
   spawnTokenfoldInstall: () => boolean;
-  isVendorTool: (tool: string) => tool is 'tokenfold';
+  isVendorTool: (tool: string) => tool is 'tokenfold' | 'codegraph' | 'ponytail';
 }
 
 /** True when the route was answered. */
@@ -25,6 +25,30 @@ export async function handleVendorRoutes(
     const tool = String(body.tool ?? '');
     if (!ctx.isVendorTool(tool)) {
       ctx.json(res, 400, { ok: false, error: 'unknown tool' });
+      return true;
+    }
+    if (tool === 'codegraph') {
+      try {
+        const { installCodeGraphBundle } = await import('../extensions/codegraph/install.ts');
+        const { linkCodeGraphCli } = await import('./codegraph-bundle.ts');
+        const version = await installCodeGraphBundle();
+        await linkCodeGraphCli();
+        recordActivity('agent', `CodeGraph ${version} installed`);
+        ctx.json(res, 200, { ok: true, detail: `CodeGraph ${version} installed` });
+      } catch (error) {
+        ctx.json(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+      return true;
+    }
+    if (tool === 'ponytail') {
+      try {
+        const { updatePonytail } = await import('./update.ts');
+        const version = await updatePonytail();
+        recordActivity('agent', `Ponytail ${version} installed`);
+        ctx.json(res, 200, { ok: true, detail: `Ponytail ${version} installed` });
+      } catch (error) {
+        ctx.json(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
       return true;
     }
     if (tool === 'tokenfold') {

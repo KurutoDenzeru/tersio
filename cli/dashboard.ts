@@ -365,8 +365,8 @@ interface HostJob {
 const hostJobs = new Map<string, HostJob>();
 
 /** The third-party binary Tersio installs and removes; rtk manages its own, so anything else is a bad request. */
-export function isVendorTool(tool: string): tool is 'tokenfold' {
-  return tool === 'tokenfold';
+export function isVendorTool(tool: string): tool is 'tokenfold' | 'codegraph' | 'ponytail' {
+  return tool === 'tokenfold' || tool === 'codegraph' || tool === 'ponytail';
 }
 
 /** The one Tokenfold install job, so the Tools page can poll until the binary appears or the pip run fails. */

@@ -18,7 +18,7 @@ export const CONDITIONS = [
   'tersio-nocg',
   'codegraph',
   'rtk',
-  'pstack',
+  'tokenfold',
   ...COMBO_ARMS,
   'tersio-ultra',
   'tersio-full',

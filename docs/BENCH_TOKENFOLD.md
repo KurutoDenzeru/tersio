@@ -7,9 +7,9 @@ Protocol: [BENCHMARK.md](./BENCHMARK.md), section 9.
 - Tokenfold: 0.7.0 (bundled Rust binary, no Python runtime)
 - Proxy: loopback `127.0.0.1:8787`, default `balanced` preset, `o200k_base` estimator
 - Repository and commit: `tersio` at `756819d`
-- Runs (N), date: one fixed payload per row, 2026-12-30
+- Runs (N), date: one fixed payload per row; agentic 1 run per case, 2026-12-30
 
-**Verdict: Tokenfold removes 64.2% of a repeated log and 26.2% of a 300-row JSON array. A 200-line free-form log saves 0.04%, so it compresses repeated structure, not prose.**
+**Verdict: Tokenfold removes 64.2% of a repeated log and 26.2% of a 300-row JSON array. A 200-line free-form log saves 0.04%, so it compresses repeated structure, not prose. On the agentic fixture one run per arm cost 38.5% more session tokens at 1/1 pass on both arms, so the agentic arm is a smoke test, not a rate.**
 
 ## Compression
 
@@ -28,6 +28,7 @@ Measured with `tokenfold compress` on fixed payloads, tokens from its own receip
 - Free-form log lines with unique text shrink almost nothing (0.04%): there is no repeated structure to fold.
 - Compression is lossless by default, so every value survives.
 - Tokenfold is a bundled Rust binary, so no Python runtime is installed.
+- On the agentic fixture, one run per arm cost 38.5% more session tokens at 1/1 on both arms. One run cannot rank the arms.
 
 ## Gates
 

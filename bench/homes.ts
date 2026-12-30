@@ -18,7 +18,7 @@ export const ALL_OFF: HomeChanges = {
   rtkDefault: false,
   ponytailDefault: 'off',
   pstackDefault: 'off',
-  headroomDefault: 'off',
+  tokenfoldDefault: 'off',
   codegraphDefault: 'off',
 };
 
@@ -32,7 +32,7 @@ export function presetChanges(level: string, layers: readonly string[]): HomeCha
     rtkDefault: null,
     comboDefault: level,
     pstackDefault: layers.includes('ps') ? 'on' : 'off',
-    headroomDefault: layers.includes('hr') ? 'on' : 'off',
+    tokenfoldDefault: layers.includes('hr') ? 'on' : 'off',
     codegraphDefault: cg ? 'on' : 'off',
     // The map is built once from the fixture commit, so no run may resync it.
     ...(cg ? { codegraphSync: 'manual' } : {}),

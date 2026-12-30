@@ -592,6 +592,24 @@ export function ModeDrawer({
               </p>
             ) : null}
             <ButtonGroup className="w-full">
+              {updateRow?.stale ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={checkingUpdate}
+                  onClick={async () => {
+                    await fetch("/api/vendor/update", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ tool: node }),
+                    })
+                    await checkUpdate()
+                  }}
+                  className="w-full gap-1.5 border-accent/40 text-accent"
+                >
+                  Update
+                </Button>
+              ) : null}
               <Button
                 size="sm"
                 variant="outline"

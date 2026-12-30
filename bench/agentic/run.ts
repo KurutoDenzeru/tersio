@@ -143,7 +143,7 @@ const CONDITION_DEFAULTS: Partial<Record<Condition, HomeChanges>> = {
   codegraph: { ...ALL_OFF, codegraphDefault: 'on', codegraphSync: 'manual' },
   'tersio-nocg': { codegraphDefault: 'off' },
   rtk: { ...ALL_OFF, rtkDefault: true },
-  pstack: { ...ALL_OFF, pstackDefault: 'on' },
+  tokenfold: { ...ALL_OFF, tokenfoldDefault: 'on' },
   'combo-lite': presetChanges('lite', []),
   'combo-lite-hr': presetChanges('lite', ['hr']),
   'combo-lite-ps': presetChanges('lite', ['ps']),
