@@ -84,6 +84,7 @@
     "test": "vitest run",
     "bench": "vitest bench",
     "bench:agentic": "bun bench/agentic/run.ts",
+    "bench:surface": "bun bench/surface/run.ts",
     "dev": "bun tersio.ts dashboard --watch"
   },
   "dependencies": {

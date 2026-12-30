@@ -1,8 +1,38 @@
 // Pure helpers for the agentic A/B benchmark: omp session JSONL in, per-run metrics and a Markdown table out. No I/O.
 import { isRecord } from '../../extensions/shared/utils.ts';
 
-export const CONDITIONS = ['base', 'tersio', 'tersio-ultra', 'tersio-full', 'tersio-lite', 'tersio-off', 'tersio-nohr'] as const;
-/** base: omp without Tersio. tersio: the live setup. tersio-ultra / tersio-full / tersio-lite / tersio-off: the same with Caveman and Ponytail at ultra / full / lite / off; tersio-nohr: with Headroom off. */
+const COMBO_ARMS = ['lite', 'balanced', 'max'].flatMap((preset) => [
+  `combo-${preset}`,
+  `combo-${preset}-hr`,
+  `combo-${preset}-ps`,
+  `combo-${preset}-cg`,
+  `combo-${preset}-hr-ps`,
+  `combo-${preset}-hr-cg`,
+  `combo-${preset}-ps-cg`,
+  `combo-${preset}-all`,
+]);
+
+export const CONDITIONS = [
+  'base',
+  'tersio',
+  'tersio-nocg',
+  'codegraph',
+  'rtk',
+  'pstack',
+  ...COMBO_ARMS,
+  'tersio-ultra',
+  'tersio-full',
+  'tersio-lite',
+  'tersio-off',
+  'tersio-nohr',
+] as const;
+/**
+ * base: omp without Tersio. tersio: the live setup. tersio-nocg: the same with CodeGraph off.
+ * codegraph: every mode off except CodeGraph. rtk: every mode off except RTK. pstack: every mode off except pstack.
+ * combo-<preset>[-hr][-ps][-cg]: a Combo preset with Headroom (hr), pstack (ps) and CodeGraph (cg) added;
+ * -all is all three, and the plain arm is the preset alone.
+ * tersio-ultra / tersio-full / tersio-lite / tersio-off: Caveman and Ponytail at ultra / full / lite / off; tersio-nohr: with Headroom off.
+ */
 export type Condition = (typeof CONDITIONS)[number];
 
 /** One results.jsonl line, the shape run.sh appends; the aggregate reads the same records. */
@@ -12,6 +42,8 @@ export interface RunRecord {
   secs: number;
   pass: 'pass' | 'fail';
   testsEdited: 0 | 1;
+  /** Opened files the CodeGraph index does not hold; null when the run had no CodeGraph index to check against. */
+  uncovered: number | null;
   /** omp's exit status; null when a signal ended it. */
   exit: number | null;
 }
@@ -29,6 +61,10 @@ export interface SessionMetrics {
   toolCalls: number;
   bashCalls: number;
   toolChars: number;
+  /** Distinct files the agent opened with the read tool. */
+  filesOpened: number;
+  /** Calls to the CodeGraph explore tool, the one tool CodeGraph exposes by default. */
+  codegraphExplores: number;
 }
 
 /** A measured run: its record, its main session, and what its advisor sub-sessions cost. */
@@ -82,13 +118,26 @@ const METRICS: Metric[] = [
   { name: 'tool calls', value: (run) => run.toolCalls, format: count },
   { name: 'bash calls', value: (run) => run.bashCalls, format: count },
   { name: 'tool output chars', value: (run) => run.toolChars, format: count },
+  { name: 'files opened', value: (run) => run.filesOpened, format: count },
+  { name: 'codegraph explore calls', value: (run) => run.codegraphExplores, format: count },
 ];
 
 const TALLIES: Tally[] = [
   { name: 'target test green', hit: (run) => run.pass === 'pass' },
   { name: 'runs that edited a test file', hit: (run) => run.testsEdited === 1 },
   { name: 'omp exited non-zero', hit: (run) => run.exit !== 0 },
+  { name: 'runs with an uncovered file', hit: (run) => (run.uncovered ?? 0) > 0 },
+  { name: 'runs that called codegraph_explore', hit: (run) => run.codegraphExplores > 0 },
 ];
+
+/** The file a read tool call opened, or null when the entry is not a read call with a path. */
+function readPath(entry: Record<string, unknown>): string | null {
+  if (entry.type !== 'custom' || entry.customType !== 'tool_execution_start' || !isRecord(entry.data)) return null;
+  if (entry.data.toolName !== 'read' || !isRecord(entry.data.args)) return null;
+  const file = entry.data.args.path;
+  // A read may name line ranges ("path:30-80", "path:1-60,114-131") or a raw read ("path:raw"); all are the same file.
+  return typeof file === 'string' ? file.replace(/(:(?:\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*|raw))+$/, '') : null;
+}
 
 /** Sums one omp session. A line that does not parse is skipped: omp killed at max time leaves a truncated last one. */
 export function parseSession(jsonl: string): SessionMetrics {
@@ -104,7 +153,10 @@ export function parseSession(jsonl: string): SessionMetrics {
     toolCalls: 0,
     bashCalls: 0,
     toolChars: 0,
+    filesOpened: 0,
+    codegraphExplores: 0,
   };
+  const opened = new Set<string>();
   for (const line of jsonl.split('\n')) {
     const entry = parseLine(line);
     if (!entry) continue;
@@ -116,11 +168,33 @@ export function parseSession(jsonl: string): SessionMetrics {
     ) {
       metrics.bashCalls += 1;
     }
+    if (
+      entry.type === 'custom' &&
+      entry.customType === 'tool_execution_start' &&
+      isRecord(entry.data) &&
+      entry.data.toolName === 'codegraph_explore'
+    ) {
+      metrics.codegraphExplores += 1;
+    }
+    const file = readPath(entry);
+    if (file !== null) opened.add(file);
     if (entry.type !== 'message' || !isRecord(entry.message)) continue;
     if (entry.message.role === 'assistant') addAssistant(metrics, entry.message);
     if (entry.message.role === 'toolResult') addToolResult(metrics, entry.message);
   }
+  metrics.filesOpened = opened.size;
   return metrics;
+}
+
+/** Distinct files the agent opened with the read tool, in the order the session recorded them. */
+export function openedFiles(jsonl: string): string[] {
+  const opened = new Set<string>();
+  for (const line of jsonl.split('\n')) {
+    const entry = parseLine(line);
+    const file = entry ? readPath(entry) : null;
+    if (file !== null) opened.add(file);
+  }
+  return [...opened];
 }
 
 function addAssistant(metrics: SessionMetrics, message: Record<string, unknown>): void {
@@ -163,6 +237,7 @@ function isRunRecord(value: unknown): value is RunRecord {
     typeof value.secs === 'number' &&
     (value.pass === 'pass' || value.pass === 'fail') &&
     (value.testsEdited === 0 || value.testsEdited === 1) &&
+    (value.uncovered === null || typeof value.uncovered === 'number') &&
     (typeof value.exit === 'number' || value.exit === null)
   );
 }
@@ -173,7 +248,12 @@ export function parseRecords(text: string): RunRecord[] {
     .split('\n')
     .filter((line) => line.trim() !== '')
     .map((line) => {
-      const value: unknown = JSON.parse(line);
+      let value: unknown;
+      try {
+        value = JSON.parse(line);
+      } catch {
+        throw new Error(`results.jsonl: not a run record: ${line}`);
+      }
       if (!isRunRecord(value)) throw new Error(`results.jsonl: not a run record: ${line}`);
       return value;
     });

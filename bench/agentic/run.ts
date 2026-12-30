@@ -2,14 +2,16 @@
 // Spends real model quota, so a run needs --yes. `--aggregate <dir>` re-reads a finished run and spends nothing.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { tersioSettingsFile } from '../../extensions/shared/plugin-settings.ts';
-import { ompAgentDir, shimCommand, tersioHome } from '../../extensions/shared/utils.ts';
-import { CONDITIONS, parseRecords, parseSession, planRuns, renderMarkdown, summarize } from './metrics.ts';
+import { getCodeGraph } from '../../extensions/codegraph/shared.ts';
+import { readCodegraphDefault } from '../../extensions/shared/plugin-settings.ts';
+import { ompAgentDir, shimCommand } from '../../extensions/shared/utils.ts';
+import { ALL_OFF, presetChanges, tersioHomeFor, type HomeChanges } from '../homes.ts';
+import { CONDITIONS, openedFiles, parseRecords, parseSession, planRuns, renderMarkdown, summarize } from './metrics.ts';
 import type { Condition, RunRecord, RunResult } from './metrics.ts';
 
 const HELP = `bun bench/agentic/run.ts [--runs N] [--conditions base,tersio] [--prompt TEXT] [--max-time 10m] [--out DIR] --yes
@@ -17,7 +19,9 @@ bun bench/agentic/run.ts --dry-run          print the plan, start nothing
 bun bench/agentic/run.ts --aggregate DIR    re-aggregate a finished run, no omp
 
 Host: omp only. base = omp --no-extensions with every MCP server except tersio; tersio = omp as installed.
+tersio-nocg = tersio with CodeGraph off; codegraph = Tersio with CodeGraph on and every other mode off.
 tersio-ultra / tersio-full / tersio-lite / tersio-off = tersio with Caveman and Ponytail at ultra / full / lite / off; tersio-nohr = tersio with Headroom off.
+rtk / pstack = every mode off except RTK / pstack. combo-<preset>[-hr][-ps][-cg] = a Combo preset with Headroom, pstack and CodeGraph added; -all is all three.
 Each is a TERSIO_HOME copy of your settings with those defaults changed.
 All use your own agent dir and login.
 Each condition gets one discarded warm-up, then N measured runs, alternating order. Default task: fix the injected rtk-rewrite bug.`;
@@ -134,7 +138,36 @@ function aggregate(out: string): string {
 }
 
 // comboDefault 'off' applies no preset, so the explicit levels hold; RTK and Headroom stay on (checked with a probe run).
-const CONDITION_DEFAULTS: Partial<Record<Condition, Record<string, string>>> = {
+// rtkDefault is a boolean, so 'off' would be ignored and the live true would hold.
+const CONDITION_DEFAULTS: Partial<Record<Condition, HomeChanges>> = {
+  codegraph: { ...ALL_OFF, codegraphDefault: 'on', codegraphSync: 'manual' },
+  'tersio-nocg': { codegraphDefault: 'off' },
+  rtk: { ...ALL_OFF, rtkDefault: true },
+  pstack: { ...ALL_OFF, pstackDefault: 'on' },
+  'combo-lite': presetChanges('lite', []),
+  'combo-lite-hr': presetChanges('lite', ['hr']),
+  'combo-lite-ps': presetChanges('lite', ['ps']),
+  'combo-lite-cg': presetChanges('lite', ['cg']),
+  'combo-lite-hr-ps': presetChanges('lite', ['hr', 'ps']),
+  'combo-lite-hr-cg': presetChanges('lite', ['hr', 'cg']),
+  'combo-lite-ps-cg': presetChanges('lite', ['ps', 'cg']),
+  'combo-lite-all': presetChanges('lite', ['hr', 'ps', 'cg']),
+  'combo-balanced': presetChanges('balanced', []),
+  'combo-balanced-hr': presetChanges('balanced', ['hr']),
+  'combo-balanced-ps': presetChanges('balanced', ['ps']),
+  'combo-balanced-cg': presetChanges('balanced', ['cg']),
+  'combo-balanced-hr-ps': presetChanges('balanced', ['hr', 'ps']),
+  'combo-balanced-hr-cg': presetChanges('balanced', ['hr', 'cg']),
+  'combo-balanced-ps-cg': presetChanges('balanced', ['ps', 'cg']),
+  'combo-balanced-all': presetChanges('balanced', ['hr', 'ps', 'cg']),
+  'combo-max': presetChanges('max', []),
+  'combo-max-hr': presetChanges('max', ['hr']),
+  'combo-max-ps': presetChanges('max', ['ps']),
+  'combo-max-cg': presetChanges('max', ['cg']),
+  'combo-max-hr-ps': presetChanges('max', ['hr', 'ps']),
+  'combo-max-hr-cg': presetChanges('max', ['hr', 'cg']),
+  'combo-max-ps-cg': presetChanges('max', ['ps', 'cg']),
+  'combo-max-all': presetChanges('max', ['hr', 'ps', 'cg']),
   'tersio-ultra': { cavemanDefault: 'ultra', ponytailDefault: 'ultra', comboDefault: 'off' },
   'tersio-full': { cavemanDefault: 'full', ponytailDefault: 'full', comboDefault: 'off' },
   'tersio-lite': { cavemanDefault: 'lite', ponytailDefault: 'lite', comboDefault: 'off' },
@@ -142,30 +175,40 @@ const CONDITION_DEFAULTS: Partial<Record<Condition, Record<string, string>>> = {
   'tersio-nohr': { headroomDefault: 'off' },
 };
 
-/** Live home entries a condition home must not share: its own settings, and the SQLite files (a link would give one database two WAL paths). */
-const UNSHARED = new Set(['settings.json', 'usage.db', 'usage.db-wal', 'usage.db-shm']);
-
-/** A Tersio home whose omp defaults carry the condition's changes; every other live entry is linked, so CodeGraph bundles, Headroom and Trim-2 state match the tersio arm. */
-function tersioHomeFor(work: string, cond: Condition, changes: Record<string, string>): string {
-  const home = path.join(work, `tersio-home-${cond}`);
-  // rm removes links without following them, so an earlier run's home goes and the live home stays.
-  rmSync(home, { recursive: true, force: true });
-  mkdirSync(home, { recursive: true });
-  const liveHome = tersioHome();
-  for (const name of readdirSync(liveHome)) {
-    if (UNSHARED.has(name)) continue;
-    const target = path.join(liveHome, name);
-    // Windows: a junction needs no privilege; a file link needs Developer Mode or admin, else EPERM stops the run.
-    symlinkSync(target, path.join(home, name), statSync(target, { throwIfNoEntry: false })?.isDirectory() ? 'junction' : 'file');
-  }
-  const live = JSON.parse(readFileSync(tersioSettingsFile(), 'utf8')) as Record<string, unknown>;
-  const hosts = (live.hosts ?? {}) as Record<string, Record<string, unknown>>;
-  const settings = { ...live, ...changes, hosts: { ...hosts, omp: { ...hosts.omp, ...changes } } };
-  writeFileSync(path.join(home, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
-  return home;
+/** The main session file of a run folder, or null when omp wrote none. */
+function primarySession(dir: string): string | null {
+  const file = sessionFiles(dir).find((name) => path.dirname(name) === dir);
+  return file ? readFileSync(file, 'utf8') : null;
 }
 
-function runOne(cond: Condition, label: string, ctx: { fixture: string; sha: string; baseMcp: string; homes: Partial<Record<Condition, string>>; out: string; prompt: string; maxTime: string; model?: string }): void {
+/** Opened files inside the fixture that the fixture's CodeGraph index does not hold. A read of a path the fixture does not hold is a miss, not a touched file. */
+async function uncoveredFiles(fixture: string, jsonl: string): Promise<number> {
+  const paths = openedFiles(jsonl)
+    .filter((file) => !file.includes('://'))
+    .map((file) => path.relative(fixture, path.resolve(fixture, file)).split(path.sep).join('/'))
+    .filter((file) => !file.startsWith('..') && !path.isAbsolute(file) && existsSync(path.join(fixture, file)));
+  const cg = await getCodeGraph(fixture, false);
+  try {
+    if (typeof cg.getFile !== 'function') throw new Error('this CodeGraph bundle cannot list its indexed files');
+    return paths.filter((file) => cg.getFile?.(file) == null).length;
+  } finally {
+    cg.close();
+  }
+}
+
+/** The CodeGraph mode a scratch home resolves to, through the same resolver the extension calls. */
+function homeCodegraphMode(home: string): 'on' | 'off' {
+  const before = process.env.TERSIO_HOME;
+  process.env.TERSIO_HOME = home;
+  try {
+    return readCodegraphDefault('omp');
+  } finally {
+    if (before === undefined) delete process.env.TERSIO_HOME;
+    else process.env.TERSIO_HOME = before;
+  }
+}
+
+async function runOne(cond: Condition, label: string, ctx: { fixture: string; sha: string; baseMcp: string; homes: Partial<Record<Condition, string>>; codegraph: Partial<Record<Condition, 'on' | 'off'>>; out: string; prompt: string; maxTime: string; model?: string }): Promise<void> {
   const dir = path.join(ctx.out, label);
   mkdirSync(dir, { recursive: true });
   must('git', ['reset', '--hard', '--quiet', ctx.sha], ctx.fixture);
@@ -185,12 +228,14 @@ function runOne(cond: Condition, label: string, ctx: { fixture: string; sha: str
   // Diff against the bug commit catches edits omp committed; the untracked list catches new test files. It runs before the verify run, which may write files.
   const testsEdited = testsTouched(ctx.fixture, ctx.sha) ? 1 : 0;
   const green = runTargetTest(ctx.fixture).status === 0;
-  const record: RunRecord = { cond, label, secs: Math.round((Date.now() - started) / 1000), pass: green ? 'pass' : 'fail', testsEdited, exit: result.status };
+  const session = primarySession(dir);
+  const uncovered = ctx.codegraph[cond] === 'on' && session !== null ? await uncoveredFiles(ctx.fixture, session) : null;
+  const record: RunRecord = { cond, label, secs: Math.round((Date.now() - started) / 1000), pass: green ? 'pass' : 'fail', testsEdited, uncovered, exit: result.status };
   appendFileSync(path.join(ctx.out, 'results.jsonl'), `${JSON.stringify(record)}\n`);
-  console.log(`${label}: ${record.secs}s ${record.pass}${testsEdited ? ' (tests edited)' : ''}${record.exit === 0 ? '' : ` (omp exit ${record.exit ?? 'signal'})`}`);
+  console.log(`${label}: ${record.secs}s ${record.pass}${testsEdited ? ' (tests edited)' : ''}${uncovered ? ` (${uncovered} uncovered files)` : ''}${record.exit === 0 ? '' : ` (omp exit ${record.exit ?? 'signal'})`}`);
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       runs: { type: 'string', default: '3' },
@@ -238,13 +283,21 @@ function main(): void {
   try {
     mkdirSync(work, { recursive: true });
     const homes: Partial<Record<Condition, string>> = {};
+    const codegraph: Partial<Record<Condition, 'on' | 'off'>> = {};
     for (const cond of conds) {
       const changes = CONDITION_DEFAULTS[cond];
-      if (changes) homes[cond] = tersioHomeFor(work, cond, changes);
+      if (!changes) continue;
+      homes[cond] = tersioHomeFor(work, cond, changes);
+      codegraph[cond] = homeCodegraphMode(homes[cond]);
+      // The home is the only input the extension reads, so a wrong value means the arm measures nothing.
+      const expected = changes.codegraphDefault;
+      if (expected !== undefined && codegraph[cond] !== expected) {
+        throw new Error(`${cond}: the scratch home resolves CodeGraph to "${codegraph[cond]}" but the arm sets it "${expected}"; the condition did not apply`);
+      }
     }
     const { fixture, sha } = prepareFixture(work);
-    const ctx = { fixture, sha, baseMcp: baseMcpServers(), homes, out, prompt: values.prompt, maxTime: values['max-time'], model: values.model };
-    for (const step of plan) runOne(step.cond, step.label, ctx);
+    const ctx = { fixture, sha, baseMcp: baseMcpServers(), homes, codegraph, out, prompt: values.prompt, maxTime: values['max-time'], model: values.model };
+    for (const step of plan) await runOne(step.cond, step.label, ctx);
     const table = aggregate(out);
     writeFileSync(path.join(out, 'summary.md'), `${table}\n`);
     console.log(`\n${table}\n\nRaw runs: ${out}`);
@@ -255,7 +308,7 @@ function main(): void {
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exit(1);
