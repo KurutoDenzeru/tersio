@@ -21,6 +21,17 @@ Measured with `tokenfold compress` on fixed payloads, tokens from its own receip
 | JSON array, 300 rows | 12602 | 9303 | 3299 | 26.2% | `balanced` | n/a |
 | Free-form log, 200 lines | 7406 | 7403 | 3 | 0.04% | `balanced` | n/a |
 
+## Agentic
+
+One run per arm on the agentic fixture, model `kiro/claude-haiku-4.5`.
+
+| Case | Reply median | Total median | Δ Net | Δ% | Wall median | Pass |
+|---|---:|---:|---:|---:|---:|---:|
+| Base (`off`) | 1424 | 119206 | 0 | 0% | 33.0s | 1/1 |
+| Tokenfold `on` | 2031 | 165074 | 45868 | 38.5% | 41.0s | 1/1 |
+
+Files opened: base 3, Tokenfold 4. No run edited a test file.
+
 ## Findings
 
 - Repeated log lines shrink 64.2%: the template engine stores the shared labels once and keeps every value.
