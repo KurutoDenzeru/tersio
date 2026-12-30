@@ -49,7 +49,8 @@ describe('the codegraph mode reaches every host that answers it', () => {
       caveman: 'off',
       rtk: false,
       ponytail: 'off',
-      tokenfold: 'off',
+      pstack: 'off',
+      headroom: 'off',
       codegraph: readCodegraphDefault('dsh'),
     };
     expect(formatModeLine(modes)).toContain('codegraph=on');

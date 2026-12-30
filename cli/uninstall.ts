@@ -61,27 +61,27 @@ import {
 import {tersioSettingsFile, updateSettings} from '../extensions/shared/plugin-settings.ts';
 import {removeTersioMcp, tersioMcpConfigState} from '../extensions/shared/mcp-config.ts';
 import {
-    tokenfoldRoutedHosts,
+    headroomRoutedHosts,
     isNativeRouteHost,
     NATIVE_ROUTE_HOSTS,
     removeNativeRoute,
-    unwrapClaudeTokenfold,
-    unwrapCodexTokenfold,
-} from '../extensions/shared/tokenfold-routes.ts';
+    unwrapClaudeHeadroom,
+    unwrapCodexHeadroom,
+} from '../extensions/shared/headroom-routes.ts';
 import {
-    configReferencesTokenfoldProxy,
-    tokenfoldProxyPort,
+    configReferencesHeadroomProxy,
+    headroomProxyPort,
     ompProfileModelsFiles,
     opencodeConfigFiles,
     restoreOmpGateway,
-} from '../extensions/shared/tokenfold-proxy.ts';
-import {readTokenfoldRoute} from '../extensions/shared/tokenfold-routing.ts';
+} from '../extensions/shared/headroom-proxy.ts';
+import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
 import {editOpencodePlugins} from './opencode-config.ts';
 import {
-    tokenfoldRuntimeUp,
-    inspectTokenfoldProxyPids,
-    withTokenfoldRuntimeLock,
-} from '../extensions/shared/tokenfold-runtime.ts';
+    headroomRuntimeUp,
+    inspectHeadroomProxyPids,
+    withHeadroomRuntimeLock,
+} from '../extensions/shared/headroom-runtime.ts';
 
 interface UninstallOptions {
   yes?: boolean;
@@ -99,7 +99,8 @@ export const SHIPPED_TREE_DIRS = [
   'codegraph',
   'combo',
   'commands',
-  'tokenfold',
+  'headroom',
+  'pstack',
   'rtk',
   'shared',
   'timing',
@@ -202,7 +203,7 @@ async function removePiLayer(
     closeRL();
     return false;
   }
-  await restoreTokenfoldRoute(targetHost, shouldDryRun);
+  await restoreHeadroomRoute(targetHost, shouldDryRun);
   if (host.declared) await piRemove(`npm:${PACKAGE_NAME}`, shouldDryRun, bin);
   if (shouldRemovePonytail) {
     await piRemove(`npm:${PONYTAIL_PKG}`, shouldDryRun, bin);
@@ -301,43 +302,43 @@ async function removeUninstallTarget(target: string, shouldDryRun: boolean, recu
   }
 }
 
-/** Undo one agent's route before its tree leaves: Tokenfold's writer for two hosts, Tersio's for the rest. */
-async function restoreTokenfoldRoute(host: HostId, shouldDryRun: boolean): Promise<void> {
-  if (!hostCap(host)?.tokenfold) return;
+/** Undo one agent's route before its tree leaves: Headroom's writer for two hosts, Tersio's for the rest. */
+async function restoreHeadroomRoute(host: HostId, shouldDryRun: boolean): Promise<void> {
+  if (!hostCap(host)?.headroom) return;
   if (host === 'codex') {
     if (shouldDryRun) {
-      sayTagged('  [dry-run] would run: tokenfold unwrap codex --no-stop-proxy');
+      sayTagged('  [dry-run] would run: headroom unwrap codex --no-stop-proxy');
       return;
     }
-    const restored = await unwrapCodexTokenfold();
-    if (restored.ok) sayTagged(`  [rm] Tokenfold: ${restored.detail}`);
+    const restored = await unwrapCodexHeadroom();
+    if (restored.ok) sayTagged(`  [rm] Headroom: ${restored.detail}`);
     return;
   }
   if (host === 'claude') {
     if (shouldDryRun) {
-      sayTagged('  [dry-run] would run: tokenfold unwrap claude');
+      sayTagged('  [dry-run] would run: headroom unwrap claude');
       return;
     }
-    const restored = await unwrapClaudeTokenfold();
-    if (restored.ok) sayTagged(`  [rm] Tokenfold: ${restored.detail}`);
+    const restored = await unwrapClaudeHeadroom();
+    if (restored.ok) sayTagged(`  [rm] Headroom: ${restored.detail}`);
     return;
   }
   if (isNativeRouteHost(host)) {
     if (shouldDryRun) return;
     const restored = removeNativeRoute(host);
-    if (restored.ok) sayTagged(`  [rm] Tokenfold endpoint: ${restored.detail}`);
+    if (restored.ok) sayTagged(`  [rm] Headroom endpoint: ${restored.detail}`);
     return;
   }
   if (shouldDryRun) {
     sayTagged(`  [dry-run] would put ${host}'s endpoint back`);
     return;
   }
-  // Tersio wrote every endpoint it routes, so Tersio puts it back; tokenfold is not asked.
-  if (restoreOmpGateway()) sayTagged(`  [rm] Tokenfold endpoint: ${host}`);
+  // Tersio wrote every endpoint it routes, so Tersio puts it back; headroom is not asked.
+  if (restoreOmpGateway()) sayTagged(`  [rm] Headroom endpoint: ${host}`);
 }
 
 /** Uninstall also checks inactive provider entries and every dsh profile. */
-async function referencedTokenfoldHosts(): Promise<string[]> {
+async function referencedHeadroomHosts(): Promise<string[]> {
   const openDirs = new Set([opencodeConfigDir(), path.join(homeDir(), '.config', 'opencode')]);
   const openFiles = [...openDirs].flatMap((dir) =>
     ['config.json', 'opencode.json', 'opencode.jsonc'].map((name) => path.join(dir, name)),
@@ -363,11 +364,11 @@ async function referencedTokenfoldHosts(): Promise<string[]> {
     }
     files.push(['dsh', dshFiles]);
   }
-  const hosts = new Set(tokenfoldRoutedHosts());
+  const hosts = new Set(headroomRoutedHosts());
   for (const [host, paths] of files) {
     for (const file of paths) {
       try {
-        if (configReferencesTokenfoldProxy(await fs.readFile(file, 'utf8'))) hosts.add(host);
+        if (configReferencesHeadroomProxy(await fs.readFile(file, 'utf8'))) hosts.add(host);
       } catch (error) {
         if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')))
           throw error;
@@ -377,21 +378,21 @@ async function referencedTokenfoldHosts(): Promise<string[]> {
   return [...hosts];
 }
 
-/** Removes the user's own Tokenfold install with whichever package manager installed it. */
-export async function removeTokenfoldBinary(shouldDryRun: boolean): Promise<boolean> {
+/** Removes the user's own Headroom install with whichever package manager installed it. */
+export async function removeHeadroomBinary(shouldDryRun: boolean): Promise<boolean> {
   const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
   dirs.push(path.join(HOME, '.local', 'bin'));
   const viaUv = dirs.some((dir) => existsSync(path.join(dir, 'uv')));
   const cmd = viaUv ? 'uv' : 'pip3';
-  const cmdArgs = viaUv ? ['tool', 'uninstall', 'tokenfold-ai'] : ['uninstall', '-y', 'tokenfold-ai'];
+  const cmdArgs = viaUv ? ['tool', 'uninstall', 'headroom-ai'] : ['uninstall', '-y', 'headroom-ai'];
   if (shouldDryRun) {
     sayTagged(`  [dry-run] would run: ${cmd} ${cmdArgs.join(' ')}`);
     return true;
   }
-  const result = await withTokenfoldRuntimeLock(async () => {
-    const proxies = inspectTokenfoldProxyPids();
-    if (proxies === null || proxies.length > 0 || (await tokenfoldRuntimeUp())) {
-      sayTagged('  [warn] Tokenfold kept: a proxy is running or cannot be inspected safely');
+  const result = await withHeadroomRuntimeLock(async () => {
+    const proxies = inspectHeadroomProxyPids();
+    if (proxies === null || proxies.length > 0 || (await headroomRuntimeUp())) {
+      sayTagged('  [warn] Headroom kept: a proxy is running or cannot be inspected safely');
       return false;
     }
     // Put every endpoint back before the proxy leaves: a removed binary behind a routed agent strands it.
@@ -403,52 +404,52 @@ export async function removeTokenfoldBinary(shouldDryRun: boolean): Promise<bool
       return false;
     }
     for (const file of files) {
-      if (restoreOmpGateway(tokenfoldProxyPort(), file)) sayTagged(`  [rm] Tokenfold endpoint: ${file}`);
+      if (restoreOmpGateway(headroomProxyPort(), file)) sayTagged(`  [rm] Headroom endpoint: ${file}`);
     }
     for (const [host, restore] of [
-      ['codex', unwrapCodexTokenfold],
-      ['claude', unwrapClaudeTokenfold],
+      ['codex', unwrapCodexHeadroom],
+      ['claude', unwrapClaudeHeadroom],
     ] as const) {
-      if (!readTokenfoldRoute(host).routed) continue;
+      if (!readHeadroomRoute(host).routed) continue;
       const restored = await restore().catch((error: unknown) => ({
         ok: false,
         detail: error instanceof Error ? error.message : String(error),
       }));
       if (!restored.ok) {
-        sayTagged(`  [warn] Tokenfold ${host} route could not be restored: ${restored.detail}`);
+        sayTagged(`  [warn] Headroom ${host} route could not be restored: ${restored.detail}`);
         return false;
       }
-      sayTagged(`  [rm] Tokenfold: ${host}`);
+      sayTagged(`  [rm] Headroom: ${host}`);
     }
     for (const target of NATIVE_ROUTE_HOSTS) {
       const restored = removeNativeRoute(target);
       if (!restored.ok) {
-        sayTagged(`  [warn] Tokenfold endpoint: ${restored.detail}`);
+        sayTagged(`  [warn] Headroom endpoint: ${restored.detail}`);
         return false;
       }
-      sayTagged(`  [rm] Tokenfold endpoint: ${restored.detail}`);
+      sayTagged(`  [rm] Headroom endpoint: ${restored.detail}`);
     }
     let remaining: string[];
     try {
-      remaining = await referencedTokenfoldHosts();
+      remaining = await referencedHeadroomHosts();
     } catch (error) {
-      sayTagged(`  [warn] Tokenfold kept: routes could not be inspected: ${(error as Error).message}`);
+      sayTagged(`  [warn] Headroom kept: routes could not be inspected: ${(error as Error).message}`);
       return false;
     }
     if (remaining.length > 0) {
-      sayTagged(`  [warn] Tokenfold kept: routes remain or could not be inspected for ${remaining.join(', ')}`);
+      sayTagged(`  [warn] Headroom kept: routes remain or could not be inspected for ${remaining.join(', ')}`);
       return false;
     }
     try {
       await execP(cmd, cmdArgs, { timeout: 300_000 });
-      sayTagged('  [rm] Tokenfold binary uninstalled');
+      sayTagged('  [rm] Headroom binary uninstalled');
       return true;
     } catch {
-      sayTagged('  [warn] Tokenfold binary uninstall failed — remove it by hand if it stays');
+      sayTagged('  [warn] Headroom binary uninstall failed — remove it by hand if it stays');
       return false;
     }
   });
-  if (result === undefined) sayTagged('  [warn] Tokenfold kept: another operation is starting or removing it');
+  if (result === undefined) sayTagged('  [warn] Headroom kept: another operation is starting or removing it');
   return result ?? false;
 }
 
@@ -465,7 +466,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
   const allHosts = detectHosts();
   const installed = allHosts.filter((entry) => entry.installed);
   let hosts: HostId[];
-  let shouldRemoveTokenfoldBinary = false;
+  let shouldRemoveHeadroomBinary = false;
   if (options.host) {
     hosts = [options.host];
   } else if (tty() && !confirmed) {
@@ -480,7 +481,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
             },
           ]
         : []),
-      { value: 'tokenfold', label: 'Tokenfold binary', hint: 'uninstalls tokenfold-ai through uv or pip' },
+      { value: 'headroom', label: 'Headroom binary', hint: 'uninstalls headroom-ai through uv or pip' },
     ];
     const pick = await askInteractiveChoice('What should Tersio remove?', targets, targets[0].value);
     if (pick.status !== 'selected') {
@@ -488,7 +489,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
       return false;
     }
     hosts = [];
-    if (pick.value === 'tokenfold') shouldRemoveTokenfoldBinary = true;
+    if (pick.value === 'headroom') shouldRemoveHeadroomBinary = true;
     if (pick.value === 'agents' && installed.length > 0) {
       const agentPick = await askInteractiveChoice(
         'Which agent?',
@@ -501,7 +502,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
       );
       if (agentPick.status === 'selected') hosts = [agentPick.value as HostId];
     }
-    if (hosts.length === 0 && !shouldRemoveTokenfoldBinary) {
+    if (hosts.length === 0 && !shouldRemoveHeadroomBinary) {
       console.log('Nothing selected.');
       closeRL();
       return false;
@@ -514,13 +515,13 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
       process.exit(1);
     }
   }
-  // The Tokenfold binary picked without an agent gets its own confirmation and removal; with a host the host's dialog already lists it.
-  if (shouldRemoveTokenfoldBinary) {
-    if (!confirmed && !(await confirmDestructive('Remove the Tokenfold binary?'))) {
+  // The Headroom binary picked without an agent gets its own confirmation and removal; with a host the host's dialog already lists it.
+  if (shouldRemoveHeadroomBinary) {
+    if (!confirmed && !(await confirmDestructive('Remove the Headroom binary?'))) {
       closeRL();
       return false;
     }
-    if (!(await removeTokenfoldBinary(shouldDryRun))) {
+    if (!(await removeHeadroomBinary(shouldDryRun))) {
       closeRL();
       return false;
     }
@@ -578,7 +579,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
         results.push(false);
         continue;
       }
-      await restoreTokenfoldRoute(host, shouldDryRun);
+      await restoreHeadroomRoute(host, shouldDryRun);
       const mcpState = shouldDryRun ? false : tersioMcpConfigState('opencode');
       if (mcpState === null || (mcpState && !removeTersioMcp('opencode'))) {
         sayTagged('  [warn] OpenCode MCP entry could not be removed');
@@ -634,7 +635,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
         results.push(false);
         continue;
       }
-      await restoreTokenfoldRoute(host, shouldDryRun);
+      await restoreHeadroomRoute(host, shouldDryRun);
       if (shouldDryRun) {
         sayTagged(
           `  [dry-run] would run: ${runner.join(' ')} plugin --profile <${profiles.join(',') || 'none'}> remove @krtclcdy/tersio`,
@@ -674,7 +675,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
         results.push(false);
         continue;
       }
-      await restoreTokenfoldRoute(host, shouldDryRun);
+      await restoreHeadroomRoute(host, shouldDryRun);
       const codex = resolveCodexBinary();
       if (shouldDryRun) {
         sayTagged(`  [dry-run] would run: codex plugin remove ${CODEX_PLUGIN_ID}`);
@@ -725,7 +726,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
         results.push(false);
         continue;
       }
-      await restoreTokenfoldRoute(host, shouldDryRun);
+      await restoreHeadroomRoute(host, shouldDryRun);
       const claude = resolveHostBinary('claude');
       if (shouldDryRun) {
         sayTagged(`  [dry-run] would run: claude plugin uninstall ${CLAUDE_PLUGIN_ID}`);
@@ -786,7 +787,7 @@ async function runUninstall(options: UninstallOptions = {}): Promise<boolean> {
       results.push(false);
       continue;
     }
-    await restoreTokenfoldRoute(host, shouldDryRun);
+    await restoreHeadroomRoute(host, shouldDryRun);
 
     // Remove extension directories (independent paths, so concurrently).
     await Promise.all(targets.map((t) => removeUninstallTarget(t, shouldDryRun)));

@@ -6,6 +6,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import cavemanSessionExtension from '../../extensions/caveman/index.ts';
 import comboToggleExtension, {ponytailFallback} from '../../extensions/combo/index.ts';
+import pstackSessionExtension from '../../extensions/pstack/index.ts';
 import ponytailExtension from '../../extensions/ponytail/pi-extension/index.ts';
 import {
     deriveLevel,
@@ -130,66 +131,6 @@ async function caveman(entries: SessionEntry[], arg: string): Promise<string[]> 
   const { pi, ctx } = harness(entries);
   await pi.commands.get('caveman')!(arg, ctx);
   return ctx.notifications;
-}
-
-type pstackCommandHandler = (args: string, ctx: ExtensionCtx) => Promise<void>;
-type pstackEventHandler = (event: never, ctx?: ExtensionCtx) => Promise<unknown>;
-
-interface pstackTestPi {
-  commands: Map<string, pstackCommandHandler>;
-  handlers: Map<string, pstackEventHandler>;
-  zod: unknown;
-  setLabel(): void;
-  registerCommand(name: string, config: { handler: pstackCommandHandler }): void;
-  on(event: string, handler: pstackEventHandler): void;
-  appendEntry(customType: string, data: Record<string, unknown>): void;
-}
-
-function instantiate(factory: (pi: ExtensionApi) => void, entries: SessionEntry[] = []): pstackTestPi {
-  const commands = new Map<string, pstackCommandHandler>();
-  const handlers = new Map<string, pstackEventHandler>();
-  const pi: pstackTestPi = {
-    commands,
-    handlers,
-    // Present `zod` marks this as the OMP host, so the adapter treats `systemPrompt` as an array.
-    zod: { z: { object: (shape: unknown) => shape } },
-    setLabel() {},
-    registerCommand(name, config) {
-      commands.set(name, config.handler);
-    },
-    on(event, handler) {
-      handlers.set(event, handler);
-    },
-    appendEntry(customType, data) {
-      entries.push({ type: 'custom', customType, data });
-    },
-  };
-  factory(pi as unknown as ExtensionApi);
-  return pi;
-}
-
-interface Harness {
-  statuses: string[];
-  notices: string[];
-  ctx: ExtensionCtx;
-}
-
-function context(entries: SessionEntry[] = []): Harness {
-  const statuses: string[] = [];
-  const notices: string[] = [];
-  const ctx = {
-    hasUI: true,
-    sessionManager: { getBranch: () => entries },
-    ui: {
-      notify: (message: string) => {
-        notices.push(message);
-      },
-      setStatus: (_name: string, value?: string) => {
-        if (value !== undefined) statuses.push(value);
-      },
-    },
-  } as unknown as ExtensionCtx;
-  return { statuses, notices, ctx };
 }
 
 test('bare /caveman and /caveman on enable full', async () => {
@@ -765,42 +706,215 @@ test('Pi Ponytail follows mode changes written to the current session', async ()
   expect(sections.ponytail).toContain('PONYTAIL MODE ACTIVE — level: ultra');
 });
 
-// The preset contract: a combo preset owns caveman, RTK and Ponytail.
+// The pstack rigor mode. Opt-in: no combo preset turns it on, and /pstack controls it on its own.
+const BODY = readFileSync(
+  path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'extensions', 'pstack', 'rule.md'),
+  'utf8',
+);
+
+type pstackCommandHandler = (args: string, ctx: ExtensionCtx) => Promise<void>;
+type pstackEventHandler = (event: never, ctx?: ExtensionCtx) => Promise<unknown>;
+
+interface pstackTestPi {
+  commands: Map<string, pstackCommandHandler>;
+  handlers: Map<string, pstackEventHandler>;
+  zod: unknown;
+  setLabel(): void;
+  registerCommand(name: string, config: { handler: pstackCommandHandler }): void;
+  on(event: string, handler: pstackEventHandler): void;
+  appendEntry(customType: string, data: Record<string, unknown>): void;
+}
+
+function instantiate(factory: (pi: ExtensionApi) => void, entries: SessionEntry[] = []): pstackTestPi {
+  const commands = new Map<string, pstackCommandHandler>();
+  const handlers = new Map<string, pstackEventHandler>();
+  const pi: pstackTestPi = {
+    commands,
+    handlers,
+    // Present `zod` marks this as the OMP host, so the adapter treats `systemPrompt` as an array.
+    zod: { z: { object: (shape: unknown) => shape } },
+    setLabel() {},
+    registerCommand(name, config) {
+      commands.set(name, config.handler);
+    },
+    on(event, handler) {
+      handlers.set(event, handler);
+    },
+    appendEntry(customType, data) {
+      entries.push({ type: 'custom', customType, data });
+    },
+  };
+  factory(pi as unknown as ExtensionApi);
+  return pi;
+}
+
+interface Harness {
+  statuses: string[];
+  notices: string[];
+  ctx: ExtensionCtx;
+}
+
+function context(entries: SessionEntry[] = []): Harness {
+  const statuses: string[] = [];
+  const notices: string[] = [];
+  const ctx = {
+    hasUI: true,
+    sessionManager: { getBranch: () => entries },
+    ui: {
+      notify: (message: string) => {
+        notices.push(message);
+      },
+      setStatus: (_name: string, value?: string) => {
+        if (value !== undefined) statuses.push(value);
+      },
+    },
+  } as unknown as ExtensionCtx;
+  return { statuses, notices, ctx };
+}
+
+async function pstackInject(pi: pstackTestPi, ctx: ExtensionCtx): Promise<string> {
+  const event = { systemPrompt: ['BASE'] };
+  const result = (await pi.handlers.get('before_agent_start')!(event as never, ctx)) as
+    | { systemPrompt?: string[] }
+    | undefined;
+  return (result?.systemPrompt ?? event.systemPrompt).join('\n');
+}
+
+test('/pstack on reaches the prompt body and the footer names the mode', async () => {
+  resetSharedComboState();
+  const entries: SessionEntry[] = [];
+  const pi = instantiate(pstackSessionExtension, entries);
+  const { statuses, ctx } = context(entries);
+
+  await pi.commands.get('pstack')!('on', ctx);
+
+  expect(statuses.at(-1)).toBe(
+    '🧩 CUSTOM | 🪨 caveman:OFF | 🗜️ rtk:OFF | 🍃 headroom:OFF | 🧠 ponytail:OFF | 🥔 pstack:ON | 🕸️ codegraph:OFF',
+  );
+  expect(await pstackInject(pi, ctx)).toContain(BODY);
+});
+
+test('/pstack off clears the footer and stops injecting', async () => {
+  resetSharedComboState();
+  const entries: SessionEntry[] = [];
+  const pi = instantiate(pstackSessionExtension, entries);
+  const { statuses, ctx } = context(entries);
+
+  await pi.commands.get('pstack')!('on', ctx);
+  await pi.commands.get('pstack')!('off', ctx);
+
+  expect(statuses.at(-1)).toBe('🧩 OFF');
+  expect(await pstackInject(pi, ctx)).not.toContain(BODY);
+});
+
+test('a worker inherits pstack once and stops after the parent turns it off', async () => {
+  await withHome(async (home) => {
+    mkdirSync(path.join(home, '.tersio'), { recursive: true });
+    writeFileSync(path.join(home, '.tersio', 'settings.json'), JSON.stringify({ comboSetupComplete: true }), 'utf8');
+    resetSharedComboState();
+    const parentEntries: SessionEntry[] = [];
+    const parent = instantiate(pstackSessionExtension, parentEntries);
+    const parentCtx = context(parentEntries).ctx;
+    await parent.commands.get('pstack')!('on', parentCtx);
+
+    const workerEntries: SessionEntry[] = [];
+    const worker = instantiate(pstackSessionExtension, workerEntries);
+    const workerCtx = { ...context(workerEntries).ctx, hasUI: false };
+    await worker.handlers.get('session_start')!({} as never, workerCtx);
+    const prompt = [OMP_SUBAGENT_MARKER];
+    const injected = (await worker.handlers.get('before_agent_start')!(
+      { systemPrompt: prompt } as never,
+      workerCtx,
+    )) as { systemPrompt: string[] } | undefined;
+
+    expect(injected?.systemPrompt[0]).toBe(OMP_SUBAGENT_MARKER);
+    expect(injected?.systemPrompt.join('\n').match(/pstack mode active for this session\./g)).toHaveLength(1);
+    expect(injected?.systemPrompt.join('\n')).toContain(BODY);
+    expect(
+      await worker.handlers.get('before_agent_start')!({ systemPrompt: injected?.systemPrompt } as never, workerCtx),
+    ).toBeUndefined();
+
+    await parent.commands.get('pstack')!('off', parentCtx);
+    expect(
+      await worker.handlers.get('before_agent_start')!({ systemPrompt: prompt } as never, workerCtx),
+    ).toBeUndefined();
+  });
+});
+
+test('an unknown pstack level warns and leaves the mode alone', async () => {
+  resetSharedComboState();
+  const entries: SessionEntry[] = [];
+  const pi = instantiate(pstackSessionExtension, entries);
+  const { notices, ctx } = context(entries);
+
+  await pi.commands.get('pstack')!('loud', ctx);
+
+  expect(notices.at(-1)).toBe('Usage: /pstack [on|off|status]');
+  expect(getSharedComboState().pstack).toBe('off');
+});
+
+test('a stored pstack entry restores the mode on a new session', async () => {
+  resetSharedComboState();
+  const entries: SessionEntry[] = [{ type: 'custom', customType: 'pstack-mode', data: { mode: 'on' } }];
+  const pi = instantiate(pstackSessionExtension, entries);
+
+  await pi.handlers.get('session_start')!({} as never, context(entries).ctx);
+
+  expect(getSharedComboState().pstack).toBe('on');
+});
+
+// The preset contract: a combo preset owns caveman, RTK and Ponytail, and leaves pstack opt-in.
 test('a combo preset leaves pstack where it was, so the level still matches its modes', async () => {
   resetSharedComboState();
   const entries: SessionEntry[] = [];
   const combo = instantiate(comboToggleExtension, entries);
   const { statuses, ctx } = context(entries);
 
-  expect(getSharedComboState().tokenfold).toBe('off');
+  expect(getSharedComboState().pstack).toBe('off');
   await combo.commands.get('combo')!('balanced', ctx);
 
-  expect(getSharedComboState().tokenfold).toBe('off');
+  expect(getSharedComboState().pstack).toBe('off');
   expect(statuses.at(-1)).toBe(
-    '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:FULL | 🕸️ codegraph:OFF',
+    '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:FULL | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
 });
 
+test('a combo preset keeps a pstack the session already had', async () => {
+  resetSharedComboState();
+  const entries: SessionEntry[] = [];
+  const combo = instantiate(comboToggleExtension, entries);
+  const pstack = instantiate(pstackSessionExtension, entries);
+  const { statuses, ctx } = context(entries);
+
+  await pstack.commands.get('pstack')!('on', ctx);
+  await combo.commands.get('combo')!('lite', ctx);
+
+  expect(getSharedComboState().pstack).toBe('on');
+  expect(getSharedComboState().level).toBe('lite');
+  expect(statuses.at(-1)).toBe(
+    '🧩 LITE | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:LITE | 🥔 pstack:ON | 🕸️ codegraph:OFF',
+  );
+});
 
 test.each([
   {
-    name: 'global max',
-    settings: { comboSetupComplete: true, comboDefault: 'max', },
+    name: 'global max with independent pstack',
+    settings: { comboSetupComplete: true, comboDefault: 'max', pstackDefault: 'on' },
     expected:
-      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:ON',
+      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:ON | 🕸️ codegraph:ON',
   },
   {
-    name: 'host max with Tokenfold over global lite',
+    name: 'host max with independent Headroom over global lite',
     settings: {
       comboSetupComplete: true,
       comboDefault: 'lite',
       cavemanDefault: 'lite',
       rtkDefault: true,
       ponytailDefault: 'lite',
-      hosts: { omp: { comboDefault: 'max', tokenfoldDefault: 'on' } },
+      hosts: { omp: { comboDefault: 'max', headroomDefault: 'on' } },
     },
     expected:
-      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:ON | 🧠 ponytail:ULTRA | 🕸️ codegraph:ON',
+      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:ON | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:ON',
   },
 ])('$name restores the preset and independent modes', async ({ settings, expected }) => {
   await withHome(async (home) => {
@@ -870,7 +984,7 @@ test('a host section feeds the combo defaults this host starts from', async () =
     await handlers.get('session_start')!({}, ctx);
     // omp reads its own section: max, not the shared lite.
     expect(statuses.get('tersio')).toBe(
-      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:ON',
+      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:ON',
     );
   });
 });
@@ -900,26 +1014,26 @@ test('a host-scoped mode override restores without shared per-mode defaults', as
 
 test('deriveLevel maps every preset back to its level, including balanced', () => {
   expect(
-    deriveLevel({ caveman: 'off', rtk: 'off', ponytail: 'off', tokenfold: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'off', rtk: 'off', ponytail: 'off', pstack: 'off', headroom: 'off', codegraph: 'off' }),
   ).toBe('off');
   expect(
-    deriveLevel({ caveman: 'lite', rtk: 'on', ponytail: 'lite', tokenfold: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'lite', rtk: 'on', ponytail: 'lite', pstack: 'on', headroom: 'off', codegraph: 'off' }),
   ).toBe('lite');
   expect(
-    deriveLevel({ caveman: 'full', rtk: 'on', ponytail: 'full', tokenfold: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'full', rtk: 'on', ponytail: 'full', pstack: 'on', headroom: 'off', codegraph: 'off' }),
   ).toBe('balanced');
   expect(
-    deriveLevel({ caveman: 'ultra', rtk: 'on', ponytail: 'ultra', tokenfold: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'ultra', rtk: 'on', ponytail: 'ultra', pstack: 'on', headroom: 'off', codegraph: 'off' }),
   ).toBe('max');
 });
 
-// The opt-in modes neither make nor break a preset.
-test('deriveLevel ignores the opt-in modes in both directions', () => {
+// pstack is opt-in, so it neither makes nor breaks a preset.
+test('deriveLevel ignores pstack in both directions', () => {
   expect(
-    deriveLevel({ caveman: 'ultra', rtk: 'on', ponytail: 'ultra', tokenfold: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'ultra', rtk: 'on', ponytail: 'ultra', pstack: 'off', headroom: 'off', codegraph: 'off' }),
   ).toBe('max');
   expect(
-    deriveLevel({ caveman: 'off', rtk: 'off', ponytail: 'off', tokenfold: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'off', rtk: 'off', ponytail: 'off', pstack: 'on', headroom: 'off', codegraph: 'off' }),
   ).toBe('off');
 });
 
@@ -932,17 +1046,17 @@ test('the retired `medium` name still resolves to lite', () => {
 
 test('deriveLevel returns custom for mixed modes', () => {
   expect(
-    deriveLevel({ caveman: 'full', rtk: 'off', ponytail: 'full', tokenfold: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'full', rtk: 'off', ponytail: 'full', pstack: 'off', headroom: 'off', codegraph: 'off' }),
   ).toBe('custom');
 });
 
-// A hand-changed mode still leaves every preset behind.
+// A hand-changed mode still leaves every preset behind. pstack is not a preset mode, so it never does.
 test('deriveLevel returns custom when a preset mode is changed by hand', () => {
   expect(
-    deriveLevel({ caveman: 'full', rtk: 'on', ponytail: 'lite', tokenfold: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'full', rtk: 'on', ponytail: 'lite', pstack: 'off', headroom: 'off', codegraph: 'off' }),
   ).toBe('custom');
   expect(
-    deriveLevel({ caveman: 'lite', rtk: 'off', ponytail: 'lite', tokenfold: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'lite', rtk: 'off', ponytail: 'lite', pstack: 'on', headroom: 'off', codegraph: 'off' }),
   ).toBe('custom');
 });
 
@@ -977,11 +1091,11 @@ function run(...args: string[]) {
   }
 }
 
-test('combo preset implies caveman, rtk, and ponytail defaults, and leaves the opt-in modes off', () => {
+test('combo preset implies caveman, rtk, and ponytail defaults, and leaves pstack off', () => {
   const result = run('install', '--dry-run', '--yes', '--combo-default', 'balanced');
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toMatch(
-    /Defaults: combo=balanced \(caveman=full · rtk=on · ponytail=full · tokenfold=off\)/,
+    /Defaults: combo=balanced \(caveman=full · rtk=on · ponytail=full · pstack=off · headroom=off\)/,
   );
 });
 
@@ -999,18 +1113,18 @@ test('caveman and rtk flags override the combo preset', () => {
   );
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toMatch(
-    /Defaults: combo=max \(caveman=lite · rtk=off · ponytail=ultra · tokenfold=off\)/,
+    /Defaults: combo=max \(caveman=lite · rtk=off · ponytail=ultra · pstack=off · headroom=off\)/,
   );
 });
 
 test("ruleDir keeps a self-contained tree and falls back to the package's own extension dir", () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-  const source = path.join(repoRoot, 'extensions', 'caveman');
-  expect(ruleDir('caveman', source)).toBe(source);
+  const source = path.join(repoRoot, 'extensions', 'pstack');
+  expect(ruleDir('pstack', source)).toBe(source);
   // An empty dir stands in for dist, whose tree holds compiled JS only.
   const bare = mkdtempSync(path.join(repoRoot, 'test', 'rule-dir-'));
   try {
-    const resolved = ruleDir('caveman', bare);
+    const resolved = ruleDir('pstack', bare);
     expect(resolved).toBe(source);
     expect(existsSync(path.join(resolved, 'rule.md'))).toBe(true);
   } finally {

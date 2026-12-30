@@ -351,8 +351,8 @@ export interface AgentStats {
   toolSeries: Array<{ ts: number; tool: string; calls: number; errors: number }>;
   /** What rtk kept out of context in this range, and how much of the work it took. */
   rtk: AgentRtk;
-  /** What Tokenfold's compression saved, read through its own savings CLI. */
-  tokenfold: AgentTokenfold;
+  /** What Headroom's compression saved, read through its own savings CLI. */
+  headroom: AgentHeadroom;
   usageSeries: AgentWindowSeries[];
   windowInsights: AgentWindowInsight[];
   providerHourly: AgentProviderHour[];
@@ -379,13 +379,13 @@ export interface AgentRtk {
   adoptionPct: number;
 }
 
-export interface TokenfoldClientRow {
+export interface HeadroomClientRow {
   client: string;
   calls: number;
   tokensSaved: number;
 }
 
-export interface TokenfoldProxyStats {
+export interface HeadroomProxyStats {
   measured: boolean;
   failure: string;
   requests: number;
@@ -394,7 +394,7 @@ export interface TokenfoldProxyStats {
   avgCompressionPct: number;
 }
 
-export interface AgentTokenfold {
+export interface AgentHeadroom {
   /** False when the binary was absent or the read failed: a zero here means "not measured", never "saved nothing". */
   measured: boolean;
   /** Why the read failed, when it did. Empty on a successful read. */
@@ -407,12 +407,12 @@ export interface AgentTokenfold {
   todayTokens: number;
   last7Tokens: number;
   last30Tokens: number;
-  byClient: TokenfoldClientRow[];
+  byClient: HeadroomClientRow[];
   /** The running proxy's own counters: requests seen and how many it compressed. */
-  proxy: TokenfoldProxyStats;
+  proxy: HeadroomProxyStats;
   /** Whether each supported host's configured model actually reaches the proxy. */
   routes: Array<{ host: string; measured: boolean; routed: boolean; text: string }>;
-  /** Tokenfold's own routing check: proxy reachable, agents routed. */
+  /** Headroom's own routing check: proxy reachable, agents routed. */
   routing: {
     measured: boolean;
     failure: string;

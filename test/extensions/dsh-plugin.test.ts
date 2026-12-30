@@ -182,13 +182,14 @@ test('a DSH switch keeps other hosts and shared keys', async () => {
 });
 // #91: the published entry is dist/extensions/dsh/index.js, so the .md rules sit three levels up from it.
 test('the mode rule bodies load from the published entry, not only from a checkout', async () => {
-  const store = { cavemanDefault: 'ultra', ponytailDefault: 'ultra' };
+  const store = { cavemanDefault: 'ultra', ponytailDefault: 'ultra', pstackDefault: 'on' };
   await withStore(JSON.stringify(store), async () => {
     const { sections } = captureCtx();
     const text = sections.find((s) => s.name === 'tersio-modes')?.text() ?? '';
     expect(text.length).toBeGreaterThan(1000);
     // Each body has its own fallback sentence, and every one of them names the file it could not read.
     expect(text).not.toContain('is missing. Run: tersio doctor');
+    expect(text).toContain('pstack mode active for this session');
   });
 });
 

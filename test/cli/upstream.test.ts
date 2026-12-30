@@ -17,6 +17,7 @@ import {
   gitBlobSha,
   hostBroken,
   hostFix,
+  pstackUpstreamPath,
   scorecardMarkdown,
   skillRoot,
   uncarriedOf,
@@ -28,7 +29,17 @@ import { codexLocalPluginFiles } from '../../extensions/shared/codex-plugin.ts';
 import type { HostRow, Scorecard, SourceRow, TreeResult } from '../../cli/upstream.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const PSTACK = path.join(root, 'extensions', 'pstack');
 
+function pstackFiles(dir = PSTACK, rel = ''): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const child = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...pstackFiles(path.join(dir, entry.name), child));
+    else if (entry.name.endsWith('.md')) out.push(child);
+  }
+  return out;
+}
 
 test("gitBlobSha reproduces git's own blob id", () => {
   const result = spawnSync('git', ['hash-object', '--stdin'], { input: 'hello', encoding: 'utf8' });
@@ -51,6 +62,16 @@ test("Codex's generated runtime paths do not read as upstream drift", () => {
   expect(codexRuntimeFileMatches('hooks/hooks.json', hooks, JSON.stringify(changed))).toBe(false);
 });
 
+test('every shipped pstack body maps to an upstream path', () => {
+  expect(pstackUpstreamPath('rule.md')).toBe('pstack/skills/poteto-mode/SKILL.md');
+  expect(pstackUpstreamPath('playbooks/feature.md')).toBe('pstack/skills/poteto-mode/playbooks/feature.md');
+  expect(pstackUpstreamPath('principles/prove-it-works.md')).toBe('pstack/skills/principle-prove-it-works/SKILL.md');
+  expect(pstackUpstreamPath('skills/swarm/SKILL.md')).toBe('pstack/skills/swarm/SKILL.md');
+  expect(pstackUpstreamPath('index.ts')).toBe(null);
+  for (const file of pstackFiles()) {
+    expect(pstackUpstreamPath(file), `${file} has no upstream path`).not.toBe(null);
+  }
+});
 
 /** One source row, so a literal states only what the test is about. */
 function row(overrides: Partial<SourceRow> = {}): SourceRow {
@@ -105,27 +126,27 @@ function tree(entries: Array<[string, string]>): TreeResult {
 }
 
 test('a new upstream skill directory is reported, not only a new file in a tracked one', () => {
-  const tracked = ['caveman/skills/poteto-mode/SKILL.md'];
-  const pinned = tree([['caveman/skills/poteto-mode/SKILL.md', 'a']]);
+  const tracked = ['pstack/skills/poteto-mode/SKILL.md'];
+  const pinned = tree([['pstack/skills/poteto-mode/SKILL.md', 'a']]);
   const head = tree([
-    ['caveman/skills/poteto-mode/SKILL.md', 'a'],
-    ['caveman/skills/new-skill/SKILL.md', 'b'],
+    ['pstack/skills/poteto-mode/SKILL.md', 'a'],
+    ['pstack/skills/new-skill/SKILL.md', 'b'],
   ]);
   const drift = driftOf(pinned, head, tracked);
-  expect(drift.added).toEqual(['caveman/skills/new-skill/SKILL.md']);
+  expect(drift.added).toEqual(['pstack/skills/new-skill/SKILL.md']);
 });
 
 test('the skills upstream publishes that this port does not carry are counted, and the moved ones named', () => {
-  const tracked = ['caveman/skills/why/SKILL.md', 'caveman/skills/architect/SKILL.md'];
+  const tracked = ['pstack/skills/why/SKILL.md', 'pstack/skills/architect/SKILL.md'];
   const pinned = tree([
-    ['caveman/skills/why/SKILL.md', 'a'],
-    ['caveman/skills/architect/SKILL.md', 'a'],
-    ['caveman/skills/other/SKILL.md', 'c'],
+    ['pstack/skills/why/SKILL.md', 'a'],
+    ['pstack/skills/architect/SKILL.md', 'a'],
+    ['pstack/skills/other/SKILL.md', 'c'],
   ]);
   const head = tree([
-    ['caveman/skills/why/SKILL.md', 'a'],
-    ['caveman/skills/architect/SKILL.md', 'a'],
-    ['caveman/skills/other/SKILL.md', 'b'],
+    ['pstack/skills/why/SKILL.md', 'a'],
+    ['pstack/skills/architect/SKILL.md', 'a'],
+    ['pstack/skills/other/SKILL.md', 'b'],
   ]);
   const out = uncarriedOf(pinned, head, tracked, skillRoot(tracked));
   expect(out.count).toBe(1);
@@ -333,12 +354,12 @@ test("an extension a host's manifest never names is a gap, though the file is pr
         link: 'https://github.com/JuliusBrussee/caveman/compare/abc1234...HEAD',
       }),
     ],
-    [hostRow({ unloaded: ['extensions/caveman/index.ts'] })],
+    [hostRow({ unloaded: ['extensions/pstack/index.ts'] })],
   );
   expect(gateFails(card, false)).toBe(true);
   expect(gateReasons(card, false).join('\n')).toContain('never load');
   const md = scorecardMarkdown(card);
-  expect(md).toContain('not loaded: extensions/caveman/index.ts');
+  expect(md).toContain('not loaded: extensions/pstack/index.ts');
   expect(md).toContain('moved upstream: skills/caveman/SKILL.md');
   // One link per moved source, so a reviewer lands on the diff the pin named.
   expect(md).toContain('Review the diff: https://github.com/JuliusBrussee/caveman/compare/abc1234...HEAD');

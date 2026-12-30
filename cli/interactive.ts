@@ -4,7 +4,6 @@ import {
   cancel as clackCancel,
   confirm as clackConfirm,
   log as clackLog,
-  multiselect as clackMultiselect,
   select as clackSelect,
   spinner as clackSpinner,
   tasks as clackTasks,
@@ -85,26 +84,6 @@ async function askInteractiveChoice(
   } finally {
   }
 }
-async function askInteractiveMultiSelect(
-  message: string,
-  options: Array<{ value: string; label: string; hint?: string }>,
-  initialValues: string[],
-): Promise<{ status: 'selected'; values: string[] } | { status: 'cancelled' } | { status: 'unavailable' }> {
-  if (!tty()) return { status: 'unavailable' };
-  closeRL();
-  const picked = await clackMultiselect({
-    message,
-    options,
-    initialValues,
-    required: false,
-  });
-  if (!Array.isArray(picked)) {
-    clackCancel('Aborted.');
-    return { status: 'cancelled' };
-  }
-  return { status: 'selected', values: picked.map(String) };
-}
-
 async function askInteractiveConfirm(message: string, initialValue = true): Promise<InteractiveConfirm> {
   if (!tty()) return { status: 'unavailable' };
   closeRL();
@@ -224,7 +203,6 @@ export {
   execNetwork,
   sayTagged,
   askInteractiveChoice,
-  askInteractiveMultiSelect,
   askInteractiveConfirm,
   confirmDestructive,
   runInteractivePhase,

@@ -6,7 +6,7 @@ const BRIDGE_KEY = Symbol.for('tersio/combo-session-state');
 // A verbatim sentence from omp's subagent prompt, so it can drift; read from the installed omp binary on 2026-10-01.
 export const OMP_SUBAGENT_MARKER = 'Worker agent: delegated tasks.';
 
-/** The three modes a preset owns. */
+/** The three modes a preset owns. pstack is opt-in, so a preset never turns it on or off. */
 type PresetModes = Readonly<Pick<ComboState, 'caveman' | 'rtk' | 'ponytail'>>;
 
 export const COMBO_LEVELS: Record<string, PresetModes> = Object.freeze({
@@ -33,21 +33,23 @@ const MODE_VALUES: Record<string, Set<string>> = {
   ]),
   rtk: new Set(['off', 'on']),
   ponytail: new Set(['off', 'lite', 'full', 'ultra']),
-  tokenfold: new Set(['off', 'on']),
+  pstack: new Set(['off', 'on']),
+  headroom: new Set(['off', 'on']),
   codegraph: new Set(['off', 'on']),
 };
 
 // Upstream renamed wenyan to megacave and kept the old spelling as an alias.
 const CAVEMAN_LEGACY_PREFIX = /^wenyan/;
 
-type ModeName = 'caveman' | 'rtk' | 'ponytail' | 'tokenfold' | 'codegraph';
+type ModeName = 'caveman' | 'rtk' | 'ponytail' | 'pstack' | 'headroom' | 'codegraph';
 type Modes = Record<ModeName, string>;
 
 const MODE_ENTRY_TYPES: Record<string, ModeName> = {
   'caveman-mode': 'caveman',
   'rtk-mode': 'rtk',
   'ponytail-mode': 'ponytail',
-  'tokenfold-mode': 'tokenfold',
+  'pstack-mode': 'pstack',
+  'headroom-mode': 'headroom',
   'codegraph-mode': 'codegraph',
 };
 
@@ -79,7 +81,7 @@ export function normalizeMode(name: ModeName, value: unknown): string | null {
 }
 
 export function deriveLevel(modes: Modes | null | undefined): ComboLevel {
-  // A level reads the three modes a preset owns.
+  // pstack is not part of a preset, so a level reads the three modes a preset owns and leaves pstack alone.
   for (const level of Object.keys(COMBO_LEVELS) as ComboLevel[]) {
     const preset = COMBO_LEVELS[level];
     if (preset.caveman === modes?.caveman && preset.rtk === modes?.rtk && preset.ponytail === modes?.ponytail)
@@ -104,7 +106,8 @@ function normalizedState(
     caveman: normalizeMode('caveman', modes?.caveman) || 'off',
     rtk: normalizeMode('rtk', modes?.rtk) || 'off',
     ponytail: normalizeMode('ponytail', modes?.ponytail) || 'off',
-    tokenfold: normalizeMode('tokenfold', modes?.tokenfold) || 'off',
+    pstack: normalizeMode('pstack', modes?.pstack) || 'off',
+    headroom: normalizeMode('headroom', modes?.headroom) || 'off',
     codegraph: normalizeMode('codegraph', modes?.codegraph) || 'off',
   };
   return Object.freeze({ level: isKnownLevel(level) ? level : deriveLevel(state), ...state });
@@ -113,7 +116,7 @@ function normalizedState(
 function bridge(): Bridge {
   const existing = (globalThis as Record<symbol, unknown>)[BRIDGE_KEY] as Bridge | undefined;
   if (existing?.state) return existing;
-  const initial = normalizedState({ ...COMBO_LEVELS.off, tokenfold: 'off' });
+  const initial = normalizedState({ ...COMBO_LEVELS.off, pstack: 'off', headroom: 'off' });
   return ((globalThis as Record<symbol, unknown>)[BRIDGE_KEY] = { state: initial, listeners: new Map() });
 }
 
@@ -195,7 +198,7 @@ export function setSharedComboLevel(value: unknown): Readonly<ComboState> {
   const shared = getSharedComboState();
   return publish(
     normalizedState(
-      { ...COMBO_LEVELS[level], tokenfold: shared.tokenfold, codegraph: shared.codegraph },
+      { ...COMBO_LEVELS[level], pstack: shared.pstack, headroom: shared.headroom, codegraph: shared.codegraph },
       level,
     ),
   );
@@ -213,7 +216,8 @@ export function setSharedComboModes(modes: {
   caveman?: unknown;
   rtk?: unknown;
   ponytail?: unknown;
-  tokenfold?: unknown;
+  pstack?: unknown;
+  headroom?: unknown;
   codegraph?: unknown;
 }): Readonly<ComboState> {
   return publish(
@@ -221,20 +225,21 @@ export function setSharedComboModes(modes: {
       caveman: normalizeMode('caveman', modes.caveman) || 'off',
       rtk: normalizeMode('rtk', modes.rtk) || 'off',
       ponytail: normalizeMode('ponytail', modes.ponytail) || 'off',
-      tokenfold: normalizeMode('tokenfold', modes.tokenfold) || 'off',
+      pstack: normalizeMode('pstack', modes.pstack) || 'off',
+      headroom: normalizeMode('headroom', modes.headroom) || 'off',
       codegraph: normalizeMode('codegraph', modes.codegraph) || 'off',
     }),
   );
 }
 
 export function reconcileSharedComboEntries(entries: SessionEntry[] | null | undefined): Readonly<ComboState> {
-  let modes: Modes = { ...COMBO_LEVELS.off, tokenfold: 'off', codegraph: 'off' };
+  let modes: Modes = { ...COMBO_LEVELS.off, pstack: 'off', headroom: 'off', codegraph: 'off' };
   if (Array.isArray(entries)) {
     for (const entry of entries) {
       if (entry?.type !== 'custom') continue;
       if (entry.customType === 'combo-level') {
         const preset = normalizeComboLevel(entry?.data?.level);
-        // A preset entry names only the three modes it owns.
+        // A preset entry never names pstack, so it keeps the pstack the entries around it set.
         if (preset) modes = { ...modes, ...COMBO_LEVELS[preset] };
         continue;
       }
@@ -254,10 +259,11 @@ export function activeModesSummary(state: {
   caveman: string;
   rtk: string;
   ponytail: string;
-  tokenfold: string;
+  pstack: string;
+  headroom: string;
   codegraph: string;
 }): string {
-  return `caveman=${state.caveman.toUpperCase()}, rtk=${state.rtk.toUpperCase()}, ponytail=${state.ponytail.toUpperCase()}, tokenfold=${state.tokenfold.toUpperCase()}, codegraph=${state.codegraph.toUpperCase()}`;
+  return `caveman=${state.caveman.toUpperCase()}, rtk=${state.rtk.toUpperCase()}, ponytail=${state.ponytail.toUpperCase()}, pstack=${state.pstack.toUpperCase()}, headroom=${state.headroom.toUpperCase()}, codegraph=${state.codegraph.toUpperCase()}`;
 }
 
 // Keyed registration drops stale closures; hosts offer no teardown hook.
@@ -266,6 +272,6 @@ export function setSharedComboListener(key: string, listener: (state: Readonly<C
 }
 
 export function resetSharedComboState(): Readonly<ComboState> {
-  // A reset clears the bridge, so it writes every mode off.
-  return publish(normalizedState({ ...COMBO_LEVELS.off, tokenfold: 'off', codegraph: 'off' }, 'off'));
+  // A preset keeps pstack, but a reset clears the bridge, so it writes every mode off.
+  return publish(normalizedState({ ...COMBO_LEVELS.off, pstack: 'off', headroom: 'off', codegraph: 'off' }, 'off'));
 }

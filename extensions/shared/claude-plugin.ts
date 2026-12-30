@@ -42,8 +42,8 @@ function cavemanContext(): Record<string, string> {
 }
 
 /** The heading and recovery rule a compressed result carries; the plugin injects it only when routed. */
-const TOKENFOLD_CONTEXT =
-  '🍃 TOKENFOLD MODE ACTIVE — level: on\nTool outputs, file reads, and history may be compressed before reaching you. A compressed result can elide details; treat its elision markers as real. Recover the original by hash with the tersio_tokenfold MCP tool ({action:"retrieve", hash:"<HASH>"}). If that tool is not available, re-run the source command or re-read the file.';
+const HEADROOM_CONTEXT =
+  '🍃 HEADROOM MODE ACTIVE — level: on\nTool outputs, file reads, and history may be compressed before reaching you. A compressed result can elide details; treat its elision markers as real. Recover the original by hash with the tersio_headroom MCP tool ({action:"retrieve", hash:"<HASH>"}). If that tool is not available, re-run the source command or re-read the file.';
 
 /** The search guidance injected when CodeGraph is on; the MCP tool does the work, so no index watcher is promised. */
 const CODEGRAPH_CONTEXT =
@@ -54,6 +54,15 @@ const CODEGRAPH_CONTEXT =
  * plugin needs no filesystem import and Tersio can refresh the text at install time.
  */
 function claudeModeContext(): Record<string, unknown> {
+  const pstack = (() => {
+    try {
+      const rule = readFileSync(join(resolveRoot(), 'extensions', 'pstack', 'rule.md'), 'utf8');
+      // The rule points at sibling files by bare name; the hook swaps the token for the plugin dir it loaded from.
+      return `${rule}\n\nThe pstack files are under \`{CLAUDE_PLUGIN_ROOT}/skills/pstack\`. Read them from there.`;
+    } catch {
+      return 'pstack mode requested, but rule.md is missing. Run: tersio doctor --fix extensions';
+    }
+  })();
   return {
     caveman: cavemanContext(),
     ponytail: {
@@ -61,7 +70,8 @@ function claudeModeContext(): Record<string, unknown> {
       full: getPonytailInstructions('full'),
       ultra: getPonytailInstructions('ultra'),
     },
-    tokenfold: TOKENFOLD_CONTEXT,
+    pstack,
+    headroom: HEADROOM_CONTEXT,
     codegraph: CODEGRAPH_CONTEXT,
   };
 }
@@ -80,6 +90,27 @@ function readPackaged(rel: string): string {
 function mcpJson(): string {
   const { command, args } = tersioMcpLaunch();
   return `${JSON.stringify({ mcpServers: { tersio: { command, args } } }, null, 2)}\n`;
+}
+
+/** Pstack's rule and its playbooks, skills, principles, and references, keyed under the skill dir. */
+function pstackPluginFiles(): Record<string, string> {
+  const root = join(resolveRoot(), 'extensions', 'pstack');
+  const keep: Record<string, true> = { principles: true, playbooks: true, skills: true, references: true };
+  const out: Record<string, string> = {};
+  const walk = (rel: string): void => {
+    for (const entry of readdirSync(rel ? join(root, rel) : root, { withFileTypes: true })) {
+      if (entry.name.startsWith('.')) continue;
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (!rel && !keep[entry.name]) continue;
+        walk(child);
+      } else if (entry.isFile() && entry.name.endsWith('.md') && (rel !== '' || entry.name === 'rule.md')) {
+        out[child] = readFileSync(join(root, child), 'utf8');
+      }
+    }
+  };
+  walk('');
+  return out;
 }
 
 /**
@@ -117,11 +148,17 @@ export function claudeLocalPluginFiles(): Record<string, string> {
     [`${CLAUDE_PLUGIN_NAME}/commands/combo.md`]: readPackaged('commands/combo.md'),
     [`${CLAUDE_PLUGIN_NAME}/commands/caveman.md`]: readPackaged('commands/caveman.md'),
     [`${CLAUDE_PLUGIN_NAME}/commands/rtk.md`]: readPackaged('commands/rtk.md'),
+    [`${CLAUDE_PLUGIN_NAME}/commands/pstack.md`]: readPackaged('commands/pstack.md'),
     [`${CLAUDE_PLUGIN_NAME}/commands/ponytail.md`]: readPackaged('commands/ponytail.md'),
-    [`${CLAUDE_PLUGIN_NAME}/commands/tokenfold.md`]: readPackaged('commands/tokenfold.md'),
+    [`${CLAUDE_PLUGIN_NAME}/commands/headroom.md`]: readPackaged('commands/headroom.md'),
     [`${CLAUDE_PLUGIN_NAME}/commands/help.md`]: readPackaged('commands/help.md'),
     [`${CLAUDE_PLUGIN_NAME}/commands/update.md`]: readPackaged('commands/update.md'),
   };
+  // The pstack skill comes from extensions/pstack, not from plugins/claude/skills/pstack: that folder holds git
+  // symlinks for the native marketplace (a git clone), and `bun pm pack` drops symlinks. Nothing reads it from the tarball.
+  for (const [rel, text] of Object.entries(pstackPluginFiles())) {
+    files[`${CLAUDE_PLUGIN_NAME}/skills/pstack/${rel === 'rule.md' ? 'SKILL.md' : rel}`] = text;
+  }
   return files;
 }
 

@@ -115,6 +115,18 @@ function ponytailBody(level: string): string {
   return rows;
 }
 
+function pstackBlock(): string {
+  const dir = join(rulesRoot(), 'pstack');
+  try {
+    const body = readFileSync(join(dir, 'rule.md'), 'utf8');
+    // The rule body names its files by relative path, so one line gives the directory they sit in.
+    const home = `Leaves, playbooks, and skills live at: ${dir} — \`principles/<title>.md\`, \`playbooks/<title>.md\`, \`skills/<name>/SKILL.md\`, \`references/<title>.md\`.`;
+    return `pstack mode active for this session.\n${body}\n${home}`;
+  } catch {
+    return `pstack mode requested, but rule.md is missing. Run: tersio doctor --fix extensions`;
+  }
+}
+
 function buildBlocks(): string {
   const store = readStore();
   const section = hostSection(store);
@@ -137,6 +149,7 @@ function buildBlocks(): string {
     .toLowerCase();
   if (ponytail !== 'off') parts.push(`PONYTAIL MODE ACTIVE — level: ${ponytail}\n\n${ponytailBody(ponytail)}`);
 
+  if (setting(store, section, 'pstackDefault') === 'on') parts.push(pstackBlock());
 
   return parts.join('\n\n');
 }
@@ -361,9 +374,10 @@ function readModes(store: Store, section: Store): ModeSnapshot {
     caveman: String(setting(store, section, 'cavemanDefault') ?? 'off'),
     rtk: setting(store, section, 'rtkDefault') === true,
     ponytail: String(setting(store, section, 'ponytailDefault') ?? 'off'),
-    // dsh is a native route host: the installer points the provider at Tokenfold's proxy, so the stored
+    pstack: (setting(store, section, 'pstackDefault') as string | boolean) ?? 'off',
+    // dsh is a native route host: the installer points the provider at Headroom's proxy, so the stored
     // default is the truth and the bar reports it instead of promising a mode the host cannot honour.
-    tokenfold: setting(store, section, 'tokenfoldDefault') === 'on' ? 'on' : 'off',
+    headroom: setting(store, section, 'headroomDefault') === 'on' ? 'on' : 'off',
     // DSH mounts the CodeGraph search through its MCP bundle, so the stored default is what it reports.
     codegraph: readCodegraphDefault('dsh'),
   };
@@ -390,10 +404,11 @@ function modeValue(mode: string | boolean): string {
 /** The bar line: the preset, then one glyph per mode, short enough to fit a narrow composer. */
 function statusLine(store: Store, section: Store): string {
   const modes = readModes(store, section);
+  const pstack = modes.pstack === true || modes.pstack === 'on' ? 'on' : 'off';
   const level = statusLevel(modes);
-  if (level === 'off' && modes.tokenfold === 'off') return '🧩 OFF';
+  if (level === 'off' && pstack === 'off' && modes.headroom === 'off') return '🧩 OFF';
   const label = level === 'off' || level === 'custom' ? 'CUSTOM' : level.toUpperCase();
-  return `🧩 ${label} | ${MODE_GLYPHS.caveman} caveman:${modeValue(modes.caveman)} | ${MODE_GLYPHS.rtk} rtk:${modeValue(modes.rtk)} | ${MODE_GLYPHS.tokenfold} tokenfold:${modeValue(modes.tokenfold)} | ${MODE_GLYPHS.ponytail} ponytail:${modeValue(modes.ponytail)} | ${MODE_GLYPHS.codegraph} codegraph:${modeValue(modes.codegraph)}`;
+  return `🧩 ${label} | ${MODE_GLYPHS.caveman} caveman:${modeValue(modes.caveman)} | ${MODE_GLYPHS.rtk} rtk:${modeValue(modes.rtk)} | ${MODE_GLYPHS.headroom} headroom:${modeValue(modes.headroom)} | ${MODE_GLYPHS.ponytail} ponytail:${modeValue(modes.ponytail)} | ${MODE_GLYPHS.pstack} pstack:${modeValue(pstack)} | ${MODE_GLYPHS.codegraph} codegraph:${modeValue(modes.codegraph)}`;
 }
 
 /** One payload for the bar: the rendered line, the preset level, and each mode's value. */
@@ -409,7 +424,8 @@ const SWITCHABLE: Record<string, readonly string[]> = {
   caveman: ['off', 'lite', 'full', 'ultra', 'megacave-lite', 'megacave-full', 'megacave-ultra'],
   rtk: ['off', 'on'],
   ponytail: ['off', 'lite', 'full', 'ultra'],
-  tokenfold: ['off', 'on'],
+  pstack: ['off', 'on'],
+  headroom: ['off', 'on'],
   codegraph: ['off', 'on'],
 };
 
@@ -591,6 +607,22 @@ function registerCommands(ctx: DshCtx): void {
       },
     },
     {
+      name: 'pstack',
+      description: 'Turn the pstack rigor mode on or off',
+      input: { hint: 'on | off' },
+      handler: async ({ rawInput }) => {
+        const raw = String(rawInput || 'off')
+          .trim()
+          .toLowerCase();
+        const on = raw === 'on' ? true : raw === 'off' ? false : null;
+        if (on === null) return { kind: 'success', text: 'Usage: /pstack on | /pstack off' };
+        const modes = applyModeChange((section) => {
+          section.pstackDefault = on ? 'on' : 'off';
+        });
+        return { kind: 'success', text: `pstack ${on ? 'on' : 'off'}: ${modes}` };
+      },
+    },
+    {
       name: 'codegraph',
       description: 'Turn the CodeGraph search on or off',
       input: { hint: 'on | off' },
@@ -614,7 +646,7 @@ function registerCommands(ctx: DshCtx): void {
         const modes = modeLine(store, hostSection(store));
         return {
           kind: 'success',
-          text: `Tersio modes: ${modes}. Change them with /combo, /caveman, /rtk, /ponytail, or /tokenfold.`,
+          text: `Tersio modes: ${modes}. Change them with /combo, /caveman, /rtk, /ponytail, or /pstack.`,
         };
       },
     },

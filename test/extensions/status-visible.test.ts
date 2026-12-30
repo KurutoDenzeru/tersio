@@ -75,6 +75,7 @@ test('/combo status and bare /combo report modes while the footer stays hidden',
   expect(saveStatusVisible('omp', false)).toBe(true);
   const entries: SessionEntry[] = [
     { type: 'custom', customType: 'combo-level', data: { level: 'max' } },
+    { type: 'custom', customType: 'pstack-mode', data: { mode: 'on' } },
   ];
   const commands = new Map<string, (args: string, ctx: ExtensionCtx) => Promise<void>>();
   const pi = {
@@ -96,7 +97,7 @@ test('/combo status and bare /combo report modes while the footer stays hidden',
   comboToggleExtension(pi);
   const run = commands.get('combo')!;
   const expected =
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🕸️ codegraph:OFF';
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:ON | 🕸️ codegraph:OFF';
 
   for (const [index, arg] of ['status', ''].entries()) {
     await run(arg, ctx);

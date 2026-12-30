@@ -12,6 +12,7 @@ Protocol: [BENCHMARK.md](./BENCHMARK.md), section 3 (Agentic) and section 6 (qua
 - Sessions: one process per run, the fixture reset before each run
 - Path: saved default, written per condition into a scratch `TERSIO_HOME`
 
+The CodeGraph arm is Tersio with CodeGraph on and Caveman, Ponytail, RTK, pstack, Headroom and Combo
 off. The base arm is `omp --no-extensions`, so it carries no map and no Tersio extension. The runner
 resolved `codegraphDefault` from each scratch home through the resolver the extension calls, and both
 arms matched. Three runs per case is short of the guide's five.

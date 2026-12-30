@@ -12,7 +12,7 @@ Reply with this table, then stop:
 | `/tersio:ponytail <level>` | Set Ponytail |
 | `/tersio:pstack <on\|off>` | Set pstack |
 | `/tersio:rtk <on\|off>` | Enable or disable the RTK Bash hook |
-| `/tersio:tokenfold <on\|off>` | Set the Tokenfold preference |
+| `/tersio:headroom <on\|off>` | Set the Headroom preference |
 | `/tersio:update` | Update Tersio and refresh this plugin |
 | `/tersio:help` | Show this table |
 

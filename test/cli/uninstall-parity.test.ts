@@ -10,8 +10,8 @@ import {handleVendorRoutes} from '../../cli/dashboard-vendor.ts';
 import type * as CommonModule from '../../cli/common.ts';
 import type * as HostsModule from '../../cli/hosts.ts';
 import type * as InteractiveModule from '../../cli/interactive.ts';
-import type * as RuntimeModule from '../../extensions/shared/tokenfold-runtime.ts';
-import type * as RoutesModule from '../../extensions/shared/tokenfold-routes.ts';
+import type * as RuntimeModule from '../../extensions/shared/headroom-runtime.ts';
+import type * as RoutesModule from '../../extensions/shared/headroom-routes.ts';
 import type * as McpModule from '../../extensions/shared/mcp-config.ts';
 import {withHome} from '../helpers/env.ts';
 
@@ -40,20 +40,20 @@ vi.mock('../../cli/hosts.ts', async (importOriginal) => ({
 vi.mock('../../cli/interactive.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof InteractiveModule>()),
   tty: () => true,
-  askInteractiveChoice: async () => ({ status: 'selected', value: 'tokenfold' }),
+  askInteractiveChoice: async () => ({ status: 'selected', value: 'headroom' }),
   confirmDestructive: controls.confirm,
   sayTagged: controls.log,
   closeRL: () => undefined,
 }));
-vi.mock('../../extensions/shared/tokenfold-runtime.ts', async (importOriginal) => ({
+vi.mock('../../extensions/shared/headroom-runtime.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof RuntimeModule>()),
-  inspectTokenfoldProxyPids: controls.pids,
-  tokenfoldRuntimeUp: controls.up,
+  inspectHeadroomProxyPids: controls.pids,
+  headroomRuntimeUp: controls.up,
 }));
-vi.mock('../../extensions/shared/tokenfold-routes.ts', async (importOriginal) => ({
+vi.mock('../../extensions/shared/headroom-routes.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof RoutesModule>()),
-  unwrapCodexTokenfold: controls.codexRestore,
-  unwrapClaudeTokenfold: controls.claudeRestore,
+  unwrapCodexHeadroom: controls.codexRestore,
+  unwrapClaudeHeadroom: controls.claudeRestore,
 }));
 vi.mock('../../extensions/shared/mcp-config.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof McpModule>();
@@ -86,7 +86,7 @@ beforeEach(() => {
     'ANTHROPIC_BASE_URL',
   ])
     vi.stubEnv(name, undefined);
-  vi.stubEnv('TERSIO_TOKENFOLD_PROXY_URL', 'http://127.0.0.1:8787/');
+  vi.stubEnv('TERSIO_HEADROOM_PROXY_URL', 'http://127.0.0.1:8787/');
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -115,10 +115,10 @@ function modelFile(home: string, profile?: string): string {
 }
 
 function managedRoute(upstream: string): string {
-  return `providers:\n  example:\n    api: openai-completions\n    # tersio-tokenfold-upstream: ${upstream}\n    baseUrl: http://127.0.0.1:8787/v1\n`;
+  return `providers:\n  example:\n    api: openai-completions\n    # tersio-headroom-upstream: ${upstream}\n    baseUrl: http://127.0.0.1:8787/v1\n`;
 }
 
-test('removing Tokenfold restores every OMP profile before removing the binary', async () => {
+test('removing Headroom restores every OMP profile before removing the binary', async () => {
   await withHome(async (home) => {
     const main = modelFile(home);
     const work = modelFile(home, 'work');
@@ -131,7 +131,7 @@ test('removing Tokenfold restores every OMP profile before removing the binary',
   });
 });
 
-test('removing Tokenfold refuses a manual route left in another profile', async () => {
+test('removing Headroom refuses a manual route left in another profile', async () => {
   await withHome(async (home) => {
     const main = modelFile(home);
     const work = modelFile(home, 'work');
@@ -145,7 +145,7 @@ test('removing Tokenfold refuses a manual route left in another profile', async 
   });
 });
 
-test.skipIf(process.platform === 'win32')('removing Tokenfold refuses an unreadable profile route', async () => {
+test.skipIf(process.platform === 'win32')('removing Headroom refuses an unreadable profile route', async () => {
   await withHome(async (home) => {
     const work = modelFile(home, 'work');
     symlinkSync('models.yml', work);
@@ -155,7 +155,7 @@ test.skipIf(process.platform === 'win32')('removing Tokenfold refuses an unreada
 });
 
 test.each([{ pids: [12345] }, { pids: null }])(
-  'removing Tokenfold leaves an existing or uninspectable proxy alone: $pids',
+  'removing Headroom leaves an existing or uninspectable proxy alone: $pids',
   async ({ pids }) => {
     controls.pids.mockReturnValue(pids);
     await withHome(async (home) => {
@@ -169,7 +169,7 @@ test.each([{ pids: [12345] }, { pids: null }])(
   },
 );
 
-test('removing Tokenfold refuses a proxy that answers without a discoverable process', async () => {
+test('removing Headroom refuses a proxy that answers without a discoverable process', async () => {
   controls.up.mockResolvedValue(true);
   await withHome(async (home) => {
     const file = modelFile(home);
@@ -181,7 +181,7 @@ test('removing Tokenfold refuses a proxy that answers without a discoverable pro
   });
 });
 
-test('removing Tokenfold refuses inactive provider routes in other hosts', async () => {
+test('removing Headroom refuses inactive provider routes in other hosts', async () => {
   await withHome(async (home) => {
     const dir = path.join(home, '.pi', 'agent');
     mkdirSync(dir, { recursive: true });
@@ -194,7 +194,7 @@ test('removing Tokenfold refuses inactive provider routes in other hosts', async
   });
 });
 
-test('removing Tokenfold refuses a route in an inactive dsh profile', async () => {
+test('removing Headroom refuses a route in an inactive dsh profile', async () => {
   await withHome(async (home) => {
     const dir = path.join(home, '.dsh', 'profiles', 'custom');
     mkdirSync(dir, { recursive: true });
@@ -207,7 +207,7 @@ test('removing Tokenfold refuses a route in an inactive dsh profile', async () =
   });
 });
 
-test('removing Tokenfold refuses an OpenCode global route under XDG_CONFIG_HOME', async () => {
+test('removing Headroom refuses an OpenCode global route under XDG_CONFIG_HOME', async () => {
   await withHome(async (home) => {
     const configHome = path.join(home, 'xdg');
     process.env.XDG_CONFIG_HOME = configHome;
@@ -222,7 +222,7 @@ test('removing Tokenfold refuses an OpenCode global route under XDG_CONFIG_HOME'
   });
 });
 
-test.each(['codex', 'claude'] as const)('Tokenfold removal reports a thrown %s restore error', async (host) => {
+test.each(['codex', 'claude'] as const)('Headroom removal reports a thrown %s restore error', async (host) => {
   await withHome(async (home) => {
     const dir = path.join(home, host === 'codex' ? '.codex' : '.claude');
     const file = path.join(dir, host === 'codex' ? 'config.toml' : 'settings.json');
@@ -236,7 +236,7 @@ test.each(['codex', 'claude'] as const)('Tokenfold removal reports a thrown %s r
     restore.mockRejectedValueOnce(new Error('read-only config'));
     expect(await runUninstall()).toBe(false);
     expect(controls.log).toHaveBeenCalledWith(
-      expect.stringContaining(`Tokenfold ${host} route could not be restored: read-only config`),
+      expect.stringContaining(`Headroom ${host} route could not be restored: read-only config`),
     );
     expect(readFileSync(file, 'utf8')).toBe(route);
     expect(controls.exec).not.toHaveBeenCalled();
@@ -329,7 +329,7 @@ test('a malformed settings file survives while another agent remains', async () 
   });
 });
 
-test('declining an uninstall leaves the Tokenfold route', async () => {
+test('declining an uninstall leaves the Headroom route', async () => {
   await withHome(async (home) => {
     controls.hosts.mockReturnValue([installedHost('claude', home)]);
     controls.confirm.mockResolvedValueOnce(false);
@@ -381,16 +381,16 @@ test.each(['proxy', 'command'] as const)(
           json: (_res, code, body) => {
             responses.push({ code, body });
           },
-          bodyOf: async () => ({ tool: 'tokenfold' }),
-          spawnTokenfoldInstall: () => false,
-          isVendorTool: (tool): tool is 'tokenfold' => tool === 'tokenfold',
+          bodyOf: async () => ({ tool: 'headroom' }),
+          spawnHeadroomInstall: () => false,
+          isVendorTool: (tool): tool is 'headroom' => tool === 'headroom',
         },
       );
       expect(handled).toBe(true);
       expect(responses.at(-1)?.code).toBe(409);
       expect(responses.at(-1)?.body).toMatchObject({
         ok: false,
-        error: 'Tokenfold was not removed; check the server log for the reason',
+        error: 'Headroom was not removed; check the server log for the reason',
       });
       if (failure === 'proxy') expect(controls.exec).not.toHaveBeenCalled();
       else expect(controls.exec).toHaveBeenCalledOnce();

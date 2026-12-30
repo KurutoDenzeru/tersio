@@ -310,7 +310,7 @@ function buildRequestColumns(money: (v: number) => string): Array<Column<AgentRe
     {
       key: "saved",
       header: "Saved",
-      title: "Cache-read savings only. Per-request Tokenfold savings are not recorded.",
+      title: "Cache-read savings only. Per-request Headroom savings are not recorded.",
       align: "right",
       sort: (row) => row.savedCost ?? -1,
       render: (row) =>

@@ -28,6 +28,7 @@ export {
 export type { CodexPluginState } from './codex-state.ts';
 
 const CAVEMAN_DIR = ruleDir('caveman', dirname(fileURLToPath(import.meta.url)));
+const PSTACK_DIR = ruleDir('pstack', dirname(fileURLToPath(import.meta.url)));
 const CODEX_SESSION_MODES_FILE = 'codex-session-modes.json';
 const CODEX_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const CODEX_SESSION_LIMIT = 100;
@@ -42,7 +43,7 @@ export function codexLocalMarketplaceRoot(): string {
   return join(tersioHome(), 'codex-marketplace');
 }
 
-export const CODEX_PROMPT_NAMES = ['combo', 'caveman', 'rtk', 'ponytail', 'tokenfold', 'tersio'] as const;
+export const CODEX_PROMPT_NAMES = ['combo', 'caveman', 'rtk', 'ponytail', 'pstack', 'headroom', 'tersio'] as const;
 export type CodexPromptName = (typeof CODEX_PROMPT_NAMES)[number];
 /** Prefix of the marker every managed prompt and uninstall check matches, with or without a command name. */
 export const CODEX_PROMPT_MARKER = '<!-- tersio-managed prompt';
@@ -155,13 +156,23 @@ function cavemanInstruction(mode: string): string {
   }
 }
 
+function pstackInstruction(): string {
+  try {
+    const body = readFileSync(join(PSTACK_DIR, 'rule.md'), 'utf8');
+    return `pstack mode active for this session.\n${body}\nLeaves, playbooks, and skills live at: ${PSTACK_DIR}.`;
+  } catch {
+    return 'pstack mode requested, but rule.md is missing. Run: tersio install --host codex';
+  }
+}
+
 /** Every mode a slash command can override for one session. */
 const SESSION_MODE_KEYS = [
   'comboDefault',
   'cavemanDefault',
   'rtkDefault',
   'ponytailDefault',
-  'tokenfoldDefault',
+  'pstackDefault',
+  'headroomDefault',
 ] as const;
 type SessionModeKey = (typeof SESSION_MODE_KEYS)[number];
 
@@ -224,9 +235,11 @@ function pruneCodexSessions(sessions: Record<string, CodexSessionModes>, now: nu
 export function codexModeContext(sessionId?: unknown): string {
   const caveman = normalizeMode('caveman', readMode('cavemanDefault', sessionId));
   const ponytail = normalizeMode('ponytail', readMode('ponytailDefault', sessionId));
+  const pstack = normalizeMode('pstack', readMode('pstackDefault', sessionId));
   const blocks: string[] = [];
   if (caveman && caveman !== 'off') blocks.push(cavemanInstruction(caveman));
   if (ponytail && ponytail !== 'off') blocks.push(getPonytailInstructions(ponytail));
+  if (pstack === 'on') blocks.push(pstackInstruction());
   return blocks.join('\n\n');
 }
 
@@ -239,7 +252,8 @@ export function codexStatusLine(sessionId?: unknown): string {
     caveman: normalizeMode('caveman', readMode('cavemanDefault', sessionId)) ?? 'off',
     rtk: normalizeMode('rtk', readMode('rtkDefault', sessionId)) ?? 'off',
     ponytail: normalizeMode('ponytail', readMode('ponytailDefault', sessionId)) ?? 'off',
-    tokenfold: normalizeMode('tokenfold', readMode('tokenfoldDefault', sessionId)) ?? 'off',
+    pstack: normalizeMode('pstack', readMode('pstackDefault', sessionId)) ?? 'off',
+    headroom: normalizeMode('headroom', readMode('headroomDefault', sessionId)) ?? 'off',
     // Codex loads no CodeGraph extension, but its edit-sync hook rides the same flag, so it reads the stored default.
     codegraph: readCodegraphDefault('codex'),
   };
@@ -257,9 +271,10 @@ function readMode(key: SessionModeKey, sessionId?: unknown): SessionModeValue | 
 /** A stop phrase is the whole message, so "add normal mode to the design" changes nothing. */
 export function codexStopPatch(prompt: unknown): Record<string, string> | null {
   const text = normalizeInputCommand(prompt);
-  if (text === 'normal mode') return { cavemanDefault: 'off', ponytailDefault: 'off' };
+  if (text === 'normal mode') return { cavemanDefault: 'off', ponytailDefault: 'off', pstackDefault: 'off' };
   if (text === 'stop caveman' || text === 'caveman off') return { cavemanDefault: 'off' };
   if (text === 'stop ponytail' || text === 'ponytail off') return { ponytailDefault: 'off' };
+  if (text === 'pstack off') return { pstackDefault: 'off' };
   return null;
 }
 
@@ -298,7 +313,7 @@ export function codexSlashCommand(
   sessionId?: unknown,
 ): { patch: CodexModePatch; message: string } | null {
   const text = normalizeInputCommand(prompt);
-  const match = text.match(/^\/(combo|caveman|ponytail|rtk|tokenfold|codegraph|tersio)(?:\s+(.+))?$/);
+  const match = text.match(/^\/(combo|caveman|ponytail|pstack|rtk|headroom|codegraph|tersio)(?:\s+(.+))?$/);
   if (!match) return null;
   const command = match[1]!;
   const value = (match[2] ?? '').trim().toLowerCase();
@@ -347,18 +362,22 @@ export function codexSlashCommand(
   }
   if (command === 'rtk')
     return { patch: {}, message: 'RTK is explanatory on Codex v1: Codex does not rewrite shell calls through Tersio.' };
-;
-  if (command === 'tokenfold') {
-    const key = 'tokenfoldDefault';
+  if (command === 'pstack')
+    return {
+      patch: {},
+      message: 'pstack is available through $pstack or /prompts:pstack; the literal slash hook is explanatory only.',
+    };
+  if (command === 'headroom') {
+    const key = 'headroomDefault';
     if (!value || value === 'status') {
-      const current = normalizeMode('tokenfold', readMode(key, sessionId)) ?? 'off';
-      return { patch: {}, message: `Tersio tokenfold is ${current}. Use /tokenfold on or /tokenfold off.` };
+      const current = normalizeMode('headroom', readMode(key, sessionId)) ?? 'off';
+      return { patch: {}, message: `Tersio headroom is ${current}. Use /headroom on or /headroom off.` };
     }
-    const level = normalizeMode('tokenfold', value);
-    if (!level) return { patch: {}, message: `Tersio tokenfold: unknown value "${value}". Use on or off.` };
+    const level = normalizeMode('headroom', value);
+    if (!level) return { patch: {}, message: `Tersio headroom: unknown value "${value}". Use on or off.` };
     return {
       patch: { [key]: level },
-      message: `Tersio tokenfold set to ${level} for Codex. The endpoint route applies at install or from the dashboard switch.`,
+      message: `Tersio headroom set to ${level} for Codex. The endpoint route applies at install or from the dashboard switch.`,
     };
   }
   if (command === 'codegraph') {
@@ -374,7 +393,7 @@ export function codexSlashCommand(
       message: `Tersio codegraph set to ${value} for Codex. The index sync hook follows the same switch.`,
     };
   }
-  return { patch: {}, message: 'Tersio: use /combo, /caveman, /ponytail, /rtk, /tokenfold, or /codegraph.' };
+  return { patch: {}, message: 'Tersio: use /combo, /caveman, /ponytail, /pstack, /rtk, /headroom, or /codegraph.' };
 }
 
 /**
@@ -458,7 +477,7 @@ function withoutTersioHook(groups: unknown[]): { kept: unknown[]; removed: boole
 }
 
 /**
- * Add Tersio's prompt hook to `~/.codex/hooks.json`, beside rtk and tokenfold. Current Codex removed
+ * Add Tersio's prompt hook to `~/.codex/hooks.json`, beside rtk and headroom. Current Codex removed
  * plugin hooks, so the copy inside the plugin never runs; this file is the surface that still does.
  */
 export function ensureCodexUserHook(command: string, file = codexUserHooksFile(), dryRun = false): CodexUserHookResult {

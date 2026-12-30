@@ -6,9 +6,10 @@ import {
     CODEGRAPH_DEFAULTS,
     COMBO_DEFAULTS,
     execFileP,
-    TOKENFOLD_DEFAULTS,
+    HEADROOM_DEFAULTS,
     PACKAGE_VERSION,
     PONYTAIL_DEFAULTS,
+    PSTACK_DEFAULTS,
     RTK_DEFAULTS,
 } from './common.ts';
 import {
@@ -16,18 +17,18 @@ import {
     type CodegraphSyncMode,
     codegraphReachable,
 } from '../extensions/shared/plugin-settings.ts';
-import {resolveTokenfoldBinary} from '../extensions/shared/utils.ts';
+import {resolveHeadroomBinary} from '../extensions/shared/utils.ts';
 import {formatCurrency, readStoredCurrency} from './currency.ts';
 import {agentStats} from '../extensions/shared/agent-snapshot.ts';
 import {detectHosts} from './hosts.ts';
 import type {HostDefaultField} from './profile.ts';
 import {applyComboPreset, saveHostDefaults, storedProfile, writePluginSettings} from './profile.ts';
-import {formatModesProfile, OMP_SESSION_TOKENFOLD_NOTE} from './modes.ts';
+import {formatModesProfile, OMP_SESSION_HEADROOM_NOTE} from './modes.ts';
 import {isRangeKey, RANGES} from '../extensions/shared/agent-stats.ts';
 import type {RangeKey} from '../extensions/shared/agent-types.ts';
-import {readTokenfoldSavings, readTokenfoldStats} from '../extensions/shared/tokenfold-gain.ts';
-import {tokenfoldProxyUrl} from '../extensions/shared/tokenfold-proxy.ts';
-import {describeTokenfoldRoute, readTokenfoldRoute} from '../extensions/shared/tokenfold-routing.ts';
+import {readHeadroomSavings, readHeadroomStats} from '../extensions/shared/headroom-gain.ts';
+import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
+import {describeHeadroomRoute, readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
 import {hostCap, type HostId} from '../extensions/shared/host-caps.ts';
 import {tersioMcpConfigured, tersioMcpHosts} from '../extensions/shared/mcp-config.ts';
 import {hostOfSessionFile} from '../extensions/shared/usage-ledger.ts';
@@ -69,7 +70,7 @@ interface ActivityToolArgs {
   limit?: unknown;
 }
 
-interface TokenfoldToolArgs {
+interface HeadroomToolArgs {
   action?: string;
   suite?: string;
   hash?: unknown;
@@ -84,7 +85,8 @@ interface ModesToolArgs {
   caveman?: unknown;
   rtk?: unknown;
   ponytail?: unknown;
-  tokenfold?: unknown;
+  pstack?: unknown;
+  headroom?: unknown;
   codegraph?: unknown;
   codegraphSync?: unknown;
   /** One agent's own section, so a mode can differ per host. */
@@ -97,7 +99,8 @@ interface ModeWants {
   caveman: string | null;
   rtk: 'on' | 'off' | null;
   ponytail: string | null;
-  tokenfold: 'on' | 'off' | null;
+  pstack: 'on' | 'off' | null;
+  headroom: 'on' | 'off' | null;
   codegraph: 'on' | 'off' | null;
   codegraphSync: CodegraphSyncMode | null;
 }
@@ -207,7 +210,8 @@ async function modesText(want: ModeWants, host: HostId | null): Promise<string> 
   if (want.caveman !== null) next = { ...next, cavemanDefault: want.caveman };
   if (want.rtk !== null) next = { ...next, rtkDefault: want.rtk === 'on' };
   if (want.ponytail !== null) next = { ...next, ponytailDefault: want.ponytail };
-  if (want.tokenfold !== null) next = { ...next, tokenfoldDefault: want.tokenfold };
+  if (want.pstack !== null) next = { ...next, pstackDefault: want.pstack };
+  if (want.headroom !== null) next = { ...next, headroomDefault: want.headroom };
   if (want.codegraph !== null) next = { ...next, codegraphDefault: want.codegraph };
   if (want.codegraphSync !== null) next = { ...next, codegraphSync: want.codegraphSync };
   const fields: HostDefaultField[] = [];
@@ -215,12 +219,13 @@ async function modesText(want: ModeWants, host: HostId | null): Promise<string> 
   if (want.caveman !== null) fields.push('cavemanDefault');
   if (want.rtk !== null) fields.push('rtkDefault');
   if (want.ponytail !== null) fields.push('ponytailDefault');
-  if (want.tokenfold !== null) fields.push('tokenfoldDefault');
+  if (want.pstack !== null) fields.push('pstackDefault');
+  if (want.headroom !== null) fields.push('headroomDefault');
   if (want.codegraph !== null) fields.push('codegraphDefault');
   // The sync interval is one schedule for every agent, so it lives in the flat store, never in a host section.
   if (fields.length === 0 && want.codegraphSync === null) {
     const scope = host ? ` for ${host}` : '';
-    return `Current session defaults${scope}: ${formatModesProfile(next, host)}. Pass combo (${[...COMBO_DEFAULTS].join(', ')}) or any single mode — caveman, rtk, ponytail, tokenfold, codegraph — to change them, or codegraphSync for the CodeGraph sync interval${host ? `, and host to scope a mode to one agent` : ''}.`;
+    return `Current session defaults${scope}: ${formatModesProfile(next, host)}. Pass combo (${[...COMBO_DEFAULTS].join(', ')}) or any single mode — caveman, rtk, ponytail, pstack, headroom, codegraph — to change them, or codegraphSync for the CodeGraph sync interval${host ? `, and host to scope a mode to one agent` : ''}.`;
   }
   // A host argument writes that agent's own section, which wins over the shared store at session start.
   const { text } = await captureLog(() =>
@@ -238,29 +243,29 @@ async function modesText(want: ModeWants, host: HostId | null): Promise<string> 
 }
 
 /** One combined read: live proxy counters, compression routing, durable savings, and MCP wiring. */
-function tokenfoldStatusText(): string {
-  const stats = readTokenfoldStats();
-  const gain = readTokenfoldSavings();
+function headroomStatusText(): string {
+  const stats = readHeadroomStats();
+  const gain = readHeadroomSavings();
   const routing = detectHosts()
-    .filter((host) => hostCap(host.id)?.tokenfold === true)
-    .map((host) => `${host.id}: ${describeTokenfoldRoute(readTokenfoldRoute(host.id))}`);
+    .filter((host) => hostCap(host.id)?.headroom === true)
+    .map((host) => `${host.id}: ${describeHeadroomRoute(readHeadroomRoute(host.id))}`);
   const mcp = tersioMcpHosts().map((host) => `${host}: ${tersioMcpConfigured(host) ? 'wired' : 'not wired'}`);
   return [
     stats.measured
-      ? `Proxy ${tokenfoldProxyUrl()}: up — ${shortCount(stats.requests)} requests, ${shortCount(stats.compressed)} compressed, ${shortCount(stats.tokensSaved)} tokens saved since it started`
-      : `Proxy ${tokenfoldProxyUrl()}: unavailable — ${stats.failure}`,
+      ? `Proxy ${headroomProxyUrl()}: up — ${shortCount(stats.requests)} requests, ${shortCount(stats.compressed)} compressed, ${shortCount(stats.tokensSaved)} tokens saved since it started`
+      : `Proxy ${headroomProxyUrl()}: unavailable — ${stats.failure}`,
     `Routing — ${routing.join(' · ')}`,
     gain.measured
       ? `Savings ledger: ${shortCount(gain.lifetime.tokensSaved)} of ${shortCount(gain.lifetime.tokensBefore)} tokens (${gain.lifetime.savingsPercent.toFixed(1)}%) across ${shortCount(gain.lifetime.calls)} calls`
       : `Savings ledger: not measured — ${gain.failure}`,
-    'Tokenfold memory, CCR storage and telemetry settings: not measured; inspect the running proxy configuration.',
+    'Headroom memory, CCR storage and telemetry settings: not measured; inspect the running proxy configuration.',
     `Tersio MCP — ${mcp.join(' · ')}`,
   ].join('\n');
 }
 
 /** The original behind a compression marker, fetched from the proxy's CCR store. */
 async function retrieveText(hash: string, signal?: AbortSignal): Promise<{ text: string; isError: boolean }> {
-  const url = new URL('/v1/retrieve', tokenfoldProxyUrl()).toString();
+  const url = new URL('/v1/retrieve', headroomProxyUrl()).toString();
   const timeout = AbortSignal.timeout(15_000);
   try {
     const response = await fetch(url, {
@@ -271,12 +276,12 @@ async function retrieveText(hash: string, signal?: AbortSignal): Promise<{ text:
     });
     const body = await response.text();
     if (!response.ok)
-      return { text: `Tokenfold retrieve failed (HTTP ${response.status}): ${body.trim() || hash}`, isError: true };
+      return { text: `Headroom retrieve failed (HTTP ${response.status}): ${body.trim() || hash}`, isError: true };
     const parsed = JSON.parse(body) as Record<string, unknown>;
     const original = parsed.original_content ?? parsed.content;
     return { text: typeof original === 'string' ? original : JSON.stringify(parsed, null, 2), isError: false };
   } catch (e) {
-    return { text: `Tokenfold retrieve failed for ${hash}: ${(e as Error).message}`, isError: true };
+    return { text: `Headroom retrieve failed for ${hash}: ${(e as Error).message}`, isError: true };
   }
 }
 
@@ -319,7 +324,7 @@ const TOOLS = [
   {
     name: 'tersio_modes',
     description:
-      'Read or set session-start mode defaults; existing sessions keep theirs. Combo sets a preset; single modes set one; host scopes to one agent. Tokenfold is session-only: see tersio://settings.',
+      'Read or set session-start mode defaults; existing sessions keep theirs. Combo sets a preset; single modes set one; host scopes to one agent. Headroom is session-only: see tersio://settings.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -327,10 +332,11 @@ const TOOLS = [
         caveman: { type: 'string', enum: [...CAVEMAN_DEFAULTS] },
         rtk: { type: 'string', enum: [...RTK_DEFAULTS] },
         ponytail: { type: 'string', enum: [...PONYTAIL_DEFAULTS] },
-        tokenfold: {
+        pstack: { type: 'string', enum: [...PSTACK_DEFAULTS] },
+        headroom: {
           type: 'string',
-          enum: [...TOKENFOLD_DEFAULTS],
-          description: 'Opt-in; uses your Tokenfold install.',
+          enum: [...HEADROOM_DEFAULTS],
+          description: 'Opt-in; uses your Headroom install.',
         },
         codegraph: { type: 'string', enum: [...CODEGRAPH_DEFAULTS] },
         codegraphSync: { type: 'string', enum: [...CODEGRAPH_SYNC_MODES], description: 'live uses a file watcher.' },
@@ -339,14 +345,14 @@ const TOOLS = [
     },
   },
   {
-    name: 'tersio_tokenfold',
+    name: 'tersio_headroom',
     description:
-      'Tokenfold token saver: savings (default), status, retrieve, memory, evals, dashboard. Unmeasured without Tokenfold.',
+      'Headroom token saver: savings (default), status, retrieve, memory, evals, dashboard. Unmeasured without Headroom.',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['savings', 'status', 'retrieve', 'memory', 'evals', 'dashboard'] },
-        suite: { type: 'string', description: 'Eval suite; see tokenfold evals --help.' },
+        suite: { type: 'string', description: 'Eval suite; see headroom evals --help.' },
         hash: { type: 'string', description: 'Retrieve: hash from a <<ccr:HASH>> marker.' },
       },
     },
@@ -472,7 +478,7 @@ async function callTool(
   const args = (call.arguments ?? {}) as StatsToolArgs &
     ActivityToolArgs &
     ModesToolArgs &
-    TokenfoldToolArgs &
+    HeadroomToolArgs &
     CodegraphToolArgs;
   if (name === 'tersio_stats') {
     if (args.range !== undefined && !isRangeKey(args.range))
@@ -509,7 +515,8 @@ async function callTool(
       caveman: oneOf(args.caveman, CAVEMAN_DEFAULTS, 'caveman'),
       rtk: rtkOrPstack(args.rtk, RTK_DEFAULTS, 'rtk'),
       ponytail: oneOf(args.ponytail, PONYTAIL_DEFAULTS, 'ponytail'),
-      tokenfold: rtkOrPstack(args.tokenfold, TOKENFOLD_DEFAULTS, 'tokenfold'),
+      pstack: rtkOrPstack(args.pstack, PSTACK_DEFAULTS, 'pstack'),
+      headroom: rtkOrPstack(args.headroom, HEADROOM_DEFAULTS, 'headroom'),
       codegraph: rtkOrPstack(args.codegraph, CODEGRAPH_DEFAULTS, 'codegraph'),
       codegraphSync: oneOf(
         args.codegraphSync,
@@ -527,12 +534,12 @@ async function callTool(
     const host = asked as HostId | null;
     return { content: [{ type: 'text', text: await modesText(want, host) }] };
   }
-  if (name === 'tersio_tokenfold') {
+  if (name === 'tersio_headroom') {
     // Upstream owns these surfaces; Tersio passes the command through and returns its tail.
     const action = args.action ?? 'savings';
     if (!['savings', 'status', 'retrieve', 'memory', 'evals', 'dashboard'].includes(action))
       throw new RpcError(-32602, 'action must be savings, status, retrieve, memory, evals, or dashboard');
-    if (action === 'status') return { content: [{ type: 'text', text: tokenfoldStatusText() }] };
+    if (action === 'status') return { content: [{ type: 'text', text: headroomStatusText() }] };
     if (action === 'retrieve') {
       const hash = typeof args.hash === 'string' ? args.hash.trim() : '';
       if (!hash) throw new RpcError(-32602, 'hash is required for retrieve');
@@ -540,13 +547,13 @@ async function callTool(
       return { content: [{ type: 'text', text: result.text }], ...(result.isError ? { isError: true } : {}) };
     }
     if (action !== 'savings') {
-      const bin = resolveTokenfoldBinary();
+      const bin = resolveHeadroomBinary();
       if (!bin)
         return {
           content: [
             {
               type: 'text',
-              text: 'Tokenfold: not installed — install it from the dashboard Tools page, or run pip install "tokenfold-ai[all]".',
+              text: 'Headroom: not installed — install it from the dashboard Tools page, or run pip install "headroom-ai[all]".',
             },
           ],
         };
@@ -560,7 +567,7 @@ async function callTool(
         const run = await execFileP(bin, argv, { timeout: 120_000, signal });
         return {
           content: [
-            { type: 'text', text: `${run.stdout}\n${run.stderr}`.trim() || `tokenfold ${argv.join(' ')}: done` },
+            { type: 'text', text: `${run.stdout}\n${run.stderr}`.trim() || `headroom ${argv.join(' ')}: done` },
           ],
         };
       } catch (e) {
@@ -568,22 +575,22 @@ async function callTool(
         const said = `${err.stdout ?? ''}\n${err.stderr ?? ''}`.trim();
         return {
           isError: true,
-          content: [{ type: 'text', text: said || err.message || `tokenfold ${argv.join(' ')} failed` }],
+          content: [{ type: 'text', text: said || err.message || `headroom ${argv.join(' ')} failed` }],
         };
       }
     }
-    const gain = readTokenfoldSavings();
+    const gain = readHeadroomSavings();
     if (!gain.measured)
       return {
         content: [
           {
             type: 'text',
-            text: `Tokenfold savings: not measured — ${gain.failure}. Install Tokenfold, then wrap your tools (tokenfold wrap <tool>, or the switch on the dashboard) so their traffic flows through it.`,
+            text: `Headroom savings: not measured — ${gain.failure}. Install Headroom, then wrap your tools (headroom wrap <tool>, or the switch on the dashboard) so their traffic flows through it.`,
           },
         ],
       };
     const lines = [
-      `Tokenfold savings — lifetime: ${gain.lifetime.tokensSaved.toLocaleString()} of ${gain.lifetime.tokensBefore.toLocaleString()} tokens (${gain.lifetime.savingsPercent.toFixed(1)}%), $${gain.lifetime.costUsd.toFixed(4)} avoided across ${gain.lifetime.calls} calls.`,
+      `Headroom savings — lifetime: ${gain.lifetime.tokensSaved.toLocaleString()} of ${gain.lifetime.tokensBefore.toLocaleString()} tokens (${gain.lifetime.savingsPercent.toFixed(1)}%), $${gain.lifetime.costUsd.toFixed(4)} avoided across ${gain.lifetime.calls} calls.`,
       `Today: ${gain.windows.today.tokensSaved.toLocaleString()} tokens · 7 days: ${gain.windows.last7Days.tokensSaved.toLocaleString()} · 30 days: ${gain.windows.last30Days.tokensSaved.toLocaleString()}.`,
       ...gain.byClient.map(
         (row) => `${row.client}: ${row.calls} calls · ${row.tokensSaved.toLocaleString()} tokens saved`,
@@ -615,7 +622,7 @@ const RESOURCES = [
   {
     uri: 'tersio://settings',
     name: 'Session defaults',
-    description: `Stored mode defaults, currency, and dashboard preferences, not current session state. ${OMP_SESSION_TOKENFOLD_NOTE}.`,
+    description: `Stored mode defaults, currency, and dashboard preferences, not current session state. ${OMP_SESSION_HEADROOM_NOTE}.`,
     mimeType: 'application/json',
   },
   {
@@ -668,7 +675,7 @@ export async function handleMessage(
         capabilities: { tools: {}, resources: {} },
         serverInfo: { name: 'tersio', version: PACKAGE_VERSION },
         instructions:
-          "Tersio watches this machine's agent sessions: usage, sessions, changes, agents, modes, Tokenfold savings.",
+          "Tersio watches this machine's agent sessions: usage, sessions, changes, agents, modes, Headroom savings.",
       };
     } else if (method === 'ping') result = {};
     else if (method === 'tools/list') result = { tools: TOOLS };

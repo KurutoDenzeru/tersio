@@ -1,4 +1,4 @@
-// The optional managed LiteLLM Gateway: one proxy plus its own Tokenfold compressor, owned through a state file.
+// The optional managed LiteLLM Gateway: one proxy plus its own Headroom compressor, owned through a state file.
 // Tersio never writes models.yml or the upstream keys; it validates the user's config and supervises what it started.
 import {execFileSync, spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -17,7 +17,7 @@ import {
 import net from 'node:net';
 import path from 'node:path';
 import {readPluginSettings} from './plugin-settings.ts';
-import {resolveTokenfoldBinary, tersioHome, withResolvers} from './utils.ts';
+import {resolveHeadroomBinary, tersioHome, withResolvers} from './utils.ts';
 
 /** The pinned proxy release: the guardrail contract this integration is validated against. */
 export const LITELLM_PROXY_PIN = 'litellm[proxy]==1.112.3';
@@ -94,10 +94,10 @@ export function readGatewayState(): GatewayState | null {
   }
 }
 
-/** The entry whose `guardrail:` is `tokenfold`, joined back into text for the key checks. */
+/** The entry whose `guardrail:` is `headroom`, joined back into text for the key checks. */
 function guardrailBlock(text: string): string | null {
   const lines = text.split(/\r?\n/).map((line) => line.replace(/\s+#.*$/, '').trimEnd());
-  const hit = lines.findIndex((line) => /^\s*-?\s*guardrail:\s*["']?tokenfold["']?$/.test(line));
+  const hit = lines.findIndex((line) => /^\s*-?\s*guardrail:\s*["']?headroom["']?$/.test(line));
   if (hit === -1) return null;
   let start = hit;
   while (start > 0 && !/^\s*-\s/.test(lines[start]!)) start -= 1;
@@ -125,7 +125,7 @@ const YAML_TRUE = new Set(['true', 'yes', 'on']);
 export function validateGatewayConfig(text: string, compressorPort: number): string[] {
   const block = guardrailBlock(text);
   if (block === null) {
-    return ['guardrails: no entry with `guardrail: tokenfold`; the proxy would run without the compressor'];
+    return ['guardrails: no entry with `guardrail: headroom`; the proxy would run without the compressor'];
   }
   const problems: string[] = [];
   const expectedBase = `http://127.0.0.1:${compressorPort}`;
@@ -165,9 +165,9 @@ model_list:
       api_key: os.environ/OPENAI_API_KEY
 
 guardrails:
-  - guardrail_name: tokenfold-compression
+  - guardrail_name: headroom-compression
     litellm_params:
-      guardrail: tokenfold
+      guardrail: headroom
       mode: pre_call
       api_base: http://127.0.0.1:${compressorPort}
       default_on: true
@@ -260,7 +260,7 @@ function processArgv(pid: number): string | null {
 }
 
 /** The substring that identifies each managed child's command line. */
-const TOOL_OF = { gateway: 'litellm', compressor: 'tokenfold' } as const;
+const TOOL_OF = { gateway: 'litellm', compressor: 'headroom' } as const;
 
 function ownedNow(kind: keyof typeof TOOL_OF, process: OwnedProcess): boolean {
   return alive(process.pid) && argvIs(processArgv(process.pid), process.port, TOOL_OF[kind]);
@@ -269,16 +269,16 @@ function ownedNow(kind: keyof typeof TOOL_OF, process: OwnedProcess): boolean {
 function compressorEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith('TOKENFOLD_') || key.includes('_TARGET_')) continue;
+    if (key.startsWith('HEADROOM_') || key.includes('_TARGET_')) continue;
     env[key] = value;
   }
   return {
     ...env,
-    TOKENFOLD_SKIP_UPSTREAM_CHECK: '1',
-    TOKENFOLD_TELEMETRY: 'off',
-    TOKENFOLD_BEACON: 'off',
+    HEADROOM_SKIP_UPSTREAM_CHECK: '1',
+    HEADROOM_TELEMETRY: 'off',
+    HEADROOM_BEACON: 'off',
     DO_NOT_TRACK: '1',
-    TOKENFOLD_COMPRESSION_CACHE_MB: '16',
+    HEADROOM_COMPRESSION_CACHE_MB: '16',
   };
 }
 
@@ -496,12 +496,12 @@ async function startStackLocked(): Promise<StackResult> {
       detail: `port ${settings.compressorPort} is already in use; stop the process that holds it, or move the compressor: tersio litellm set litellmCompressorPort <port>`,
     };
   }
-  const tokenfold = resolveTokenfoldBinary();
-  if (!tokenfold)
-    return { ok: false, detail: 'Tokenfold binary not found on PATH; the guardrail would have no compressor' };
+  const headroom = resolveHeadroomBinary();
+  if (!headroom)
+    return { ok: false, detail: 'Headroom binary not found on PATH; the guardrail would have no compressor' };
 
   const compressor = detach(
-    tokenfold,
+    headroom,
     ['proxy', '--no-telemetry', '--host', '127.0.0.1', '--port', String(settings.compressorPort), '--mode', 'cache'],
     compressorEnv(),
     'compressor',
@@ -516,7 +516,7 @@ async function startStackLocked(): Promise<StackResult> {
     };
   }
 
-  // `uv tool run` keeps the proxy out of the Tokenfold env, whose LiteLLM is the SDK and cannot boot a proxy.
+  // `uv tool run` keeps the proxy out of the Headroom env, whose LiteLLM is the SDK and cannot boot a proxy.
   const gateway = detach(
     'uv',
     [

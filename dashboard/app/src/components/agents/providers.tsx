@@ -1,4 +1,4 @@
-// Providers: burn, reliability, and subscription tokenfold per provider, plus what one usage window buys.
+// Providers: burn, reliability, and subscription headroom per provider, plus what one usage window buys.
 import {useMemo, useState} from "react"
 import {Badge} from "@/components/ui/badge"
 import type {AgentProviderHour, AgentRow, AgentStats, AgentWindowInsight, AgentWindowSeries,} from "@/lib/data"
@@ -181,7 +181,7 @@ export function ProvidersPage({
       <PageHeader
         title="Providers"
         description={
-          `Burn, reliability and subscription tokenfold per provider over ${AGENT_RANGE_LABEL[agent.range]}.` +
+          `Burn, reliability and subscription headroom per provider over ${AGENT_RANGE_LABEL[agent.range]}.` +
           (coverage ? ` · ${coverage}` : "")
         }
       />

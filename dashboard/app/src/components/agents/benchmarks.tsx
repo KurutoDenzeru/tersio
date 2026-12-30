@@ -83,8 +83,11 @@ function shortName(row: string): string {
   return row
     .replace(/\u0060/g, "")
     .replace(/\(off\)/gi, "")
+    .replace(/^Combo \+ Headroom \+ pstack \+ CodeGraph/i, "Stack")
+    .replace(/^Combo \+ Headroom \+ pstack/i, "All")
     .replace(/^Combo \+ CodeGraph/i, "CodeGraph")
-    .replace(/^Combo \+ Tokenfold/i, "Tokenfold")
+    .replace(/^Combo \+ Headroom/i, "Headroom")
+    .replace(/^Combo \+ pstack/i, "pstack")
     .trim()
 }
 
@@ -504,7 +507,7 @@ export function BenchmarksPage() {
         }
       }
     }
-    // A row is one measurement. The combo files republish the Tokenfold rows under a shorter label,
+    // A row is one measurement. The combo files republish the Headroom rows under a shorter label,
     // so the key is the figure itself and the longer label wins; a row with no figures is dropped.
     const byFigure = new Map<string, { label: string; flow: string; rate: string; note: string }>()
     for (const row of rows) {
@@ -518,7 +521,7 @@ export function BenchmarksPage() {
 
   /** Gate pass rate by mode family: one radar spoke per family, the mean of every gate it publishes. */
   const radar = useMemo(() => {
-    const families = ["Caveman", "Ponytail", "RTK", "Tokenfold", "CodeGraph"]
+    const families = ["Caveman", "Ponytail", "pstack", "RTK", "Headroom", "CodeGraph"]
     const GATES = ["Quality", "Pass", "Fidelity", "Sentinel"]
     return families
       .map((family) => {
@@ -598,7 +601,7 @@ export function BenchmarksPage() {
               label="Payload compressed"
               value={compressed === null ? "\u2014" : compressed.toFixed(1)}
               unit="%"
-              context="Tokenfold on a fixed log block, sentinel intact"
+              context="Headroom on a fixed log block, sentinel intact"
               tone={compressed === null ? undefined : "good"}
             />
           </div>
@@ -747,7 +750,7 @@ export function BenchmarksPage() {
                   <Card
                     title="Compression"
                     icon="gauge"
-                    description="Tokenfold on the fixed log payload, read once on a disposable proxy."
+                    description="Headroom on the fixed log payload, read once on a disposable proxy."
                   >
                     <CompressionGauge saved={compressed} />
                   </Card>

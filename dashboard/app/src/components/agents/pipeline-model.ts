@@ -13,8 +13,9 @@ export type EdgeKey =
   | "codex"
   | "claude"
   | "combo"
-  | "tokenfold"
+  | "headroom"
   | "caveman"
+  | "pstack"
   | "rtk"
   | "ponytail"
   | "codegraph"
@@ -39,7 +40,8 @@ export type NodeId =
   | "prompt"
   | "output"
   | "caveman"
-  | "tokenfold"
+  | "pstack"
+  | "headroom"
   | "rtk"
   | "ponytail"
   | "codegraph"
@@ -55,7 +57,7 @@ export interface GraphEdge {
 
 /** The nodes one frame wraps. The prompt modes chain inside; the opt-in extras share their own band. */
 export const MODE_GROUP: readonly NodeId[] = ["caveman", "rtk", "ponytail"]
-export const OPTIONAL_GROUP: readonly NodeId[] = ["tokenfold", "codegraph"]
+export const OPTIONAL_GROUP: readonly NodeId[] = ["pstack", "headroom", "codegraph"]
 
 /** The injection order: each block appends to the prompt in this sequence. */
 export const CHAIN = ["caveman", "rtk", "ponytail"] as const
@@ -65,7 +67,7 @@ export function pipelineGraph(installedHosts: ReadonlyArray<string>): {
   edges: GraphEdge[]
 } {
   // The opt-in extras are nodes of their own: they hang off the band, not the prompt chain.
-  const nodes: NodeId[] = ["prompt", ...CHAIN, "tokenfold", "codegraph", "output"]
+  const nodes: NodeId[] = ["prompt", ...CHAIN, "pstack", "headroom", "codegraph", "output"]
   for (const host of installedHosts) nodes.push(`host-${host}` as NodeId)
   const edges: GraphEdge[] = [
     { from: "prompt", to: "group-modes" },
@@ -259,7 +261,8 @@ export function defaultPositions(installedHosts: ReadonlyArray<string>): Record<
     rtk: { x: 592, y: 264, w: NODE_W, h: NODE_H },
     ponytail: { x: 864, y: 264, w: NODE_W, h: NODE_H },
     // Optional Feedback: the opt-in extras, one row above the feedback band.
-    tokenfold: { x: 592, y: 56, w: NODE_W, h: NODE_H },
+    pstack: { x: 320, y: 56, w: NODE_W, h: NODE_H },
+    headroom: { x: 592, y: 56, w: NODE_W, h: NODE_H },
     codegraph: { x: 864, y: 56, w: NODE_W, h: NODE_H },
     output: { x: 1136, y: 264, w: NODE_W, h: NODE_H },
   }
@@ -386,13 +389,15 @@ const HOST_FIELDS: Record<
   | "cavemanDefault"
   | "rtkDefault"
   | "ponytailDefault"
-  | "tokenfoldDefault"
+  | "pstackDefault"
+  | "headroomDefault"
   | "codegraphDefault"
 > = {
   caveman: "cavemanDefault",
   rtk: "rtkDefault",
-  tokenfold: "tokenfoldDefault",
+  headroom: "headroomDefault",
   ponytail: "ponytailDefault",
+  pstack: "pstackDefault",
   codegraph: "codegraphDefault",
 }
 
@@ -400,7 +405,7 @@ const HOST_FIELDS: Record<
 export function agentModeRows(
   host: string,
   modes: ModeState | null,
-  tokenfoldRoute?: boolean,
+  headroomRoute?: boolean,
 ): Array<{ key: string; glyph: string; label: string; on: boolean | null; title?: string }> {
   if (!modes) return []
   const section = (modes.hosts?.[host] ?? {}) as Partial<Record<string, string | boolean>>
@@ -408,13 +413,13 @@ export function agentModeRows(
   const shared = modes as unknown as Partial<Record<string, string | boolean>>
   const read = (key: string): string | boolean | undefined =>
     section[HOST_FIELDS[key]] ?? shared[HOST_FIELDS[key]]
-  const tokenfold = String(read("tokenfold") ?? "off")
+  const headroom = String(read("headroom") ?? "off")
   // The saved default is what the user opted into, so the row shows it; a missing route is a title, not a different word.
-  const tokenfoldTitle =
+  const headroomTitle =
     host === "omp"
-      ? `Saved default: ${tokenfold}. ${OMP_SESSION_ONLY_DISCLOSURE}`
-      : tokenfold !== "off" && tokenfoldRoute === false
-        ? "Saved on; this host has no live Tokenfold route yet."
+      ? `Saved default: ${headroom}. ${OMP_SESSION_ONLY_DISCLOSURE}`
+      : headroom !== "off" && headroomRoute === false
+        ? "Saved on; this host has no live Headroom route yet."
         : "Compresses traffic below the shell."
   return [
     {
@@ -430,11 +435,11 @@ export function agentModeRows(
       on: read("rtk") === true,
     },
     {
-      key: "tokenfold",
+      key: "headroom",
       glyph: "🍃",
-      label: host === "omp" && tokenfold === "on" ? "on; session only" : tokenfold,
-      on: tokenfold !== "off",
-      title: tokenfoldTitle,
+      label: host === "omp" && headroom === "on" ? "on; session only" : headroom,
+      on: headroom !== "off",
+      title: headroomTitle,
     },
     {
       key: "ponytail",
@@ -442,7 +447,13 @@ export function agentModeRows(
       label: String(read("ponytail") ?? "off"),
       on: String(read("ponytail") ?? "off") !== "off",
     },
-{
+    {
+      key: "pstack",
+      glyph: "🥔",
+      label: String(read("pstack") ?? "off"),
+      on: String(read("pstack") ?? "off") !== "off",
+    },
+    {
       key: "codegraph",
       glyph: "🕸️",
       label: NO_EXTENSION_HOSTS[host] ? "n/a" : String(read("codegraph") ?? "on"),
@@ -459,10 +470,17 @@ export const MODES = [
     role: "voice",
     note: "terse replies, filler gone",
   },
-{
-    key: "tokenfold",
+  {
+    key: "pstack",
+    glyph: "🥔",
+    name: "pstack",
+    role: "approach",
+    note: "playbook, checks, design",
+  },
+  {
+    key: "headroom",
     glyph: "🍃",
-    name: "tokenfold",
+    name: "headroom",
     role: "compression",
     note: "compresses traffic below the shell",
   },
@@ -490,7 +508,7 @@ export const MODES = [
 ] as const
 /** The nodes a click can set, the field each writes, and the levels that field takes. Every per-agent preset shares the combo entry. */
 export const PICKER: Record<
-  "combo" | "caveman" | "rtk" | "ponytail" | "tokenfold" | "codegraph",
+  "combo" | "caveman" | "rtk" | "ponytail" | "pstack" | "headroom" | "codegraph",
   { field: string; options: ReadonlyArray<{ id: string; label: string }> }
 > = {
   combo: {
@@ -530,8 +548,15 @@ export const PICKER: Record<
       { id: "ultra", label: "Ultra" },
     ],
   },
-tokenfold: {
-    field: "tokenfoldDefault",
+  pstack: {
+    field: "pstackDefault",
+    options: [
+      { id: "off", label: "Off" },
+      { id: "on", label: "On" },
+    ],
+  },
+  headroom: {
+    field: "headroomDefault",
     options: [
       { id: "off", label: "Off" },
       { id: "on", label: "On" },
@@ -563,7 +588,8 @@ export interface DefaultsPayload {
   trim2Default: boolean
   rtkDefault: boolean
   ponytailDefault: string
-  tokenfoldDefault: string
+  pstackDefault: string
+  headroomDefault: string
   codegraphDefault: string
   codegraphSync: string
 }
@@ -579,7 +605,7 @@ export const DEFAULT_ROWS_UI: Array<{
     field: "comboDefault",
     label: "Combo preset",
     glyph: "🧩",
-    hint: "Sets caveman, RTK and Ponytail together.",
+    hint: "Sets caveman, RTK and Ponytail together. pstack is separate.",
     options: [
       { id: "off", label: "Off" },
       { id: "lite", label: "Lite (recommended)" },
@@ -624,8 +650,8 @@ export const DEFAULT_ROWS_UI: Array<{
     ],
   },
   {
-    field: "tokenfoldDefault",
-    label: "Tokenfold",
+    field: "headroomDefault",
+    label: "Headroom",
     glyph: "\u{1F343}",
     hint: "Compress tool outputs and history below the shell. OMP uses a session-only transport.",
     options: [
@@ -645,7 +671,17 @@ export const DEFAULT_ROWS_UI: Array<{
       { id: "ultra", label: "Ultra" },
     ],
   },
-{
+  {
+    field: "pstackDefault",
+    label: "pstack",
+    glyph: "🥔",
+    hint: "Rigor mode. Opt-in, so no preset turns it on or off.",
+    options: [
+      { id: "off", label: "Off" },
+      { id: "on", label: "On" },
+    ],
+  },
+  {
     field: "codegraphDefault",
     label: "CodeGraph",
     glyph: "🕸️",
@@ -664,7 +700,8 @@ export const OFF_DEFAULTS: DefaultsPayload = {
   trim2Default: false,
   rtkDefault: false,
   ponytailDefault: "off",
-  tokenfoldDefault: "off",
+  pstackDefault: "off",
+  headroomDefault: "off",
   codegraphDefault: "on",
   codegraphSync: "live",
 }
@@ -681,7 +718,8 @@ export const ABOUT: Partial<Record<NodeId, string>> = {
   "host-claude":
     "Claude Code loads Tersio's portable plugin, with slash commands and an always-on mode hook.",
   caveman: "Voice. Terse replies; code, commands, paths, and errors stay exact.",
-  tokenfold: "Compresses tool outputs and history below the shell; Tersio tracks the savings.",
+  pstack: "Approach. Picks the playbook, the checks, and the design.",
+  headroom: "Compresses tool outputs and history below the shell; Tersio tracks the savings.",
   rtk: "Tooling. Rewrites a shell command and condenses its output before the model sees it.",
   ponytail: "Size. Caps the diff at the smallest complete change.",
   output: "The turn's result: what the agent answers after every block applied.",
@@ -748,9 +786,9 @@ export function edgeLit(key: EdgeKey, modes: ModeState | null, hostState: HostSt
   if (key === "rtk") return modes.rtkDefault
   if (key === "caveman") return modes.cavemanDefault !== "off"
   if (key === "ponytail") return modes.ponytailDefault !== "off"
-  if (key === "tokenfold") return modes.tokenfoldDefault !== "off"
+  if (key === "headroom") return modes.headroomDefault !== "off"
   if (key === "codegraph") return modes.codegraphDefault !== "off"
-  return null
+  return modes.pstackDefault !== "off"
 }
 
 export function nodeTitle(id: NodeId): string {
@@ -776,7 +814,7 @@ export function nodeState(
     const level = id === "caveman" ? modes?.cavemanDefault : modes?.ponytailDefault
     return { label: isOff(on) ? "off" : level || "on", on }
   }
-  if (id === "tokenfold" || id === "rtk") {
+  if (id === "pstack" || id === "headroom" || id === "rtk") {
     const on = edgeLit(id, modes, hostState)
     return { label: isOff(on) ? "off" : "on", on }
   }
@@ -791,7 +829,8 @@ export function nodeOff(id: NodeId, modes: ModeState | null, hostState: HostStat
   if (id.startsWith("host-")) return isOff(edgeLit(id.slice(5) as EdgeKey, modes, hostState))
   if (
     id === "caveman" ||
-    id === "tokenfold" ||
+    id === "pstack" ||
+    id === "headroom" ||
     id === "rtk" ||
     id === "ponytail" ||
     id === "codegraph"
@@ -822,7 +861,20 @@ export function nodeValue(
     }
     return modes.ponytailDefault
   }
-
+  if (id === "pstack") {
+    if (scope !== "all") {
+      const own = modes.hosts?.[scope]?.pstackDefault
+      if (typeof own === "string") return own
+    }
+    return modes.pstackDefault
+  }
+  if (id === "headroom") {
+    if (scope !== "all") {
+      const own = modes.hosts?.[scope]?.headroomDefault
+      if (typeof own === "string") return own
+    }
+    return modes.headroomDefault
+  }
   if (id === "rtk") {
     if (scope !== "all") {
       const own = modes.hosts?.[scope]?.rtkDefault

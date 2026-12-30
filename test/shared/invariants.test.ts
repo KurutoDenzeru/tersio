@@ -7,7 +7,7 @@ import path from 'node:path';
 import { errorSignature, foldTraces, readAgentStats, rootSessionFile } from '../../extensions/shared/agent-stats.ts';
 import type { AgentTraceRow } from '../../extensions/shared/agent-types.ts';
 import { cacheDelete, cacheGet, cacheKeys, cachePut } from '../../extensions/shared/cache-store.ts';
-import { sameProxyEndpoint, stripJsonComments } from '../../extensions/shared/tokenfold-routing.ts';
+import { sameProxyEndpoint, stripJsonComments } from '../../extensions/shared/headroom-routing.ts';
 import { spliceNestedKey, spliceTopLevelKey } from '../../extensions/shared/jsonc-edit.ts';
 import { priceFor, priceResolver, savePricesOverride } from '../../extensions/shared/pricing.ts';
 import { readPluginSettings, tersioSettingsFile, updateSettings } from '../../extensions/shared/plugin-settings.ts';

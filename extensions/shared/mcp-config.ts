@@ -1,5 +1,5 @@
 // One MCP server for every Tersio host. Retrieval, modes, and stats live in `tersio mcp`; no
-// second Tokenfold MCP entry is installed.
+// second Headroom MCP entry is installed.
 
 import fs, {realpathSync} from 'node:fs';
 import path from 'node:path';

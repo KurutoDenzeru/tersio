@@ -7,8 +7,8 @@ import {
     tersioMcpConfigured,
     tersioMcpFile,
 } from '../../extensions/shared/mcp-config.ts';
-import {ompCachedEndpoint, ompModelsDb, restoreOmpGateway} from '../../extensions/shared/tokenfold-proxy.ts';
-import {readTokenfoldRoute} from '../../extensions/shared/tokenfold-routing.ts';
+import {ompCachedEndpoint, ompModelsDb, restoreOmpGateway} from '../../extensions/shared/headroom-proxy.ts';
+import {readHeadroomRoute} from '../../extensions/shared/headroom-routing.ts';
 import {ompHostProfile, ompMcpProfile, ompPluginsDir, setOmpHostPaths} from '../../extensions/shared/utils.ts';
 import {sqliteAvailable, sqliteExec} from '../../extensions/shared/sqlite.ts';
 import {withHome} from '../helpers/env.ts';
@@ -152,7 +152,7 @@ test('OMP does not trim spaces from the default agent directory', () => {
   });
 });
 
-test('Tokenfold reads and restores only the selected OMP profile', () => {
+test('Headroom reads and restores only the selected OMP profile', () => {
   withHome((home) => {
     process.env.OMP_PROFILE = 'work';
     process.env.PI_CONFIG_DIR = '.custom-omp';
@@ -172,10 +172,10 @@ test('Tokenfold reads and restores only the selected OMP profile', () => {
 
     const proxied = models.replace(
       '    baseUrl: https://example.test/v1',
-      '    # tersio-tokenfold-upstream: https://example.test/v1\n    baseUrl: http://127.0.0.1:8787/v1',
+      '    # tersio-headroom-upstream: https://example.test/v1\n    baseUrl: http://127.0.0.1:8787/v1',
     );
     writeFileSync(path.join(profileDir, 'models.yml'), proxied, 'utf8');
-    const route = readTokenfoldRoute('omp', 'http://127.0.0.1:8787/');
+    const route = readHeadroomRoute('omp', 'http://127.0.0.1:8787/');
     expect(route.measured).toBe(true);
     expect(route.provider).toBe('example');
     expect(route.routed).toBe(true);
@@ -186,21 +186,21 @@ test('Tokenfold reads and restores only the selected OMP profile', () => {
   });
 });
 
-test('Tokenfold refuses an invalid OMP profile without creating or changing files', () => {
+test('Headroom refuses an invalid OMP profile without creating or changing files', () => {
   withHome((home) => {
     process.env.OMP_PROFILE = '../escape';
     const defaultDir = path.join(home, '.omp', 'agent');
     const defaultFile = path.join(defaultDir, 'models.yml');
     mkdirSync(defaultDir, { recursive: true });
     writeFileSync(defaultFile, 'providers:\n', 'utf8');
-    expect(readTokenfoldRoute('omp').measured).toBe(false);
+    expect(readHeadroomRoute('omp').measured).toBe(false);
     expect(restoreOmpGateway()).toBe(false);
     expect(readFileSync(defaultFile, 'utf8')).toBe('providers:\n');
     expect(existsSync(path.join(home, 'escape'))).toBe(false);
   });
 });
 
-test.skipIf(!sqliteAvailable())('Tokenfold reads the OMP model catalog from the active profile data directory', () => {
+test.skipIf(!sqliteAvailable())('Headroom reads the OMP model catalog from the active profile data directory', () => {
   withHome((home) => {
     process.env.OMP_PROFILE = 'work';
     process.env.PI_CONFIG_DIR = '.custom-omp';

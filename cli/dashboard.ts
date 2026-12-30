@@ -17,19 +17,19 @@ import type {Socket} from 'node:net';
 import net from 'node:net';
 import os from 'node:os';
 import {gzipSync} from 'node:zlib';
-import {readTokenfoldRoute} from '../extensions/shared/tokenfold-routing.ts';
+import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
 import {hostCap, opencodeConfigDir} from '../extensions/shared/host-caps.ts';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {CurrencyCode} from './currency.ts';
 import {isCurrencyCode} from './currency.ts';
 import {qrTerminal} from './qr.ts';
-import {ensureTokenfoldRuntime} from '../extensions/shared/tokenfold-runtime.ts';
-import {routedTokenfoldUpstreams} from '../extensions/shared/tokenfold-routes.ts';
+import {ensureHeadroomRuntime} from '../extensions/shared/headroom-runtime.ts';
+import {routedHeadroomUpstreams} from '../extensions/shared/headroom-routes.ts';
 import {handleBenchRoutes} from './dashboard-bench.ts';
 import {handleCodeGraphRoutes} from './dashboard-codegraph.ts';
 import {installedCodegraphVersion} from './codegraph-bundle.ts';
-import {handleTokenfoldRoutes} from './dashboard-tokenfold.ts';
+import {handleHeadroomRoutes} from './dashboard-headroom.ts';
 import {handleVendorRoutes} from './dashboard-vendor.ts';
 import {handleHostRoutes} from './dashboard-hosts.ts';
 import {
@@ -39,10 +39,11 @@ import {
     COMBO_PRESET_MODES,
     getOmpAgentDir,
     getOmpPluginsDir,
-    TOKENFOLD_DEFAULTS,
+    HEADROOM_DEFAULTS,
     PACKAGE_NAME,
     PACKAGE_VERSION,
     PONYTAIL_DEFAULTS,
+    PSTACK_DEFAULTS,
 } from './common.ts';
 import type {BackupSchedule, HostDefaultField, Profile} from './profile.ts';
 import {
@@ -62,7 +63,7 @@ import {REMOTE_MARKS} from '../extensions/shared/brand-marks.ts';
 import type {UpdatePrefs} from './dashboard-update.ts';
 import {setUpdatePrefs, startApply, startCheck, startUpdateWatch, updateView} from './dashboard-update.ts';
 import {normalizeComboLevel} from '../extensions/shared/session-state.ts';
-import {OMP_SESSION_TOKENFOLD_NOTE} from './modes.ts';
+import {OMP_SESSION_HEADROOM_NOTE} from './modes.ts';
 import {detectHosts, dshHome, dshPresent, dshVersionBinary, hostAgentInfo} from './hosts.ts';
 import {checkHostTrees} from './host-tree.ts';
 import {
@@ -71,7 +72,7 @@ import {
     ompAgentDir,
     openCommand,
     resolveCodexBinary,
-    resolveTokenfoldBinary,
+    resolveHeadroomBinary,
     resolveHostBinary,
     resolveRtkBinary,
     ruleBodyProblem,
@@ -112,6 +113,7 @@ import {
     cachedScorecard,
     cachedScorecardSync,
     CAVEMAN_PIN,
+    PSTACK_PIN,
     refreshScorecard,
     upstreamHistory,
 } from './upstream.ts';
@@ -123,7 +125,7 @@ import {
     isAgentView,
     isRangeKey,
     readAgentRequestEntry,
-    readTokenfoldReport,
+    readHeadroomReport,
     readSessionTrace,
 } from '../extensions/shared/agent-stats.ts';
 import {agentStats, DEFAULT_AGENT_RANGE} from '../extensions/shared/agent-snapshot.ts';
@@ -217,14 +219,16 @@ function modeVersion(installed: string | null, upstream: string | null): ModeVer
 }
 
 /** The per-mode versions the canvas badges read, from the shipped pins and the last scorecard. */
-function modeVersions(rtk: string | null, tokenfold: string | null): Record<string, ModeVersion> {
+function modeVersions(rtk: string | null, headroom: string | null): Record<string, ModeVersion> {
   const sources = cachedScorecardSync()?.sources ?? [];
   const upstreamOf = (name: string): string | null => sources.find((row) => row.source === name)?.upstream ?? null;
   return {
     caveman: modeVersion(CAVEMAN_PIN, upstreamOf('Caveman')),
     ponytail: modeVersion(ponytailVersion(), upstreamOf('Ponytail')),
+    // The scorecard pins pstack to a commit, so its readable version is the short SHA.
+    pstack: modeVersion(PSTACK_PIN.slice(0, 7), upstreamOf('pstack')),
     rtk: modeVersion(rtk, upstreamOf('RTK')),
-    tokenfold: modeVersion(tokenfold, upstreamOf('Tokenfold')),
+    headroom: modeVersion(headroom, upstreamOf('Headroom')),
   };
 }
 
@@ -347,7 +351,8 @@ export async function statusJson(): Promise<string> {
     caveman: profile.cavemanDefault,
     rtk: profile.rtkDefault ? 'on' : 'off',
     ponytail: profile.ponytailDefault,
-    tokenfold: profile.tokenfoldDefault,
+    pstack: profile.pstackDefault,
+    headroom: profile.headroomDefault,
     codegraph: profile.codegraphDefault,
     codegraphSync: profile.codegraphSync,
   });
@@ -365,19 +370,19 @@ interface HostJob {
 const hostJobs = new Map<string, HostJob>();
 
 /** The third-party binary Tersio installs and removes; rtk manages its own, so anything else is a bad request. */
-export function isVendorTool(tool: string): tool is 'tokenfold' {
-  return tool === 'tokenfold';
+export function isVendorTool(tool: string): tool is 'headroom' {
+  return tool === 'headroom';
 }
 
-/** The one Tokenfold install job, so the Tools page can poll until the binary appears or the pip run fails. */
-const tokenfoldJob: { startedAt: number; code: number | null; error: string | null } = {
+/** The one Headroom install job, so the Tools page can poll until the binary appears or the pip run fails. */
+const headroomJob: { startedAt: number; code: number | null; error: string | null } = {
   startedAt: 0,
   code: null,
   error: null,
 };
 /** pip's stderr stays in memory for this run, then its tail lands in the activity log a failure reads. */
-const TOKENFOLD_LOG_CAP = 16 * 1024;
-let tokenfoldStderr = '';
+const HEADROOM_LOG_CAP = 16 * 1024;
+let headroomStderr = '';
 
 function tailOf(text: string, lines = 6): string | null {
   const parts = text.trim().split(/\r?\n/);
@@ -385,50 +390,50 @@ function tailOf(text: string, lines = 6): string | null {
 }
 
 /** The state the Tools page polls; `error` is the pip output tail once a run has failed. */
-function tokenfoldInstallState(): { startedAt: number; code: number | null; error: string | null } {
-  if (tokenfoldJob.code !== null && tokenfoldJob.code !== 0 && !tokenfoldJob.error) {
-    tokenfoldJob.error = tailOf(tokenfoldStderr) ?? 'the pip run failed without output';
+function headroomInstallState(): { startedAt: number; code: number | null; error: string | null } {
+  if (headroomJob.code !== null && headroomJob.code !== 0 && !headroomJob.error) {
+    headroomJob.error = tailOf(headroomStderr) ?? 'the pip run failed without output';
   }
-  return { ...tokenfoldJob };
+  return { ...headroomJob };
 }
 
-/** Installs Tokenfold on request: uv first, pip --user as the fallback whose scripts dir the resolver probes. */
-function spawnTokenfoldInstall(): boolean {
+/** Installs Headroom on request: uv first, pip --user as the fallback whose scripts dir the resolver probes. */
+function spawnHeadroomInstall(): boolean {
   const uv = resolveHostBinary('uv');
   const cmd = uv ? 'uv' : process.platform === 'win32' ? 'pip' : 'python3';
   const args = uv
-    ? ['tool', 'install', 'tokenfold-ai[all]']
+    ? ['tool', 'install', 'headroom-ai[all]']
     : process.platform === 'win32'
-      ? ['install', '--user', 'tokenfold-ai[all]']
-      : ['-m', 'pip', 'install', '--user', 'tokenfold-ai[all]'];
-  tokenfoldStderr = '';
+      ? ['install', '--user', 'headroom-ai[all]']
+      : ['-m', 'pip', 'install', '--user', 'headroom-ai[all]'];
+  headroomStderr = '';
   const child = spawn(cmd, args, { detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
-  tokenfoldJob.startedAt = Date.now();
-  tokenfoldJob.code = null;
-  tokenfoldJob.error = null;
-  recordActivity('agent', 'Tokenfold install started');
+  headroomJob.startedAt = Date.now();
+  headroomJob.code = null;
+  headroomJob.error = null;
+  recordActivity('agent', 'Headroom install started');
   child.stderr?.on('data', (chunk: Buffer) => {
-    tokenfoldStderr = (tokenfoldStderr + chunk.toString()).slice(-TOKENFOLD_LOG_CAP);
+    headroomStderr = (headroomStderr + chunk.toString()).slice(-HEADROOM_LOG_CAP);
   });
   child.on('exit', (code) => {
-    tokenfoldJob.code = code ?? 0;
-    const ok = tokenfoldJob.code === 0;
+    headroomJob.code = code ?? 0;
+    const ok = headroomJob.code === 0;
     if (!ok) {
-      tokenfoldJob.error = tailOf(tokenfoldStderr) ?? 'the pip run failed without output';
+      headroomJob.error = tailOf(headroomStderr) ?? 'the pip run failed without output';
       // The failing output is the one thing worth keeping, so it goes where the Logs page already reads.
-      recordActivity('agent', 'Tokenfold install output', tokenfoldJob.error.slice(-1500), false);
+      recordActivity('agent', 'Headroom install output', headroomJob.error.slice(-1500), false);
     }
     recordActivity(
       'agent',
-      `Tokenfold install ${ok ? 'finished' : 'failed'}`,
-      ok ? undefined : tokenfoldJob.error?.split('\n')[0],
+      `Headroom install ${ok ? 'finished' : 'failed'}`,
+      ok ? undefined : headroomJob.error?.split('\n')[0],
       ok,
     );
   });
   child.on('error', (error) => {
-    tokenfoldJob.code = -1;
-    tokenfoldJob.error = error.message;
-    recordActivity('agent', 'Tokenfold install failed', error.message, false);
+    headroomJob.code = -1;
+    headroomJob.error = error.message;
+    recordActivity('agent', 'Headroom install failed', error.message, false);
   });
   child.unref();
   return true;
@@ -522,8 +527,8 @@ function rtkVersion(bin: string): string | null {
   }
 }
 
-function tokenfoldVersion(bin: string): string | null {
-  // Tokenfold prints `tokenfold, version 0.40.0`; keep the bare version so the UI reads like the agents' rows.
+function headroomVersion(bin: string): string | null {
+  // Headroom prints `headroom, version 0.40.0`; keep the bare version so the UI reads like the agents' rows.
   const raw = rtkVersion(bin);
   const m = raw?.match(/version\s+(\S+)/);
   return m ? m[1] : raw;
@@ -552,10 +557,10 @@ const agentDir = (id: 'omp' | 'pi' | 'pig' | 'opencode' | 'dsh' | 'codex' | 'cla
 
 export function healthJson(): string {
   const rtkBin = resolveRtkBinary();
-  const tokenfoldBin = resolveTokenfoldBinary();
-  // Each --version is a blocking child (tokenfold ~0.5 s), so each runs once per request.
+  const headroomBin = resolveHeadroomBinary();
+  // Each --version is a blocking child (headroom ~0.5 s), so each runs once per request.
   const rtkVer = rtkBin ? rtkVersion(rtkBin) : null;
-  const tokenfoldVer = tokenfoldBin ? tokenfoldVersion(tokenfoldBin) : null;
+  const headroomVer = headroomBin ? headroomVersion(headroomBin) : null;
   const detectedOmpPath = ompPath();
   const detectedPiPath = piPath();
   const detectedPigPath = pigPath();
@@ -594,14 +599,14 @@ export function healthJson(): string {
       version: rtkVer,
       path: rtkBin || 'not found in PATH',
     },
-    tokenfold: {
-      present: tokenfoldBin !== null,
-      version: tokenfoldVer,
-      path: tokenfoldBin || 'not found in PATH',
+    headroom: {
+      present: headroomBin !== null,
+      version: headroomVer,
+      path: headroomBin || 'not found in PATH',
     },
     // The shipped-build pins: what this dashboard's own tree carries, not what upstream released.
-    modes: { caveman: CAVEMAN_PIN.replace(/^v/, ''), ponytail: ponytailVersion() },
-    modeVersions: modeVersions(rtkVer, tokenfoldVer),
+    modes: { caveman: CAVEMAN_PIN.replace(/^v/, ''), ponytail: ponytailVersion(), pstack: null },
+    modeVersions: modeVersions(rtkVer, headroomVer),
     home: tersioHome(),
   });
 }
@@ -739,6 +744,21 @@ function computeDoctorRows(): DoctorRow[] {
       ruleAge !== null,
       ruleAge && ruleAt ? `${cavemanPin} (updated ${ruleAge} · ${ruleAt})` : rule,
     );
+    // The pstack body is a Tersio fork with no remote, so this row proves it is usable, not current.
+    const pstackRule = path.join(tersioPluginDir, 'extensions', 'pstack', 'rule.md');
+    let pstackProblem: string | null = 'missing — run: tersio install';
+    try {
+      pstackProblem = ruleBodyProblem(readFileSync(pstackRule, 'utf8'));
+    } catch {
+      /* missing stays */
+    }
+    const pstackAge = ageStr(pstackRule);
+    const pstackAt = absTime(pstackRule);
+    addon(
+      '🥔 pstack',
+      pstackProblem === null,
+      pstackProblem ?? `${upstreamPin('pstack', PSTACK_PIN.slice(0, 7))} (updated ${pstackAge} · ${pstackAt})`,
+    );
   }
   const rtkVer = rtkBin ? rtkVersion(rtkBin) : null;
   const rtkAge = rtkBin ? ageStr(rtkBin) : null;
@@ -749,8 +769,8 @@ function computeDoctorRows(): DoctorRow[] {
     rtkVer && rtkAge && rtkAt ? `${rtkVer} (updated ${rtkAge} · ${rtkAt})` : rtkBin || 'not found in PATH',
   );
   // Opt-in and user-owned: the row reports the binary when it exists and stays quiet when it does not.
-  const tokenfoldBin = resolveTokenfoldBinary();
-  if (tokenfoldBin) addon('🍃 Tokenfold binary', true, tokenfoldVersion(tokenfoldBin) ?? tokenfoldBin);
+  const headroomBin = resolveHeadroomBinary();
+  if (headroomBin) addon('🍃 Headroom binary', true, headroomVersion(headroomBin) ?? headroomBin);
   if (ompDir) {
     // Ponytail rides inside the plugin now, so the version comes from the vendored copy, not a sibling package.
     const ponytailPkg = path.join(tersioPluginDir, 'extensions', 'ponytail', 'package.json');
@@ -854,7 +874,8 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
       'cavemanDefault',
       'rtkDefault',
       'ponytailDefault',
-      'tokenfoldDefault',
+      'pstackDefault',
+      'headroomDefault',
       'codegraphDefault',
     ].filter((key) => String(body[key]) === 'inherit');
     if (inherited.length > 0 && !body.host) return { ok: false, error: 'inherit applies to one agent — pass a host' };
@@ -890,12 +911,19 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
       events.push(`Ponytail to ${v}`);
       if (!changedFields.includes('ponytailDefault')) changedFields.push('ponytailDefault');
     }
-    if (body.tokenfoldDefault !== undefined) {
-      const v = String(body.tokenfoldDefault);
-      if (v !== 'inherit' && !TOKENFOLD_DEFAULTS.has(v)) return { ok: false, error: 'unknown tokenfold level' };
-      profile.tokenfoldDefault = v;
-      events.push(`Tokenfold to ${v}`);
-      changedFields.push('tokenfoldDefault');
+    if (body.pstackDefault !== undefined) {
+      const v = String(body.pstackDefault);
+      if (v !== 'inherit' && !PSTACK_DEFAULTS.has(v)) return { ok: false, error: 'unknown pstack level' };
+      profile.pstackDefault = v;
+      events.push(`pstack to ${v}`);
+      changedFields.push('pstackDefault');
+    }
+    if (body.headroomDefault !== undefined) {
+      const v = String(body.headroomDefault);
+      if (v !== 'inherit' && !HEADROOM_DEFAULTS.has(v)) return { ok: false, error: 'unknown headroom level' };
+      profile.headroomDefault = v;
+      events.push(`Headroom to ${v}`);
+      changedFields.push('headroomDefault');
     }
     if (body.codegraphDefault !== undefined) {
       const v = String(body.codegraphDefault);
@@ -970,8 +998,8 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
       recordActivity('mode', title, hostScope ? `Applies to new ${hostScope} sessions.` : 'Applies to new sessions.');
     return {
       ok: true,
-      ...(body.tokenfoldDefault === 'on' && (!hostScope || hostScope === 'omp')
-        ? { warning: OMP_SESSION_TOKENFOLD_NOTE }
+      ...(body.headroomDefault === 'on' && (!hostScope || hostScope === 'omp')
+        ? { warning: OMP_SESSION_HEADROOM_NOTE }
         : {}),
       profile: {
         comboDefault: profile.comboDefault,
@@ -979,7 +1007,8 @@ function saveDefaults(body: Record<string, unknown>): Promise<SaveDefaultsResult
         rtkDefault: profile.rtkDefault,
         trim2Default: profile.trim2Default,
         ponytailDefault: profile.ponytailDefault,
-        tokenfoldDefault: profile.tokenfoldDefault,
+        pstackDefault: profile.pstackDefault,
+        headroomDefault: profile.headroomDefault,
         codegraphDefault: profile.codegraphDefault,
         codegraphSync: profile.codegraphSync,
         backupSchedule: profile.backupSchedule,
@@ -1101,13 +1130,13 @@ async function exportDashboard(exportFile: string, currency: CurrencyCode): Prom
   const b64 = icon.split(',')[1] ?? '';
   // atob yields one byte per char, so a Uint8Array is needed or bytes >= 0x80 double and corrupt the webp.
   const brandBytes = `(() => { const c = atob(${JSON.stringify(b64)}); const v = new Uint8Array(c.length); for (let i = 0; i < c.length; i++) v[i] = c.charCodeAt(i); return v; })()`;
-  // The exported Tools page has no server to read Tokenfold's CLI, so the snapshot carries what it said now.
-  const tokenfold = await readTokenfoldReport();
+  // The exported Tools page has no server to read Headroom's CLI, so the snapshot carries what it said now.
+  const headroom = await readHeadroomReport();
   const inline = bundle
     .replace(
       'window.__TERSIO_SNAP = null;',
       () =>
-        `window.__TERSIO_SNAP = ${escapeInline(JSON.stringify({ currency, agent: agentStats(DEFAULT_AGENT_RANGE), tokenfold, health: parseOwnJson(healthJson(), 'health'), doctor: getDoctorReport() }))};`,
+        `window.__TERSIO_SNAP = ${escapeInline(JSON.stringify({ currency, agent: agentStats(DEFAULT_AGENT_RANGE), headroom, health: parseOwnJson(healthJson(), 'health'), doctor: getDoctorReport() }))};`,
     )
     // A mark is an HTML attribute or JSX prop; match every quote or the file keeps an unresolvable reference.
     .replace(
@@ -1309,16 +1338,16 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
       return;
     }
     if (
-      await handleTokenfoldRoutes(req, res, {
+      await handleHeadroomRoutes(req, res, {
         json,
         bodyOf,
-        spawnTokenfoldInstall,
-        tokenfoldInstallState,
-        ensureRuntime: ensureTokenfoldRuntime,
+        spawnHeadroomInstall,
+        headroomInstallState,
+        ensureRuntime: ensureHeadroomRuntime,
       })
     )
       return;
-    if (await handleVendorRoutes(req, res, { json, bodyOf, spawnTokenfoldInstall, isVendorTool })) return;
+    if (await handleVendorRoutes(req, res, { json, bodyOf, spawnHeadroomInstall, isVendorTool })) return;
     if (await handleHostRoutes(req, res, { json, bodyOf, detectHosts, hostJobs, spawnCli })) return;
     if (handleBenchRoutes(req, res, { json })) return;
     if (await handleCodeGraphRoutes(req, res, { json, bodyOf })) return;
@@ -1572,7 +1601,8 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
           cavemanDefault: profile.cavemanDefault,
           rtkDefault: profile.rtkDefault,
           ponytailDefault: profile.ponytailDefault,
-          tokenfoldDefault: profile.tokenfoldDefault,
+          pstackDefault: profile.pstackDefault,
+          headroomDefault: profile.headroomDefault,
           codegraphDefault: profile.codegraphDefault,
           codegraphSync: profile.codegraphSync,
           hosts,
@@ -1833,14 +1863,14 @@ async function runDashboard(options: DashboardOptions): Promise<void> {
         const qr = process.stdout.isTTY && !process.env.NO_COLOR ? qrTerminal(lan) : null;
         if (qr) console.log(qr);
       }
-      const runtimeBin = resolveTokenfoldBinary();
-      if (runtimeBin && detectHosts().some((host) => readTokenfoldRoute(host.id).routed)) {
+      const runtimeBin = resolveHeadroomBinary();
+      if (runtimeBin && detectHosts().some((host) => readHeadroomRoute(host.id).routed)) {
         try {
-          const needs = routedTokenfoldUpstreams();
-          if (needs.conflict) console.error(`[warn] Tokenfold not started: ${needs.conflict}`);
-          else void ensureTokenfoldRuntime(runtimeBin, needs.upstreams);
+          const needs = routedHeadroomUpstreams();
+          if (needs.conflict) console.error(`[warn] Headroom not started: ${needs.conflict}`);
+          else void ensureHeadroomRuntime(runtimeBin, needs.upstreams);
         } catch (error) {
-          console.error(`[warn] Tokenfold not started: ${(error as Error).message}`);
+          console.error(`[warn] Headroom not started: ${(error as Error).message}`);
         }
       }
       startUpdateWatch();

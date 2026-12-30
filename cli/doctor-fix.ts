@@ -17,20 +17,20 @@ import {
 } from './common.ts';
 import {execNetwork, sayTagged} from './interactive.ts';
 import {wireRtk} from './rtk-wiring.ts';
-import {ensureTokenfoldRuntime} from '../extensions/shared/tokenfold-runtime.ts';
-import {routedTokenfoldUpstreams} from '../extensions/shared/tokenfold-routes.ts';
-import {TOKENFOLD_INSTALL_HINT} from '../extensions/tokenfold/index.ts';
+import {ensureHeadroomRuntime} from '../extensions/shared/headroom-runtime.ts';
+import {routedHeadroomUpstreams} from '../extensions/shared/headroom-routes.ts';
+import {HEADROOM_INSTALL_HINT} from '../extensions/headroom/index.ts';
 import {
     ompAgentDir,
     readTextIfExists,
-    resolveTokenfoldBinary,
+    resolveHeadroomBinary,
     resolveHostBinary,
     resolveRtkBinary,
     RTK_INSTALL_DOCS,
     shimCommand,
 } from '../extensions/shared/utils.ts';
-import {tokenfoldProxyUrl, hostHasStaticProxyRoutes} from '../extensions/shared/tokenfold-proxy.ts';
-import {readTokenfoldRoute} from '../extensions/shared/tokenfold-routing.ts';
+import {headroomProxyUrl, hostHasStaticProxyRoutes} from '../extensions/shared/headroom-proxy.ts';
+import {readHeadroomRoute} from '../extensions/shared/headroom-routing.ts';
 import {runLatestUpdate} from './update.ts';
 import {
     dropEmptyDirs,
@@ -51,7 +51,7 @@ import {setClaudeRtkHook} from '../extensions/shared/claude-state.ts';
 import {readRtkDefault} from '../extensions/shared/plugin-settings.ts';
 import {repointTersioMcp, tersioMcpHosts, tersioMcpStale} from '../extensions/shared/mcp-config.ts';
 
-type FixTarget = 'extensions' | 'registrations' | 'rtk' | 'ponytail' | 'cli' | 'service' | 'tokenfold' | 'mcp';
+type FixTarget = 'extensions' | 'registrations' | 'rtk' | 'ponytail' | 'cli' | 'service' | 'headroom' | 'mcp';
 type FixRequest = FixTarget | 'all';
 
 /** Pids of `opencode serve --service` processes whose service manager no longer tracks them. The orphan holds the managed port, so the next start exits 1. */
@@ -441,7 +441,7 @@ async function fixOpencodeService(): Promise<void> {
 function durableProxyWanted(): boolean {
   return detectHosts().some((host) => {
     try {
-      const route = readTokenfoldRoute(host.id);
+      const route = readHeadroomRoute(host.id);
       return route.routed || route.unreadable === true || hostHasStaticProxyRoutes(host.id);
     } catch {
       return true;
@@ -450,26 +450,26 @@ function durableProxyWanted(): boolean {
 }
 
 /** Reuse a healthy proxy or start one without interrupting other users. */
-async function fixTokenfoldProxies(): Promise<void> {
-  const bin = resolveTokenfoldBinary();
-  if (!bin) throw new Error(`tokenfold is not installed — get it from ${TOKENFOLD_INSTALL_HINT}`);
+async function fixHeadroomProxies(): Promise<void> {
+  const bin = resolveHeadroomBinary();
+  if (!bin) throw new Error(`headroom is not installed — get it from ${HEADROOM_INSTALL_HINT}`);
   if (dryRun) {
     sayTagged(
-      `  [dry-run] would reuse a healthy proxy or start one on ${tokenfoldProxyUrl()} without stopping existing proxies`,
+      `  [dry-run] would reuse a healthy proxy or start one on ${headroomProxyUrl()} without stopping existing proxies`,
     );
     return;
   }
   if (!durableProxyWanted()) {
-    sayTagged(`  [ok] no agent routes through the shared Tokenfold proxy (${tokenfoldProxyUrl()}); OMP sessions compress in their own Tokenfold child`);
+    sayTagged(`  [ok] no agent routes through the shared Headroom proxy (${headroomProxyUrl()}); OMP sessions compress in their own Headroom child`);
     return;
   }
-  const needs = routedTokenfoldUpstreams();
+  const needs = routedHeadroomUpstreams();
   if (needs.conflict) throw new Error(needs.conflict);
   if (needs.unknown.length > 0)
     sayTagged(
-      `  [warn] no original endpoint recorded for ${needs.unknown.join(', ')}; the proxy uses its saved or public upstream. If that agent used a custom URL, turn Tokenfold off, set the URL again, then turn it on`,
+      `  [warn] no original endpoint recorded for ${needs.unknown.join(', ')}; the proxy uses its saved or public upstream. If that agent used a custom URL, turn Headroom off, set the URL again, then turn it on`,
     );
-  const result = await ensureTokenfoldRuntime(bin, needs.upstreams);
+  const result = await ensureHeadroomRuntime(bin, needs.upstreams);
   if (!result.ok) throw new Error(result.detail);
   sayTagged(`  [ok] ${result.detail}`);
 }
@@ -513,7 +513,7 @@ async function runDoctorRepairs(targets: FixRequest[]): Promise<string[]> {
   if (want('rtk')) await attempt('rtk', () => fixRtk());
   if (want('ponytail')) await attempt('ponytail', () => fixPonytail(getOmpPluginsDir()));
   if (want('cli')) await attempt('cli', fixCli);
-  if (want('tokenfold')) await attempt('tokenfold', fixTokenfoldProxies);
+  if (want('headroom')) await attempt('headroom', fixHeadroomProxies);
   if (want('mcp')) await attempt('mcp', fixMcp);
   if (want('service')) await attempt('opencode service', fixOpencodeService);
   return failed;

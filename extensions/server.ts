@@ -5,7 +5,8 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from '@opencode/plugin';
 import cavemanSessionExtension from './caveman/index.ts';
-import tokenfoldSessionExtension from './tokenfold/index.ts';
+import pstackSessionExtension from './pstack/index.ts';
+import headroomSessionExtension from './headroom/index.ts';
 import rtkSessionExtension from './rtk/session.ts';
 import rtkFilterExtension, {
   FILTER_BY_TOOL,
@@ -177,7 +178,8 @@ const plugin: Plugin.Plugin = {
 
     for (const extension of [
       cavemanSessionExtension,
-      tokenfoldSessionExtension,
+      pstackSessionExtension,
+      headroomSessionExtension,
       rtkSessionExtension,
       rtkFilterExtension,
       comboToggleExtension,

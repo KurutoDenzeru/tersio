@@ -31,15 +31,15 @@ import {adaptCavemanFull} from '../extensions/shared/updater.ts';
 import {CODEGRAPH_NPM_LATEST, installedCodegraphVersion} from './codegraph-bundle.ts';
 import {
     fetchJson,
-    TOKENFOLD_RELEASE_API,
-    TOKENFOLD_REPO,
+    HEADROOM_RELEASE_API,
+    HEADROOM_REPO,
     httpsGet,
     httpsGetBuffer,
     normalizeRtkVersion,
     piAgentDir,
     pigAgentDir,
     readTextIfExists,
-    resolveTokenfoldBinary,
+    resolveHeadroomBinary,
     resolveRtkBinary,
     RTK_RELEASE_API,
     RTK_REPO,
@@ -71,11 +71,14 @@ const PONYTAIL_FORKS: ReadonlyArray<readonly [string, string]> = [
 
 const CAVEMAN_REPO = 'JuliusBrussee/caveman';
 const PONYTAIL_REPO = 'DietrichGebert/ponytail';
+const PSTACK_REPO = 'cursor/plugins';
+const PSTACK_PATH = 'pstack/skills/poteto-mode/';
 
 /** Pins are deliberate: bump one only after reviewing the upstream diff it names. */
 export const CAVEMAN_PIN = 'v5.1.0';
 // Keep TRIM2_PIN and its release asset digests in extensions/shared/trim2-sidecar.ts in step.
 // c742dd6 is the newest commit that touched a body we track; every tracked pstack body was re-ported to it.
+export const PSTACK_PIN = 'c742dd61706fbacc1b95f1a20b7b988cf096ce6c';
 
 const HISTORY_KEY = 'upstream.history';
 const SCORECARD_KEY = 'upstream.scorecard';
@@ -121,7 +124,34 @@ async function migrateLayout(): Promise<void> {
 }
 
 /** Upstream path for one local pstack file: the port renamed leaves into the skill tree it came from. */
+export function pstackUpstreamPath(local: string): string | null {
+  if (local === 'rule.md') return `${PSTACK_PATH}SKILL.md`;
+  if (local.startsWith('playbooks/') || local.startsWith('references/')) return `${PSTACK_PATH}${local}`;
+  if (local.startsWith('principles/')) return `pstack/skills/principle-${path.basename(local, '.md')}/SKILL.md`;
+  if (local.startsWith('skills/')) return `pstack/${local}`;
+  return null;
+}
+
 /** Every markdown file in the shipped pstack tree, relative to extensions/pstack. */
+function pstackLocalFiles(): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, rel: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(path.join(dir, entry.name), child);
+      else if (entry.name.endsWith('.md')) out.push(child);
+    }
+  };
+  walk(path.join(EXT_DIR, 'pstack'), '');
+  return out.toSorted();
+}
+
 /** Upstream paths whose bytes Tersio carries, keyed by upstream path → local tree path. */
 interface SourcePin {
   id: string;
@@ -150,7 +180,17 @@ const CAVEMAN: SourcePin = {
   driftCeiling: 0,
 };
 
-;
+const PSTACK: SourcePin = {
+  id: 'pstack',
+  label: 'pstack',
+  repo: PSTACK_REPO,
+  pin: PSTACK_PIN,
+  files: pstackLocalFiles()
+    .map((local) => ({ local, upstream: pstackUpstreamPath(local) }))
+    .filter((f): f is { local: string; upstream: string } => f.upstream !== null),
+  localOnly: [],
+  driftCeiling: 0,
+};
 
 /** How a source proves one tracked file: byte equality with the pin, a fork that is merely present, or a version. */
 export type SourceKind = 'bytes' | 'presence' | 'version';
@@ -717,6 +757,62 @@ async function checkCaveman(): Promise<SourceRow> {
 }
 
 /** pstack: every body is a declared fork, so presence is the match and drift is the review signal. */
+async function checkPstack(): Promise<SourceRow> {
+  const [pinned, head] = await Promise.all([treeOf(PSTACK_REPO, PSTACK_PIN), treeOf(PSTACK_REPO, 'HEAD')]);
+  const gaps: string[] = [];
+  let matched = 0;
+  for (const file of PSTACK.files) {
+    const local = await readTextIfExists(sourcePath(`pstack/${file.local}`));
+    // A fork is matched by presence: every body had Cursor's surface stripped, so no byte comparison exists.
+    if (local === null) gaps.push(`${file.local} is missing locally`);
+    else if (local.trim() === '') gaps.push(`${file.local} is empty`);
+    else matched++;
+  }
+  const failure = pinned.failure ?? head.failure;
+  const drift = driftOf(
+    pinned,
+    head,
+    PSTACK.files.map((f) => f.upstream),
+  );
+  const uncarried = uncarriedOf(
+    pinned,
+    head,
+    PSTACK.files.map((f) => f.upstream),
+    skillRoot(PSTACK.files.map((f) => f.upstream)),
+  );
+  const candidate = await newestCommitUnder(PSTACK_REPO, 'pstack');
+  const previews = (
+    await Promise.all(
+      [...drift.changed, ...drift.added].slice(0, 6).map((file) => previewOf(PSTACK_REPO, 'HEAD', file)),
+    )
+  ).filter((x): x is Preview => x !== null);
+  return {
+    source: PSTACK.label,
+    pin: PSTACK.pin.slice(0, 7),
+    upstream: candidate ?? 'HEAD',
+    tracked: PSTACK.files.length,
+    matched,
+    drift: drift.changed.length + drift.gone.length,
+    added: drift.added.length,
+    removed: drift.gone.length,
+    ceiling: PSTACK.driftCeiling,
+    measured: failure === null,
+    status: failure ? failure.status : 'ok',
+    kind: 'presence',
+    link: compareUrl(PSTACK_REPO, PSTACK_PIN),
+    gaps,
+    moved: drift.changed,
+    appeared: drift.added,
+    gone: drift.gone,
+    uncarried: uncarried.count,
+    uncarriedMoved: uncarried.moved,
+    pinnedAt: await dateOf(PSTACK_REPO, PSTACK_PIN),
+    candidate: candidate && candidate !== PSTACK_PIN ? candidate : null,
+    preview: previews,
+    note: noteOf(failure, gaps, drift.changed) || 'fork: Cursor surface removed',
+  };
+}
+
 /** Every file in the vendored copy, as paths under its root. */
 function vendoredFiles(root: string): string[] {
   const out: string[] = [];
@@ -864,10 +960,10 @@ async function checkPonytail(hosts: HostRow[]): Promise<SourceRow> {
   };
 }
 
-/** Tokenfold prints `tokenfold 0.7.0`; its releases tag `v<version>`, so both sides read `0.7.0`. */
-function normalizeTokenfoldVersion(value: string | undefined): string {
+/** Headroom prints `headroom, version 0.40.0`; its releases tag `v<version>`, so both sides read `0.40.0`. */
+function normalizeHeadroomVersion(value: string | undefined): string {
   return String(value || '')
-    .replace(/^tokenfold,?\s*(version\s*)?/i, '')
+    .replace(/^headroom,\s*version\s*/i, '')
     .replace(/^v/i, '')
     .trim();
 }
@@ -898,14 +994,14 @@ async function checkRtk(): Promise<SourceRow> {
   );
 }
 
-async function checkTokenfold(): Promise<SourceRow> {
+async function checkHeadroom(): Promise<SourceRow> {
   return checkBinarySource(
     {
-      source: 'Tokenfold',
-      api: TOKENFOLD_RELEASE_API,
-      repo: TOKENFOLD_REPO,
-      bin: resolveTokenfoldBinary,
-      normalize: normalizeTokenfoldVersion,
+      source: 'Headroom',
+      api: HEADROOM_RELEASE_API,
+      repo: HEADROOM_REPO,
+      bin: resolveHeadroomBinary,
+      normalize: normalizeHeadroomVersion,
       gapWhenMissing: false,
     },
     BINARY_CTX,
@@ -1239,14 +1335,15 @@ async function rowOrFailure(label: string, probe: () => Promise<SourceRow>): Pro
 
 async function collect(): Promise<Scorecard> {
   const hosts = await checkHosts();
-  const [caveman, ponytail, rtk, tokenfold, codegraph] = await Promise.all([
+  const [caveman, pstack, ponytail, rtk, headroom, codegraph] = await Promise.all([
     rowOrFailure('Caveman', checkCaveman),
+    rowOrFailure('pstack', checkPstack),
     rowOrFailure('Ponytail', () => checkPonytail(hosts)),
     rowOrFailure('RTK', checkRtk),
-    rowOrFailure('Tokenfold', checkTokenfold),
+    rowOrFailure('Headroom', checkHeadroom),
     rowOrFailure('CodeGraph', checkCodegraph),
   ]);
-  const sources = [caveman, rtk, tokenfold, ponytail, codegraph];
+  const sources = [caveman, pstack, rtk, headroom, ponytail, codegraph];
   const card: Scorecard = {
     version: PACKAGE_VERSION,
     checkedAt: Date.now(),

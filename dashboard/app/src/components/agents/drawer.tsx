@@ -371,7 +371,7 @@ export function AgentRequestDrawer({
             <p className="m-0 text-xs text-dim">
               Public-rate estimates, not your invoice. The baseline bills recorded cache-read tokens
               at the full input rate; output and cache writes stay unchanged. Original tokens before
-              compression are not recorded here, so per-request Tokenfold and RTK savings are
+              compression are not recorded here, so per-request Headroom and RTK savings are
               unavailable.
             </p>
           </section>

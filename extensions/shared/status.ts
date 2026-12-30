@@ -9,25 +9,27 @@ export interface StatusState {
   caveman: string;
   rtk: string;
   ponytail: string;
-  tokenfold: string;
+  pstack: string;
+  headroom: string;
   codegraph: string;
 }
 
 /** OFF collapses every mode into one word; a preset or a mix names itself. */
 export function formatStatus(state: StatusState): string {
-  const { level, caveman, rtk, ponytail, tokenfold, codegraph } = state;
+  const { level, caveman, rtk, ponytail, pstack, headroom, codegraph } = state;
   if (
     level === 'off' &&
     caveman === 'off' &&
     rtk === 'off' &&
     ponytail === 'off' &&
-    tokenfold === 'off' &&
+    pstack === 'off' &&
+    headroom === 'off' &&
     codegraph === 'off'
   )
     return '🧩 OFF';
-  // A preset owns three modes, so tokenfold on its own is no preset: the line says CUSTOM rather than OFF.
+  // A preset owns three modes, so pstack or headroom on its own is no preset: the line says CUSTOM rather than OFF.
   const label = level === 'off' || level === 'custom' ? 'CUSTOM' : level.toUpperCase();
-  return `🧩 ${label} | 🪨 caveman:${caveman.toUpperCase()} | 🗜️ rtk:${rtk.toUpperCase()} | 🍃 tokenfold:${tokenfold.toUpperCase()} | 🧠 ponytail:${ponytail.toUpperCase()} | 🕸️ codegraph:${codegraph.toUpperCase()}`;
+  return `🧩 ${label} | 🪨 caveman:${caveman.toUpperCase()} | 🗜️ rtk:${rtk.toUpperCase()} | 🍃 headroom:${headroom.toUpperCase()} | 🧠 ponytail:${ponytail.toUpperCase()} | 🥔 pstack:${pstack.toUpperCase()} | 🕸️ codegraph:${codegraph.toUpperCase()}`;
 }
 
 // The string upstream's skill tells the model to relay for `/caveman status`; `off` is a mode, so it reads as one.

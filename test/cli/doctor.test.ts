@@ -23,7 +23,7 @@ const installer = path.join(root, 'dist', 'tersio.js');
 const doctorEnv = (home: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv => {
   const env = cliEnv(home, {
     TERSIO_RTK_URL: 'http://127.0.0.1:1/rtk',
-    TERSIO_TOKENFOLD_PROXY_URL: 'http://127.0.0.1:1/',
+    TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:1/',
     ...extra,
   });
   for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR']) {
@@ -129,7 +129,7 @@ test('doctor reports an invalid OMP profile without reporting its add-ons', () =
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('Oh My Pi profile: warn Invalid OMP profile');
     expect(result.stdout).toMatch(/Summary: \d+ checks — ✅ \d+ ok, ⚠️ [1-9]\d* warn/);
-    expect(result.stdout).not.toMatch(/(?:Caveman rule|Ponytail): (?:ok|MISSING)/);
+    expect(result.stdout).not.toMatch(/(?:Caveman rule|pstack rule|Ponytail): (?:ok|MISSING)/);
     expect(result.stdout).toMatch(/— {2}Pi\b/);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -862,6 +862,24 @@ test('doctor does not count the exec row when rtk is absent', () => {
   }
 });
 
+test('doctor names the missing pstack tree, not just the rule', () => {
+  const home = missingHome();
+  try {
+    const result = spawnSync(process.execPath, [installer, 'doctor'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 15000,
+      env: doctorEnv(home, { PATH: path.join(home, 'empty-bin') }),
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    // The index routes to files, so a rule with no leaves serves a mode that cannot apply one.
+    expect(result.stdout).toMatch(/⚠️ pstack tree: warn missing \d+ files: playbooks\//);
+    expect(result.stdout).toMatch(/pstack rule: MISSING/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test('doctor finds a marker that straddles a chunk boundary', async () => {
   const home = missingHome();
@@ -1213,6 +1231,23 @@ test('doctor stays silent when the opencode service answers with its URL', () =>
   }
 });
 
+// The pstack body is a Tersio fork with no remote, so the row proves it is usable rather than current.
+test('doctor checks the pstack rule body', () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-pstack-body-'));
+  try {
+    const pkg = seedPluginPackage(home);
+    const ok = runDoctor(home, path.join(home, 'empty-bin'));
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toMatch(/pstack rule: ok/);
+
+    // A truncated body is the failure the check exists for: it would read to the model as the real one.
+    writeFileSync(path.join(pkg, 'extensions', 'pstack', 'rule.md'), '# pstack\n\n', 'utf8');
+    const broken = runDoctor(home, path.join(home, 'empty-bin'));
+    expect(broken.stdout).toMatch(/pstack rule\.md: warn unusable body \(truncated/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 // A manager that answers running with nothing behind it is its own failure, not the orphan one. Same Windows limit as the orphan probe above: `pgrep` decides "alive".
 test.skipIf(isWindows())('doctor warns when the service reports running with no serve process', () => {
@@ -1261,7 +1296,7 @@ test.skipIf(isWindows())('doctor --fix service previews the orphaned pid without
 });
 
 test.skipIf(isWindows()).each([true, false])(
-  'doctor --fix tokenfold leaves an existing proxy alone when no agent routes through it (healthy: %s)',
+  'doctor --fix headroom leaves an existing proxy alone when no agent routes through it (healthy: %s)',
   async (healthy) => {
     const home = missingHome();
     const proxy = spawn(
@@ -1269,7 +1304,7 @@ test.skipIf(isWindows()).each([true, false])(
       [
         '-e',
         `require('node:http').createServer((_req,res)=>res.writeHead(${healthy ? 200 : 503}).end()).listen(0,'127.0.0.1',function(){console.log(this.address().port)})`,
-        'tokenfold',
+        'headroom',
         'proxy',
       ],
       { argv0: 'python', stdio: ['ignore', 'pipe', 'ignore'] },
@@ -1278,18 +1313,18 @@ test.skipIf(isWindows()).each([true, false])(
       const [chunk] = (await once(proxy.stdout, 'data')) as [Buffer];
       const port = Number(chunk.toString().trim());
       const bin = path.join(home, 'bin');
-      const tokenfold = fakeExecutable(bin, 'tokenfold', 'echo "tokenfold version 1.0.0"', 'echo tokenfold version 1.0.0');
+      const headroom = fakeExecutable(bin, 'headroom', 'echo "headroom version 1.0.0"', 'echo headroom version 1.0.0');
       fakeExecutable(bin, 'pgrep', `echo ${proxy.pid}`, 'exit /b 0');
-      fakeExecutable(bin, 'ps', 'echo "python tokenfold proxy"', 'exit /b 0');
-      const result = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'tokenfold', '--yes'], {
+      fakeExecutable(bin, 'ps', 'echo "python headroom proxy"', 'exit /b 0');
+      const result = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'headroom', '--yes'], {
         cwd: root,
         encoding: 'utf8',
         timeout: 15000,
         env: doctorEnv(home, {
           PATH: bin,
-          TERSIO_TOKENFOLD_BIN: tokenfold,
-          TERSIO_TOKENFOLD_PROXY_URL: `http://127.0.0.1:${port}`,
-          TERSIO_TOKENFOLD_WAIT_MS: '1',
+          TERSIO_HEADROOM_BIN: headroom,
+          TERSIO_HEADROOM_PROXY_URL: `http://127.0.0.1:${port}`,
+          TERSIO_HEADROOM_WAIT_MS: '1',
           HTTP_PROXY: '',
           HTTPS_PROXY: '',
           ALL_PROXY: '',
@@ -1301,7 +1336,7 @@ test.skipIf(isWindows()).each([true, false])(
         }),
       });
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toMatch(/no agent routes through the shared Tokenfold proxy/);
+      expect(result.stdout).toMatch(/no agent routes through the shared Headroom proxy/);
       const alive = withResolvers<void>();
       const socket = net.createConnection({ host: '127.0.0.1', port });
       socket.once('connect', () => {

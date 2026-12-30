@@ -45,17 +45,17 @@ test('the template is valid, and each unsafe key is refused by name', () => {
     expect.stringContaining('ccr_retrieval: missing'),
   ]);
   const noGuardrail = template.slice(template.indexOf('general_settings:'));
-  expect(validateGatewayConfig(noGuardrail, COMPRESSOR)).toEqual([expect.stringContaining('guardrail: tokenfold')]);
+  expect(validateGatewayConfig(noGuardrail, COMPRESSOR)).toEqual([expect.stringContaining('guardrail: headroom')]);
 });
 
 test('a recorded pid is trusted only when its command line carries the recorded port and tool', () => {
-  expect(argvIs('tokenfold proxy --host 127.0.0.1 --port 8792 --mode cache', 8792, 'tokenfold')).toBe(true);
-  expect(argvIs('tokenfold proxy --port=8792', 8792, 'tokenfold')).toBe(true);
-  expect(argvIs('tokenfold proxy --port 87920', 8792, 'tokenfold')).toBe(false);
-  expect(argvIs('unrelated --port 4000', 8792, 'tokenfold')).toBe(false);
+  expect(argvIs('headroom proxy --host 127.0.0.1 --port 8792 --mode cache', 8792, 'headroom')).toBe(true);
+  expect(argvIs('headroom proxy --port=8792', 8792, 'headroom')).toBe(true);
+  expect(argvIs('headroom proxy --port 87920', 8792, 'headroom')).toBe(false);
+  expect(argvIs('unrelated --port 4000', 8792, 'headroom')).toBe(false);
   // A recycled pid whose unrelated command mentions the port is not ours to signal.
-  expect(argvIs('vim --port 8792', 8792, 'tokenfold')).toBe(false);
-  expect(argvIs(null, 8792, 'tokenfold')).toBe(false);
+  expect(argvIs('vim --port 8792', 8792, 'headroom')).toBe(false);
+  expect(argvIs(null, 8792, 'headroom')).toBe(false);
 });
 
 test('a start or stop holds a lock, so two runs cannot both claim the ports', async () => {
@@ -280,7 +280,7 @@ test('the guardrail must be selected and must run before the call', async () => 
     // Quoting is valid YAML and must not read as a missing guardrail.
     writeConfig(
       settings.configFile,
-      gatewayConfigTemplate(settings.compressorPort).replace('guardrail: tokenfold', 'guardrail: "tokenfold"'),
+      gatewayConfigTemplate(settings.compressorPort).replace('guardrail: headroom', 'guardrail: "headroom"'),
     );
     expect(validateGatewayConfig(readFileSync(settings.configFile, 'utf8'), settings.compressorPort)).toEqual([]);
 
@@ -354,8 +354,8 @@ require('node:http').createServer((_req, res) => { res.writeHead(200); res.end('
 
       // The gateway is `uv tool run ... litellm`; faking uv keeps a real proxy out of the test.
       fake('uv');
-      const previous = { bin: process.env.TERSIO_TOKENFOLD_BIN, path: process.env.PATH };
-      process.env.TERSIO_TOKENFOLD_BIN = fake('tokenfold');
+      const previous = { bin: process.env.TERSIO_HEADROOM_BIN, path: process.env.PATH };
+      process.env.TERSIO_HEADROOM_BIN = fake('headroom');
       process.env.PATH = `${bin}${path.delimiter}${previous.path ?? ''}`;
       try {
         const started = await startStack();
@@ -403,8 +403,8 @@ require('node:http').createServer((_req, res) => { res.writeHead(200); res.end('
         expect(readLitellmCompression('omp')).toBe('local');
       } finally {
         await stopStack();
-        if (previous.bin === undefined) delete process.env.TERSIO_TOKENFOLD_BIN;
-        else process.env.TERSIO_TOKENFOLD_BIN = previous.bin;
+        if (previous.bin === undefined) delete process.env.TERSIO_HEADROOM_BIN;
+        else process.env.TERSIO_HEADROOM_BIN = previous.bin;
         if (previous.path === undefined) delete process.env.PATH;
         else process.env.PATH = previous.path;
       }

@@ -33,6 +33,7 @@ describe('claude plugin files', () => {
       'tersio/hooks/hooks.json',
       'tersio/hooks/register.ts',
       'tersio/.mcp.json',
+      'tersio/skills/pstack/SKILL.md',
     ]) {
       expect(files[rel], rel).toBeTruthy();
     }

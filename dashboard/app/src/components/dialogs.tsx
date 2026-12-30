@@ -1501,7 +1501,7 @@ const SETTINGS_SEARCH: Array<{ pane: Pane; label: string; terms: string }> = [
   {
     pane: "about",
     label: "Credits",
-    terms: "about credits licence license authors upstream caveman rtk ponytail port",
+    terms: "about credits licence license authors upstream caveman rtk ponytail pstack port",
   },
 ]
 
@@ -1718,10 +1718,10 @@ const CREDITS: ReadonlyArray<{ label: string; hint: string; href: string; glyph:
     href: "https://github.com/cursor/plugins",
   },
   {
-    label: "Tokenfold",
+    label: "Headroom",
     glyph: "🍃",
-    hint: "tokenfoldlabs-ai — the compression Tersio wraps",
-    href: "https://github.com/tokenfoldlabs-ai/tokenfold",
+    hint: "headroomlabs-ai — the compression Tersio wraps",
+    href: "https://github.com/headroomlabs-ai/headroom",
   },
   {
     label: "CodeGraph",

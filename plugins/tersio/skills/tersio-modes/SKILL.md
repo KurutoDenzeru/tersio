@@ -17,4 +17,4 @@ The `combo`, `caveman`, `ponytail`, `pstack`, `rtk`, and `tersio` skills are the
 3. Pass `host: "codex"` when the user wants the change scoped to Codex only.
 4. Call `tersio_stats` for usage, `tersio_sessions` for recent sessions, or `tersio_activity` for recent Tersio changes.
 
-In Codex v1, RTK and Tokenfold are not wired by the Tersio plugin. Say that plainly instead of claiming either mode changes Codex traffic.
+In Codex v1, RTK and Headroom are not wired by the Tersio plugin. Say that plainly instead of claiming either mode changes Codex traffic.

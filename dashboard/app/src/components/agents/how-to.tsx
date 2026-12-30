@@ -23,7 +23,7 @@ export function HowToPage({
     () =>
       quickStartLast.hostState ?? { installed: {}, present: {}, versions: {}, modeVersions: {} },
   )
-  const [tokenfoldRoutes, setTokenfoldRoutes] = useState<Record<string, boolean>>(
+  const [headroomRoutes, setHeadroomRoutes] = useState<Record<string, boolean>>(
     () => quickStartLast.routes ?? {},
   )
   const [busy, setBusy] = useState<NodeId | null>(null)
@@ -39,7 +39,7 @@ export function HowToPage({
     const readRoutes = (): void => {
       void fetchRoutes().then((state) => {
         if (!state) return
-        setTokenfoldRoutes(
+        setHeadroomRoutes(
           Object.fromEntries(state.targets.map((target) => [target.name, target.routed])),
         )
       })
@@ -91,8 +91,8 @@ export function HowToPage({
     quickStartLast.hostState = hostState
   }, [hostState])
   useEffect(() => {
-    quickStartLast.routes = tokenfoldRoutes
-  }, [tokenfoldRoutes])
+    quickStartLast.routes = headroomRoutes
+  }, [headroomRoutes])
   useEffect(() => {
     if (modes) quickStartLast.modes = modes
   }, [modes])
@@ -166,7 +166,7 @@ export function HowToPage({
     })
     void fetchRoutes().then((state) => {
       if (!state) return
-      setTokenfoldRoutes(
+      setHeadroomRoutes(
         Object.fromEntries(state.targets.map((target) => [target.name, target.routed])),
       )
     })
@@ -267,7 +267,7 @@ export function HowToPage({
             modes={liveModes}
             hostState={hostState}
             loaded={!pipelinePending}
-            tokenfoldRoutes={tokenfoldRoutes}
+            headroomRoutes={headroomRoutes}
             onSet={save}
             onHostAction={hostAction}
             busy={busy}

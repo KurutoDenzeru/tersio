@@ -62,7 +62,7 @@ export const REMOTE_MARKS: Readonly<Record<string, string>> = {
   meituan: 'https://s3plus.meituan.net/v1/mss_e2821d7f0cfe4ac1bf9202ecf9590e67/cdn-prod/file:1040877d/favicon-mt.ico',
   // The DeepSeek Harness mark: DeepSeek blue on transparent, from the project's own docs host.
   dsh: 'https://deepseek-harness.github.io/deepseek-harness/favicon.svg',
-  // Tokenfold wrap targets: each mark comes from the harness's own site or a Simple Icons file. Aider's site logo is a wide wordmark; the square favicon carries the brain mark alone.
+  // Headroom wrap targets: each mark comes from the harness's own site or a Simple Icons file. Aider's site logo is a wide wordmark; the square favicon carries the brain mark alone.
   aider: 'https://aider.chat/assets/icons/favicon-32x32.png',
   cursor: `${SIMPLE_ICONS}/cursor.svg`,
   goose: 'https://goose-docs.ai/img/goose.svg',
@@ -126,7 +126,7 @@ export const MARK_BG: Readonly<Record<string, string>> = {
   meituan: '#ffd100',
   // The DeepSeek Harness mark is DeepSeek blue, taken from the mark's own fill.
   dsh: '#4d6bfe',
-  // Tokenfold wrap targets with a verified flat mark: the fill is the art's own ink.
+  // Headroom wrap targets with a verified flat mark: the fill is the art's own ink.
   cursor: '#000000',
 };
 
@@ -178,7 +178,7 @@ export const COLORED_MARKS: ReadonlySet<string> = new Set([
   'amazonaws',
   // A raster ICO with its own olive ink, so a mask would erase the color.
   'beam',
-  // Tokenfold wrap targets whose marks carry their own colors or are raster ICO/PNG assets.
+  // Headroom wrap targets whose marks carry their own colors or are raster ICO/PNG assets.
   'aider',
   'openhands',
   'openclaw',

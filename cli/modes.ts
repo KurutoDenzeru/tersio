@@ -3,8 +3,9 @@ import {
   CAVEMAN_DEFAULTS,
   CODEGRAPH_DEFAULTS,
   COMBO_DEFAULTS,
-  TOKENFOLD_DEFAULTS,
+  HEADROOM_DEFAULTS,
   PONYTAIL_DEFAULTS,
+  PSTACK_DEFAULTS,
   RTK_DEFAULTS,
 } from './common.ts';
 import { parseHostArg } from './hosts.ts';
@@ -18,13 +19,14 @@ import {
   codegraphReachable,
 } from '../extensions/shared/plugin-settings.ts';
 
-type ModeName = 'combo' | 'caveman' | 'rtk' | 'ponytail' | 'tokenfold' | 'codegraph' | 'codegraph-sync';
+type ModeName = 'combo' | 'caveman' | 'rtk' | 'ponytail' | 'pstack' | 'headroom' | 'codegraph' | 'codegraph-sync';
 const MODES = new Set<ModeName>([
   'combo',
   'caveman',
   'rtk',
   'ponytail',
-  'tokenfold',
+  'pstack',
+  'headroom',
   'codegraph',
   'codegraph-sync',
 ]);
@@ -51,14 +53,14 @@ function booleanMode(value: string): 'on' | 'off' | null {
 }
 
 /** OMP uses a session-only transport, not a durable route; unsupported traffic can bypass it. */
-export const OMP_SESSION_TOKENFOLD_NOTE =
-  'OMP Tokenfold uses a session-only transport for payload compression without replacing providers: OpenAI Completions and Responses, Anthropic Messages, Google Generative AI, Codex and OpenRouter; custom providers without payload events, discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it; response-dependent streaming features are limited; permanent OMP routes stay disabled, and existing routes may still send traffic';
+export const OMP_SESSION_HEADROOM_NOTE =
+  'OMP Headroom uses a session-only transport for payload compression without replacing providers: OpenAI Completions and Responses, Anthropic Messages, Google Generative AI, Codex and OpenRouter; custom providers without payload events, discovery, prewarm, judgment, Vertex, and other unsupported APIs may bypass it; response-dependent streaming features are limited; permanent OMP routes stay disabled, and existing routes may still send traffic';
 
-/** Configured defaults are not evidence that an OMP session enabled Tokenfold. */
+/** Configured defaults are not evidence that an OMP session enabled Headroom. */
 export function formatModesProfile(profile: Profile, host: HostId | null | undefined): string {
   const formatted = formatProfile(profile);
-  return profile.tokenfoldDefault === 'on' && (!host || host === 'omp')
-    ? `${formatted}; configured default only, not current session state; ${OMP_SESSION_TOKENFOLD_NOTE}`
+  return profile.headroomDefault === 'on' && (!host || host === 'omp')
+    ? `${formatted}; configured default only, not current session state; ${OMP_SESSION_HEADROOM_NOTE}`
     : formatted;
 }
 
@@ -137,28 +139,33 @@ export async function runModes(argv: string[]): Promise<void> {
       return;
     }
     next = { ...current, codegraphSync: value as CodegraphSyncMode };
-  } else if (['rtk', 'tokenfold', 'codegraph'].includes(mode)) {
+  } else if (['rtk', 'pstack', 'headroom', 'codegraph'].includes(mode)) {
     const toggled = booleanMode(value);
     const valid =
       mode === 'rtk'
         ? RTK_DEFAULTS
-        : mode === 'codegraph'
+        : mode === 'pstack'
+          ? PSTACK_DEFAULTS
+          : mode === 'codegraph'
             ? CODEGRAPH_DEFAULTS
-            : TOKENFOLD_DEFAULTS;
+            : HEADROOM_DEFAULTS;
     if (!toggled || !valid.has(toggled)) {
       console.error(`[fail] invalid ${mode} value: ${value}`);
       process.exitCode = 1;
       return;
     }
     if (mode === 'rtk') next = { ...current, rtkDefault: toggled === 'on' };
+    else if (mode === 'pstack') next = { ...current, pstackDefault: toggled };
     else if (mode === 'codegraph') next = { ...current, codegraphDefault: toggled };
-    else next = { ...current, tokenfoldDefault: toggled };
+    else next = { ...current, headroomDefault: toggled };
     fields.push(
       mode === 'rtk'
         ? 'rtkDefault'
-        : mode === 'codegraph'
+        : mode === 'pstack'
+          ? 'pstackDefault'
+          : mode === 'codegraph'
             ? 'codegraphDefault'
-            : 'tokenfoldDefault',
+            : 'headroomDefault',
     );
   }
 

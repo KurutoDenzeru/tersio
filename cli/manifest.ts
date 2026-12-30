@@ -9,6 +9,22 @@ import { readPluginsPackage, writeIfChanged } from './common.ts';
 
 export const EXT_DIR = path.join(findPackageRoot(path.dirname(fileURLToPath(import.meta.url))), 'extensions');
 
+/** Every pstack leaf, playbook, and skill the index routes to. */
+function pstackTreeFiles(): string[] {
+  const root = path.join(EXT_DIR, 'pstack');
+  const out: string[] = [];
+  const walk = (dir: string, rel: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const child = path.join(dir, entry.name);
+      const relChild = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(child, relChild);
+      else if (entry.name.endsWith('.md')) out.push(`pstack/${relChild}`);
+    }
+  };
+  walk(root, '');
+  return out.toSorted();
+}
+export const TREE_PSTACK_FILES: readonly string[] = pstackTreeFiles();
 
 /** Every file in the tree, as paths relative to the extensions directory. */
 export const TREE_FILES: readonly string[] = [
@@ -26,12 +42,13 @@ export const TREE_FILES: readonly string[] = [
   'shared/rtk-eligible.ts',
   'shared/rtk-rewrite.ts',
   'shared/updater.ts',
-  'shared/tokenfold-proxy.ts',
-  'shared/tokenfold-agent.ts',
-  'shared/tokenfold-routing.ts',
-  'shared/tokenfold-routes.ts',
-  'shared/tokenfold-runtime.ts',
-  'shared/tokenfold-gain.ts',
+  'shared/headroom-proxy.ts',
+  'shared/headroom-agent.ts',
+  'shared/headroom-routing.ts',
+  'shared/headroom-routes.ts',
+  'shared/headroom-runtime.ts',
+  'shared/headroom-gateway-pool.ts',
+  'shared/headroom-session-gateway.ts',
   'shared/jsonc-edit.ts',
   'shared/host-caps.ts',
   'shared/mcp-config.ts',
@@ -49,10 +66,13 @@ export const TREE_FILES: readonly string[] = [
   'caveman/rule-megacave-ultra.md',
   'caveman/rule-ultra.md',
   'caveman/rule-megacave.md',
-  'tokenfold/index.ts',
-  'tokenfold/tokenfold.ts',
-  'tokenfold/omp.ts',
-  'tokenfold/install.ts',
+  'pstack/index.ts',
+  'pstack/pstack.ts',
+  'pstack/rule.md',
+  ...TREE_PSTACK_FILES,
+  'headroom/index.ts',
+  'headroom/headroom.ts',
+  'headroom/omp.ts',
   'rtk/session.ts',
   'rtk/filter.ts',
   'trim2/index.ts',
@@ -162,8 +182,8 @@ const RETIRED_SHARED: RetiredFiles = {
     'agent-types.ts',
     'brand-marks.ts',
     'codex-plugin.ts',
-    'tokenfold-gain.ts',
-    'tokenfold-wraps.ts',
+    'headroom-gain.ts',
+    'headroom-wraps.ts',
     'litellm-runtime.ts',
     'mode-reinforcement.ts',
     'rtk-gain.ts',
