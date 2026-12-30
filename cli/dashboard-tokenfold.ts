@@ -86,6 +86,24 @@ export async function handleTokenfoldRoutes(
   // Every Tersio agent, with the one fact a reader needs: does its traffic reach the proxy.
   if (req.url === '/api/tokenfold/route' && req.method === 'GET') {
     const bin = resolveTokenfoldBinary();
+    // The page reads this on open: bring the proxy up so the status reflects a running transport.
+    if (bin && !(await import('../extensions/shared/tokenfold-runtime.ts')).tokenfoldRuntimeUp()) {
+      try {
+        let upstreams = routedTokenfoldUpstreams().upstreams;
+        if (Object.keys(upstreams).length === 0) {
+          for (const host of ['opencode', 'pi', 'pig', 'dsh', 'codex', 'claude']) {
+            const candidate = tokenfoldRouteUpstreams(host);
+            if (Object.keys(candidate).length > 0) {
+              upstreams = candidate;
+              break;
+            }
+          }
+        }
+        if (Object.keys(upstreams).length > 0) await ctx.ensureRuntime(bin, upstreams);
+      } catch {
+        /* a missing upstream keeps the proxy down; the page reports it */
+      }
+    }
     const targets = detectHosts()
       .filter((host) => hostCap(host.id)?.tokenfold === true)
       .map((host) => {
