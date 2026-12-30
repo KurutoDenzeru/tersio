@@ -69,21 +69,15 @@ describe("Quick start graph", () => {
     ).toEqual({ prompt: { x: 8, y: 8, w: 224, h: 72 } })
   })
 })
-test("shows the saved OMP Tokenfold default as a session-only gateway", () => {
+test("shows the saved Tokenfold default on every agent", () => {
   const configured: ModeState = { ...modes, tokenfoldDefault: "on" }
   for (const route of [true, false, undefined]) {
     const omp = agentModeRows("omp", configured, route).find((row) => row.key === "tokenfold")
     expect(omp).toMatchObject({
-      label: "on; session only",
+      label: "on",
       on: true,
-      title: expect.stringContaining(
-        "Saved default: on. When enabled, a new OMP session uses a session-only transport",
-      ),
+      title: expect.stringContaining("Shrinks tool output and history before the model reads it"),
     })
-    expect(omp?.title).toContain("existing OMP proxy routes may still send traffic")
-    expect(omp?.title).toContain(
-      "Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it",
-    )
   }
   expect(agentModeRows("pi", configured, true).find((row) => row.key === "tokenfold")).toMatchObject(
     {
@@ -100,7 +94,7 @@ test("shows the saved OMP Tokenfold default as a session-only gateway", () => {
     agentModeRows("omp", { ...modes, hosts: { omp: { tokenfoldDefault: "on" } } }).find(
       (row) => row.key === "tokenfold",
     ),
-  ).toMatchObject({ label: "on; session only", on: true })
+  ).toMatchObject({ label: "on", on: true })
 })
 
 test("shows CodeGraph as unavailable only for hosts without its extension", () => {

@@ -877,23 +877,33 @@ async function runCommandMenu(): Promise<void> {
       }
       let hosts: string[] = [];
       if (pick.value === 'binaries') {
-        const binaries = await askInteractiveMultiSelect(
-          'Which binaries?',
-          [
-            { value: 'tokenfold', label: 'Tokenfold', hint: 'bundled proxy binary' },
-            { value: 'codegraph', label: 'CodeGraph', hint: 'bundled code map' },
-            { value: 'rtk', label: 'RTK', hint: 'updates with its own installer' },
-            { value: 'caveman', label: 'Caveman', hint: 'rule bodies, per agent' },
-            { value: 'ponytail', label: 'Ponytail', hint: 'bundled with Tersio' },
-          ],
-          ['tokenfold', 'codegraph'],
+        const { binaryUpdateStatus, updateSelectedBinaries } = await import('./update.ts');
+        const status = await withInteractiveSpinner('Checking binaries for updates', () => binaryUpdateStatus());
+        const labels: Record<string, string> = {
+          tokenfold: 'Tokenfold',
+          codegraph: 'CodeGraph',
+          rtk: 'RTK',
+          caveman: 'Caveman',
+          ponytail: 'Ponytail',
+        };
+        const binaries = await askInteractiveChoice(
+          'Which binary?',
+          status.map((row) => ({
+            value: row.name,
+            label: labels[row.name] ?? row.name,
+            hint: row.stale
+              ? `${row.current ?? 'not installed'} → ${row.latest ?? 'new'}`
+              : row.current
+                ? `up to date ${row.current}`
+                : 'not installed',
+          })),
+          status.find((row) => row.stale)?.name ?? 'tokenfold',
         );
         if (binaries.status !== 'selected') {
           closeRL();
           process.exit(130);
         }
-        const { updateSelectedBinaries } = await import('./update.ts');
-        await updateSelectedBinaries(binaries.values);
+        await updateSelectedBinaries([binaries.value]);
         closeRL();
         break;
       }

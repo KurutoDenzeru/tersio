@@ -148,7 +148,7 @@ function NotInstalledNote({ tool }: { tool: string }) {
       <Icon name="circle-exclamation-point" className="size-4" />
       <AlertTitle className="mono text-[11px]">{tool} is not installed</AlertTitle>
       <AlertDescription className="text-[10px] leading-snug">
-        Install it from the footer below to configure it and see its version.
+        Install it from the footer below.
       </AlertDescription>
     </Alert>
   )
@@ -339,10 +339,9 @@ export function AgentModes({ host, onSaved }: { host: HostId; onSaved: () => voi
                 {row.field === "trim2Default" && (
                   <p className="mt-0.5 mb-0 text-xs text-dim">
                     {trim2Stats
-                      ? `${trim2Stats.bytesSaved.toLocaleString()} bytes saved · ${trim2Stats.calls.toLocaleString()} compressed results · ${trim2Stats.retrievals.toLocaleString()} successful retrievals`
+                      ? `${trim2Stats.bytesSaved.toLocaleString()} bytes saved · ${trim2Stats.calls.toLocaleString()} results shrunk`
                       : "Statistics unavailable"}{" "}
-                    · Best-effort; collection starts with this version. Data → Reset clears these
-                    totals.
+                    · Reset clears these totals.
                   </p>
                 )}
               </div>
@@ -610,21 +609,6 @@ export function HostDrawer({
           </DrawerDescription>
         </DrawerHeader>
         <div className="grid min-h-0 flex-1 content-start gap-5 overflow-y-auto px-6 py-4">
-          {hostId === "omp" && (
-            <Alert>
-              <Icon name="circle-exclamation-point" className="size-4" />
-              <AlertTitle>Tokenfold for OMP is session-only</AlertTitle>
-              <AlertDescription>
-                Turn on the shared Tokenfold default and a new OMP session uses a session-only
-                transport to compress supported OpenAI Completions and Responses, Anthropic, Google
-                and Codex payloads without replacing providers. Custom providers without payload
-                events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may
-                bypass compression; response-dependent streaming features are limited. Permanent OMP
-                routes stay disabled; any existing OMP proxy route remains configured and may send
-                prompts and credentials to the wrong upstream, so restore its original endpoint.
-              </AlertDescription>
-            </Alert>
-          )}
           {!loaded ? (
             <div className="grid gap-1.5" aria-busy="true" aria-hidden="true">
               <Skeleton className="h-8 w-full rounded-md" />
@@ -970,7 +954,6 @@ export function TokenfoldDrawer({
   const [routes, setRoutes] = useState<Array<TokenfoldRouteTarget> | null>(null)
   const [endpoint, setEndpoint] = useState<string | null>(null)
   const [port, setPort] = useState<number | null>(null)
-  const [sessionBridgePort, setSessionBridgePort] = useState<number | null>(null)
   const [litellm, setLitellm] = useState<LitellmCompressionState | null>(null)
   const [health, setHealth] = useState<HealthReport | null>(null)
   const [routeBusy, setRouteBusy] = useState<string | null>(null)
@@ -990,7 +973,6 @@ export function TokenfoldDrawer({
       setRoutes(state?.targets ?? null)
       setEndpoint(state?.endpoint ?? null)
       setPort(state?.port ?? null)
-      setSessionBridgePort(state?.sessionBridgePort ?? null)
       setLitellm(state?.litellm ?? null)
     })
   }
@@ -1034,24 +1016,6 @@ export function TokenfoldDrawer({
 
   const renderRow = (target: TokenfoldRouteTarget) => {
     const on = target.routed
-    // OMP never takes a durable route (its upstream cannot be verified before sending), so the
-    // row states what actually compresses it: the session gateway the shared default starts.
-    const sessionOnly =
-      target.name === "omp" &&
-      !on &&
-      tokenfoldInstalled &&
-      nodeValue("tokenfold", "omp", modes) === "on"
-    // The badge reads OMP's own section, which can disagree with the shared switch below; every
-    // string names the section that decided, so it never points at a control that changes nothing.
-    // `inherit` is a stored value the shared switch owns, so it is not an OMP override.
-    const storedOverride = target.name === "omp" ? modes?.hosts?.omp?.tokenfoldDefault : undefined
-    const ompOverride = storedOverride === "inherit" ? undefined : storedOverride
-    const ompSource = ompOverride === undefined ? "The shared session default" : "OMP's own default"
-    const ompFix = !tokenfoldInstalled
-      ? "Install Tokenfold first: it is not on PATH, so no session compresses."
-      : ompOverride === undefined
-        ? "Turn on Default for new sessions below, or run /tokenfold on in a session."
-        : "Change it with the Tokenfold row in Oh My Pi's own drawer, or: tersio modes tokenfold on --host omp"
     const canRestoreOmp = target.name === "omp" && on
     const present = target.agentPresent !== false
     const installed = target.agentInstalled === true
@@ -1083,15 +1047,9 @@ export function TokenfoldDrawer({
               "mono shrink-0 rounded border px-1.5 py-0.5 text-[9px]",
               on ? "border-success/40 text-success" : "border-line text-dim",
             )}
-            title={
-              sessionOnly
-                ? `OMP never takes a durable route: its upstream cannot be verified before sending. ${ompSource} compresses its payloads in-session.`
-                : !on && target.name === "omp"
-                  ? `${ompSource} is off, so a new OMP session starts uncompressed. ${ompFix}`
-                  : target.detail
-            }
+            title={target.detail}
           >
-            {on ? routeKind(target) : sessionOnly ? "session only" : "off"}
+            {on ? routeKind(target) : "off"}
           </span>
         )}
         {present && !installed && !canRestoreOmp ? (
@@ -1174,12 +1132,6 @@ export function TokenfoldDrawer({
                 {port !== null ? (
                   <span>
                     Proxy port <span className="mono text-ink">{port}</span>
-                  </span>
-                ) : null}
-                {port !== null && sessionBridgePort && sessionBridgePort !== port ? (
-                  <span className="text-dim">
-                    · OMP session bridge, while a session runs,{" "}
-                    <span className="mono text-ink">{sessionBridgePort}</span>
                   </span>
                 ) : null}
                 <span className="mono text-dim">{endpoint}v1</span>

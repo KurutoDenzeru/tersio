@@ -648,3 +648,18 @@ export async function updateSelectedBinaries(names: readonly string[]): Promise<
   }
   return ok;
 }
+
+/** Current and newest version per binary, so the interactive picker can show what is stale. */
+export async function binaryUpdateStatus(): Promise<Array<{ name: string; current: string | null; latest: string | null; stale: boolean }>> {
+  const release = await latestRelease();
+  const plan = await probeUpdatePlan(release);
+  const stale = (now: string | null, next: string | null): boolean =>
+    Boolean(now && next && newerThan(next, now));
+  return [
+    { name: 'tokenfold', current: plan.tokenfold[0], latest: plan.tokenfold[1], stale: stale(plan.tokenfold[0], plan.tokenfold[1]) },
+    { name: 'codegraph', current: plan.codegraph[0], latest: plan.codegraph[1], stale: stale(plan.codegraph[0], plan.codegraph[1]) },
+    { name: 'rtk', current: plan.rtk[0], latest: plan.rtk[1], stale: stale(plan.rtk[0], plan.rtk[1]) },
+    { name: 'caveman', current: plan.ruleLocal ? plan.rule?.tag ?? CAVEMAN_PIN : null, latest: plan.rule?.tag ?? null, stale: Boolean(plan.ruleLocal && plan.rule && plan.ruleLocal !== plan.rule.hashes) },
+    { name: 'ponytail', current: plan.ponytail, latest: plan.ponytail, stale: !plan.ponytail },
+  ];
+}

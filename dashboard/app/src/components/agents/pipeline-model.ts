@@ -80,9 +80,9 @@ export function pipelineGraph(installedHosts: ReadonlyArray<string>): {
 }
 
 export const NODE_W = 224
-/** One wording for the session-only disclosure the defaults UI repeats; the Quick start alert keeps its longer form. */
+/** One wording for the Tokenfold note the defaults UI repeats. */
 export const OMP_SESSION_ONLY_DISCLOSURE =
-  "When enabled, a new OMP session uses a session-only transport for payload compression without replacing providers. Custom providers without payload events, Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it. Response-dependent streaming features are limited. Compression is not guaranteed. Permanent OMP routes stay disabled, and existing OMP proxy routes may still send traffic."
+  "Shrinks tool output and history before the model reads it. Works on every supported agent. Compression is best effort."
 export const NODE_H = 72
 
 /** Everything lands on this grid, so nodes line up with the dot background and with each other. */
@@ -432,7 +432,7 @@ export function agentModeRows(
     {
       key: "tokenfold",
       glyph: "🍃",
-      label: host === "omp" && tokenfold === "on" ? "on; session only" : tokenfold,
+      label: tokenfold,
       on: tokenfold !== "off",
       title: tokenfoldTitle,
     },
@@ -607,7 +607,7 @@ export const DEFAULT_ROWS_UI: Array<{
     field: "trim2Default",
     label: "Trim-2",
     glyph: "✂️",
-    hint: "Compresses tool results. Restart the host to apply. TERSIO_TRIM2=1 forces it on in the host process.",
+    hint: "Shrinks long tool results. Takes effect on the next session.",
     options: [
       { id: "off", label: "Off" },
       { id: "on", label: "On" },
@@ -627,7 +627,7 @@ export const DEFAULT_ROWS_UI: Array<{
     field: "tokenfoldDefault",
     label: "Tokenfold",
     glyph: "\u{1F343}",
-    hint: "Compress tool outputs and history below the shell. OMP uses a session-only transport.",
+    hint: "Shrinks tool output and history before the model reads it.",
     options: [
       { id: "off", label: "Off" },
       { id: "on", label: "On" },
