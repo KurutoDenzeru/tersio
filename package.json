@@ -1,7 +1,7 @@
 {
   "name": "@krtclcdy/tersio",
   "version": "2.25.31",
-  "description": "✂️ Token saver & usage tracker for coding agents: Caveman, RTK, Ponytail, Headroom, pstack, CodeGraph, and a gain dashboard — one-command combos over one shared extension tree.",
+  "description": "✂️ Token saver & usage tracker for coding agents: Caveman, RTK, Ponytail, Tokenfold, pstack, CodeGraph, and a gain dashboard — one-command combos over one shared extension tree.",
   "keywords": [
     "ai-agent",
     "ai-tools",
@@ -16,7 +16,7 @@
     "deepseek-harness",
     "developer-tools",
     "extensions",
-    "headroom",
+    "tokenfold",
     "mcp",
     "oh-my-pi",
     "omp",
@@ -120,7 +120,7 @@
     "extensions": [
       "./extensions/caveman/index.ts",
       "./extensions/pstack/index.ts",
-      "./extensions/headroom/omp.ts",
+      "./extensions/tokenfold/omp.ts",
       "./extensions/rtk/session.ts",
       "./extensions/rtk/filter.ts",
       "./extensions/trim2/index.ts",
@@ -205,9 +205,9 @@
         ],
         "default": "inherit"
       },
-      "headroomDefault": {
+      "tokenfoldDefault": {
         "type": "enum",
-        "description": "Session-start default for the opt-in Headroom token-saver; no combo preset turns it on",
+        "description": "Session-start default for the opt-in Tokenfold token-saver; no combo preset turns it on",
         "values": [
           "inherit",
           "off",
@@ -259,7 +259,7 @@
     "extensions": [
       "./extensions/caveman/caveman.ts",
       "./extensions/pstack/pstack.ts",
-      "./extensions/headroom/headroom.ts",
+      "./extensions/tokenfold/tokenfold.ts",
       "./extensions/rtk/session.ts",
       "./extensions/rtk/filter.ts",
       "./extensions/trim2/trim2.ts",

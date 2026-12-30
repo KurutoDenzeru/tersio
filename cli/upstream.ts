@@ -31,15 +31,15 @@ import {adaptCavemanFull} from '../extensions/shared/updater.ts';
 import {CODEGRAPH_NPM_LATEST, installedCodegraphVersion} from './codegraph-bundle.ts';
 import {
     fetchJson,
-    HEADROOM_RELEASE_API,
-    HEADROOM_REPO,
+    TOKENFOLD_RELEASE_API,
+    TOKENFOLD_REPO,
     httpsGet,
     httpsGetBuffer,
     normalizeRtkVersion,
     piAgentDir,
     pigAgentDir,
     readTextIfExists,
-    resolveHeadroomBinary,
+    resolveTokenfoldBinary,
     resolveRtkBinary,
     RTK_RELEASE_API,
     RTK_REPO,
@@ -960,10 +960,10 @@ async function checkPonytail(hosts: HostRow[]): Promise<SourceRow> {
   };
 }
 
-/** Headroom prints `headroom, version 0.40.0`; its releases tag `v<version>`, so both sides read `0.40.0`. */
-function normalizeHeadroomVersion(value: string | undefined): string {
+/** Tokenfold prints `tokenfold, version 0.40.0`; its releases tag `v<version>`, so both sides read `0.40.0`. */
+function normalizeTokenfoldVersion(value: string | undefined): string {
   return String(value || '')
-    .replace(/^headroom,\s*version\s*/i, '')
+    .replace(/^tokenfold,\s*version\s*/i, '')
     .replace(/^v/i, '')
     .trim();
 }
@@ -994,14 +994,14 @@ async function checkRtk(): Promise<SourceRow> {
   );
 }
 
-async function checkHeadroom(): Promise<SourceRow> {
+async function checkTokenfold(): Promise<SourceRow> {
   return checkBinarySource(
     {
-      source: 'Headroom',
-      api: HEADROOM_RELEASE_API,
-      repo: HEADROOM_REPO,
-      bin: resolveHeadroomBinary,
-      normalize: normalizeHeadroomVersion,
+      source: 'Tokenfold',
+      api: TOKENFOLD_RELEASE_API,
+      repo: TOKENFOLD_REPO,
+      bin: resolveTokenfoldBinary,
+      normalize: normalizeTokenfoldVersion,
       gapWhenMissing: false,
     },
     BINARY_CTX,
@@ -1335,15 +1335,15 @@ async function rowOrFailure(label: string, probe: () => Promise<SourceRow>): Pro
 
 async function collect(): Promise<Scorecard> {
   const hosts = await checkHosts();
-  const [caveman, pstack, ponytail, rtk, headroom, codegraph] = await Promise.all([
+  const [caveman, pstack, ponytail, rtk, tokenfold, codegraph] = await Promise.all([
     rowOrFailure('Caveman', checkCaveman),
     rowOrFailure('pstack', checkPstack),
     rowOrFailure('Ponytail', () => checkPonytail(hosts)),
     rowOrFailure('RTK', checkRtk),
-    rowOrFailure('Headroom', checkHeadroom),
+    rowOrFailure('Tokenfold', checkTokenfold),
     rowOrFailure('CodeGraph', checkCodegraph),
   ]);
-  const sources = [caveman, pstack, rtk, headroom, ponytail, codegraph];
+  const sources = [caveman, pstack, rtk, tokenfold, ponytail, codegraph];
   const card: Scorecard = {
     version: PACKAGE_VERSION,
     checkedAt: Date.now(),

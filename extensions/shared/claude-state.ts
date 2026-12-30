@@ -25,7 +25,7 @@ export const CLAUDE_PLUGIN_FILES = [
   'commands/rtk.md',
   'commands/pstack.md',
   'commands/ponytail.md',
-  'commands/headroom.md',
+  'commands/tokenfold.md',
   'commands/help.md',
   'commands/update.md',
 ] as const;

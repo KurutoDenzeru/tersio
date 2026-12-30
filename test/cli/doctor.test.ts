@@ -23,7 +23,7 @@ const installer = path.join(root, 'dist', 'tersio.js');
 const doctorEnv = (home: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv => {
   const env = cliEnv(home, {
     TERSIO_RTK_URL: 'http://127.0.0.1:1/rtk',
-    TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:1/',
+    TERSIO_TOKENFOLD_PROXY_URL: 'http://127.0.0.1:1/',
     ...extra,
   });
   for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR']) {
@@ -1296,7 +1296,7 @@ test.skipIf(isWindows())('doctor --fix service previews the orphaned pid without
 });
 
 test.skipIf(isWindows()).each([true, false])(
-  'doctor --fix headroom leaves an existing proxy alone when no agent routes through it (healthy: %s)',
+  'doctor --fix tokenfold leaves an existing proxy alone when no agent routes through it (healthy: %s)',
   async (healthy) => {
     const home = missingHome();
     const proxy = spawn(
@@ -1304,7 +1304,7 @@ test.skipIf(isWindows()).each([true, false])(
       [
         '-e',
         `require('node:http').createServer((_req,res)=>res.writeHead(${healthy ? 200 : 503}).end()).listen(0,'127.0.0.1',function(){console.log(this.address().port)})`,
-        'headroom',
+        'tokenfold',
         'proxy',
       ],
       { argv0: 'python', stdio: ['ignore', 'pipe', 'ignore'] },
@@ -1313,18 +1313,18 @@ test.skipIf(isWindows()).each([true, false])(
       const [chunk] = (await once(proxy.stdout, 'data')) as [Buffer];
       const port = Number(chunk.toString().trim());
       const bin = path.join(home, 'bin');
-      const headroom = fakeExecutable(bin, 'headroom', 'echo "headroom version 1.0.0"', 'echo headroom version 1.0.0');
+      const tokenfold = fakeExecutable(bin, 'tokenfold', 'echo "tokenfold version 1.0.0"', 'echo tokenfold version 1.0.0');
       fakeExecutable(bin, 'pgrep', `echo ${proxy.pid}`, 'exit /b 0');
-      fakeExecutable(bin, 'ps', 'echo "python headroom proxy"', 'exit /b 0');
-      const result = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'headroom', '--yes'], {
+      fakeExecutable(bin, 'ps', 'echo "python tokenfold proxy"', 'exit /b 0');
+      const result = spawnSync(process.execPath, [installer, 'doctor', '--fix', 'tokenfold', '--yes'], {
         cwd: root,
         encoding: 'utf8',
         timeout: 15000,
         env: doctorEnv(home, {
           PATH: bin,
-          TERSIO_HEADROOM_BIN: headroom,
-          TERSIO_HEADROOM_PROXY_URL: `http://127.0.0.1:${port}`,
-          TERSIO_HEADROOM_WAIT_MS: '1',
+          TERSIO_TOKENFOLD_BIN: tokenfold,
+          TERSIO_TOKENFOLD_PROXY_URL: `http://127.0.0.1:${port}`,
+          TERSIO_TOKENFOLD_WAIT_MS: '1',
           HTTP_PROXY: '',
           HTTPS_PROXY: '',
           ALL_PROXY: '',
@@ -1336,7 +1336,7 @@ test.skipIf(isWindows()).each([true, false])(
         }),
       });
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toMatch(/no agent routes through the shared Headroom proxy/);
+      expect(result.stdout).toMatch(/no agent routes through the shared Tokenfold proxy/);
       const alive = withResolvers<void>();
       const socket = net.createConnection({ host: '127.0.0.1', port });
       socket.once('connect', () => {

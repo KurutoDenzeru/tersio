@@ -789,7 +789,7 @@ test('/pstack on reaches the prompt body and the footer names the mode', async (
   await pi.commands.get('pstack')!('on', ctx);
 
   expect(statuses.at(-1)).toBe(
-    '🧩 CUSTOM | 🪨 caveman:OFF | 🗜️ rtk:OFF | 🍃 headroom:OFF | 🧠 ponytail:OFF | 🥔 pstack:ON | 🕸️ codegraph:OFF',
+    '🧩 CUSTOM | 🪨 caveman:OFF | 🗜️ rtk:OFF | 🍃 tokenfold:OFF | 🧠 ponytail:OFF | 🥔 pstack:ON | 🕸️ codegraph:OFF',
   );
   expect(await pstackInject(pi, ctx)).toContain(BODY);
 });
@@ -875,7 +875,7 @@ test('a combo preset leaves pstack where it was, so the level still matches its 
 
   expect(getSharedComboState().pstack).toBe('off');
   expect(statuses.at(-1)).toBe(
-    '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:FULL | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
+    '🧩 BALANCED | 🪨 caveman:FULL | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:FULL | 🥔 pstack:OFF | 🕸️ codegraph:OFF',
   );
 });
 
@@ -892,7 +892,7 @@ test('a combo preset keeps a pstack the session already had', async () => {
   expect(getSharedComboState().pstack).toBe('on');
   expect(getSharedComboState().level).toBe('lite');
   expect(statuses.at(-1)).toBe(
-    '🧩 LITE | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:LITE | 🥔 pstack:ON | 🕸️ codegraph:OFF',
+    '🧩 LITE | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:LITE | 🥔 pstack:ON | 🕸️ codegraph:OFF',
   );
 });
 
@@ -901,20 +901,20 @@ test.each([
     name: 'global max with independent pstack',
     settings: { comboSetupComplete: true, comboDefault: 'max', pstackDefault: 'on' },
     expected:
-      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:ON | 🕸️ codegraph:ON',
+      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:ON | 🕸️ codegraph:ON',
   },
   {
-    name: 'host max with independent Headroom over global lite',
+    name: 'host max with independent Tokenfold over global lite',
     settings: {
       comboSetupComplete: true,
       comboDefault: 'lite',
       cavemanDefault: 'lite',
       rtkDefault: true,
       ponytailDefault: 'lite',
-      hosts: { omp: { comboDefault: 'max', headroomDefault: 'on' } },
+      hosts: { omp: { comboDefault: 'max', tokenfoldDefault: 'on' } },
     },
     expected:
-      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:ON | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:ON',
+      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:ON | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:ON',
   },
 ])('$name restores the preset and independent modes', async ({ settings, expected }) => {
   await withHome(async (home) => {
@@ -984,7 +984,7 @@ test('a host section feeds the combo defaults this host starts from', async () =
     await handlers.get('session_start')!({}, ctx);
     // omp reads its own section: max, not the shared lite.
     expect(statuses.get('tersio')).toBe(
-      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:ON',
+      '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:OFF | 🕸️ codegraph:ON',
     );
   });
 });
@@ -1014,26 +1014,26 @@ test('a host-scoped mode override restores without shared per-mode defaults', as
 
 test('deriveLevel maps every preset back to its level, including balanced', () => {
   expect(
-    deriveLevel({ caveman: 'off', rtk: 'off', ponytail: 'off', pstack: 'off', headroom: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'off', rtk: 'off', ponytail: 'off', pstack: 'off', tokenfold: 'off', codegraph: 'off' }),
   ).toBe('off');
   expect(
-    deriveLevel({ caveman: 'lite', rtk: 'on', ponytail: 'lite', pstack: 'on', headroom: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'lite', rtk: 'on', ponytail: 'lite', pstack: 'on', tokenfold: 'off', codegraph: 'off' }),
   ).toBe('lite');
   expect(
-    deriveLevel({ caveman: 'full', rtk: 'on', ponytail: 'full', pstack: 'on', headroom: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'full', rtk: 'on', ponytail: 'full', pstack: 'on', tokenfold: 'off', codegraph: 'off' }),
   ).toBe('balanced');
   expect(
-    deriveLevel({ caveman: 'ultra', rtk: 'on', ponytail: 'ultra', pstack: 'on', headroom: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'ultra', rtk: 'on', ponytail: 'ultra', pstack: 'on', tokenfold: 'off', codegraph: 'off' }),
   ).toBe('max');
 });
 
 // pstack is opt-in, so it neither makes nor breaks a preset.
 test('deriveLevel ignores pstack in both directions', () => {
   expect(
-    deriveLevel({ caveman: 'ultra', rtk: 'on', ponytail: 'ultra', pstack: 'off', headroom: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'ultra', rtk: 'on', ponytail: 'ultra', pstack: 'off', tokenfold: 'off', codegraph: 'off' }),
   ).toBe('max');
   expect(
-    deriveLevel({ caveman: 'off', rtk: 'off', ponytail: 'off', pstack: 'on', headroom: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'off', rtk: 'off', ponytail: 'off', pstack: 'on', tokenfold: 'off', codegraph: 'off' }),
   ).toBe('off');
 });
 
@@ -1046,17 +1046,17 @@ test('the retired `medium` name still resolves to lite', () => {
 
 test('deriveLevel returns custom for mixed modes', () => {
   expect(
-    deriveLevel({ caveman: 'full', rtk: 'off', ponytail: 'full', pstack: 'off', headroom: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'full', rtk: 'off', ponytail: 'full', pstack: 'off', tokenfold: 'off', codegraph: 'off' }),
   ).toBe('custom');
 });
 
 // A hand-changed mode still leaves every preset behind. pstack is not a preset mode, so it never does.
 test('deriveLevel returns custom when a preset mode is changed by hand', () => {
   expect(
-    deriveLevel({ caveman: 'full', rtk: 'on', ponytail: 'lite', pstack: 'off', headroom: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'full', rtk: 'on', ponytail: 'lite', pstack: 'off', tokenfold: 'off', codegraph: 'off' }),
   ).toBe('custom');
   expect(
-    deriveLevel({ caveman: 'lite', rtk: 'off', ponytail: 'lite', pstack: 'on', headroom: 'off', codegraph: 'off' }),
+    deriveLevel({ caveman: 'lite', rtk: 'off', ponytail: 'lite', pstack: 'on', tokenfold: 'off', codegraph: 'off' }),
   ).toBe('custom');
 });
 
@@ -1095,7 +1095,7 @@ test('combo preset implies caveman, rtk, and ponytail defaults, and leaves pstac
   const result = run('install', '--dry-run', '--yes', '--combo-default', 'balanced');
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toMatch(
-    /Defaults: combo=balanced \(caveman=full · rtk=on · ponytail=full · pstack=off · headroom=off\)/,
+    /Defaults: combo=balanced \(caveman=full · rtk=on · ponytail=full · pstack=off · tokenfold=off\)/,
   );
 });
 
@@ -1113,7 +1113,7 @@ test('caveman and rtk flags override the combo preset', () => {
   );
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toMatch(
-    /Defaults: combo=max \(caveman=lite · rtk=off · ponytail=ultra · pstack=off · headroom=off\)/,
+    /Defaults: combo=max \(caveman=lite · rtk=off · ponytail=ultra · pstack=off · tokenfold=off\)/,
   );
 });
 

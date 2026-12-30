@@ -18,12 +18,12 @@ export interface TersioState {
   updateSnoozeUntil?: number;
   rtkEligible?: { version?: string; heads?: string[]; sig?: string };
   diag?: unknown;
-  /** The endpoint each host had before Tersio routed it through Headroom. */
-  headroomRoutes?: Record<string, HeadroomRouteRecord[]>;
+  /** The endpoint each host had before Tersio routed it through Tokenfold. */
+  tokenfoldRoutes?: Record<string, TokenfoldRouteRecord[]>;
 }
 
 /** One config line Tersio changed: enough to put the endpoint back without touching newer edits. */
-export interface HeadroomRouteRecord {
+export interface TokenfoldRouteRecord {
   file: string;
   provider: string;
   /** The model entry whose own endpoint was rewritten, when it was not the provider's. */

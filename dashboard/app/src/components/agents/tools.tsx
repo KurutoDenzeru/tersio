@@ -20,15 +20,15 @@ import {Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVal
 import {Button} from "@/components/ui/button"
 import {Icon} from "@/components/icon"
 import {CODEGRAPH_SYNC_OPTIONS} from "./pipeline-model"
-import type {AgentHeadroom, AgentStats, AgentToolRow, CodeGraphStatusData, HealthReport, RtkVerbRow,} from "@/lib/data"
+import type {AgentTokenfold, AgentStats, AgentToolRow, CodeGraphStatusData, HealthReport, RtkVerbRow,} from "@/lib/data"
 import {
     AGENT_RANGE_LABEL,
     fetchCodeGraphStatus,
-    fetchHeadroomGain,
+    fetchTokenfoldGain,
     fetchHealth,
-    installHeadroom,
+    installTokenfold,
     postCodeGraphSync,
-    postHeadroomRuntime,
+    postTokenfoldRuntime,
 } from "@/lib/data"
 import {bucketWord, fmt, fmtShort, PALETTE, pct, providerColor, relAge, shareOf, tsFull, tsLabel} from "@/lib/format"
 import {cn} from "cn"
@@ -491,16 +491,16 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
   )
   // rtk's own numbers. A read that failed draws "not measured"; it never draws a zero.
   const rtk = agent.rtk
-  // Headroom's CLI is slow, so its ledger arrives after the usage rows; the card owns that wait.
-  const [headroomReport, setHeadroomReport] = useState<AgentHeadroom | null>(null)
-  const [headroomLoading, setHeadroomLoading] = useState(true)
-  const headroom = headroomReport ?? agent.headroom
+  // Tokenfold's CLI is slow, so its ledger arrives after the usage rows; the card owns that wait.
+  const [tokenfoldReport, setTokenfoldReport] = useState<AgentTokenfold | null>(null)
+  const [tokenfoldLoading, setTokenfoldLoading] = useState(true)
+  const tokenfold = tokenfoldReport ?? agent.tokenfold
   const [health, setHealth] = useState<HealthReport | null>(null)
   const [installing, setInstalling] = useState(false)
   const [installError, setInstallError] = useState<string | null>(null)
   const [startingRuntime, setStartingRuntime] = useState(false)
   const [runtimeError, setRuntimeError] = useState<string | null>(null)
-  const headroomPresent = health?.headroom?.present ?? false
+  const tokenfoldPresent = health?.tokenfold?.present ?? false
   // Routing has its own health gate; without this read the proxy row never appears on an installed machine.
   useEffect(() => {
     void fetchHealth()
@@ -509,12 +509,12 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
   }, [])
   useEffect(() => {
     let live = true
-    void fetchHeadroomGain()
+    void fetchTokenfoldGain()
       .then((report) => {
-        if (live) setHeadroomReport(report)
+        if (live) setTokenfoldReport(report)
       })
       .finally(() => {
-        if (live) setHeadroomLoading(false)
+        if (live) setTokenfoldLoading(false)
       })
     return () => {
       live = false
@@ -565,7 +565,7 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
   function startInstall(): void {
     setInstalling(true)
     setInstallError(null)
-    void installHeadroom().then((result) => {
+    void installTokenfold().then((result) => {
       setInstalling(false)
       setInstallError(result.error)
       if (result.present)
@@ -577,14 +577,14 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
   function startRuntime(): void {
     setStartingRuntime(true)
     setRuntimeError(null)
-    void postHeadroomRuntime().then((result) => {
+    void postTokenfoldRuntime().then((result) => {
       if (result?.ok) {
         // Routing and savings come from the server's next read; reload is the honest refresh.
         window.location.reload()
         return
       }
       setStartingRuntime(false)
-      setRuntimeError(result?.error ?? "headroom did not start")
+      setRuntimeError(result?.error ?? "tokenfold did not start")
     })
   }
   const rtkRows = useMemo(() => {
@@ -706,7 +706,7 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
             }
           />
         </StatGrid>
-        {/* The three savers side by side: bytes from rtk, tokens from Headroom, symbols from CodeGraph. */}
+        {/* The three savers side by side: bytes from rtk, tokens from Tokenfold, symbols from CodeGraph. */}
         <StatGrid cols={3}>
           <Stat
             label="Saved by RTK"
@@ -720,21 +720,21 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
             spark={rtkSpark}
           />
           <Stat
-            label="Saved by Headroom"
-            title="Tokens Headroom's compression kept out of context, from its own savings ledger"
+            label="Saved by Tokenfold"
+            title="Tokens Tokenfold's compression kept out of context, from its own savings ledger"
             value={
-              headroomLoading
+              tokenfoldLoading
                 ? "…"
-                : headroom.measured
-                  ? fmtShort(headroom.tokensSaved)
+                : tokenfold.measured
+                  ? fmtShort(tokenfold.tokensSaved)
                   : "not measured"
             }
             hint={
-              headroomLoading
-                ? "reading Headroom's ledger"
-                : headroom.measured
-                  ? `${pct(headroom.savingsPercent / 100, 1)} of ${fmtShort(headroom.tokensBefore)} across ${fmt(headroom.calls)} calls`
-                  : "install Headroom and wrap a tool to record savings"
+              tokenfoldLoading
+                ? "reading Tokenfold's ledger"
+                : tokenfold.measured
+                  ? `${pct(tokenfold.savingsPercent / 100, 1)} of ${fmtShort(tokenfold.tokensBefore)} across ${fmt(tokenfold.calls)} calls`
+                  : "install Tokenfold and wrap a tool to record savings"
             }
           />
           <Stat
@@ -951,20 +951,20 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
         )}
       </Card>
       <Card
-        title="Headroom"
+        title="Tokenfold"
         icon="leaf"
         description={
-          headroomLoading
-            ? "Reading Headroom's durable ledger…"
-            : headroom.measured
-              ? `Tokens Headroom's compression kept out of context, from its durable ledger. Today: ${fmtShort(headroom.todayTokens)} · 7 days: ${fmtShort(headroom.last7Tokens)} · 30 days: ${fmtShort(headroom.last30Tokens)}.`
-              : headroomPresent
-                ? `Headroom ${health?.headroom?.version ? `(${health.headroom.version}) ` : ""}is installed, but no savings are recorded yet. Run \`headroom wrap <tool>\` — or flip the switch on the Quick start canvas — so traffic flows through it.`
-                : "Headroom is not installed. Installing adds the headroom CLI; nothing is enabled on its own."
+          tokenfoldLoading
+            ? "Reading Tokenfold's durable ledger…"
+            : tokenfold.measured
+              ? `Tokens Tokenfold's compression kept out of context, from its durable ledger. Today: ${fmtShort(tokenfold.todayTokens)} · 7 days: ${fmtShort(tokenfold.last7Tokens)} · 30 days: ${fmtShort(tokenfold.last30Tokens)}.`
+              : tokenfoldPresent
+                ? `Tokenfold ${health?.tokenfold?.version ? `(${health.tokenfold.version}) ` : ""}is installed, but no savings are recorded yet. Run \`tokenfold wrap <tool>\` — or flip the switch on the Quick start canvas — so traffic flows through it.`
+                : "Tokenfold is not installed. Installing adds the tokenfold CLI; nothing is enabled on its own."
         }
         flush
         actions={
-          !headroomLoading && !headroomPresent && !headroom.measured ? (
+          !tokenfoldLoading && !tokenfoldPresent && !tokenfold.measured ? (
             <Button
               size="sm"
               className="mono h-8 gap-1.5 rounded-xl"
@@ -978,44 +978,44 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
               )}
               <span>
                 {installing
-                  ? "Installing Headroom"
+                  ? "Installing Tokenfold"
                   : installError
                     ? "Retry install"
-                    : "Install Headroom"}
+                    : "Install Tokenfold"}
               </span>
             </Button>
           ) : undefined
         }
       >
-        {headroomLoading ? (
+        {tokenfoldLoading ? (
           <p className="mono flex items-center gap-2 p-4 text-xs text-dim">
             <Spinner className="size-3.5" />
-            Reading Headroom's ledger…
+            Reading Tokenfold's ledger…
           </p>
-        ) : headroom.measured ? (
+        ) : tokenfold.measured ? (
           <div className="flex flex-col">
             {/* Window totals: the three numbers a reader compares, in one row. */}
             <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-line px-3.5 py-3 sm:grid-cols-4">
               {[
                 {
                   label: "Today",
-                  value: fmtShort(headroom.todayTokens),
+                  value: fmtShort(tokenfold.todayTokens),
                   hint: "tokens saved today",
                 },
                 {
                   label: "7 days",
-                  value: fmtShort(headroom.last7Tokens),
+                  value: fmtShort(tokenfold.last7Tokens),
                   hint: "tokens saved this week",
                 },
                 {
                   label: "30 days",
-                  value: fmtShort(headroom.last30Tokens),
+                  value: fmtShort(tokenfold.last30Tokens),
                   hint: "tokens saved this month",
                 },
                 {
                   label: "Lifetime",
-                  value: fmtShort(headroom.tokensSaved),
-                  hint: `${pct(headroom.savingsPercent / 100, 1)} of ${fmtShort(headroom.tokensBefore)} tokens`,
+                  value: fmtShort(tokenfold.tokensSaved),
+                  hint: `${pct(tokenfold.savingsPercent / 100, 1)} of ${fmtShort(tokenfold.tokensBefore)} tokens`,
                 },
               ].map((cell) => (
                 <div key={cell.label} className="min-w-0">
@@ -1029,10 +1029,10 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
                 </div>
               ))}
             </div>
-            <HeadroomClientTable
-              rows={headroom.byClient}
-              calls={headroom.calls}
-              cost={headroom.costUsd}
+            <TokenfoldClientTable
+              rows={tokenfold.byClient}
+              calls={tokenfold.calls}
+              cost={tokenfold.costUsd}
             />
           </div>
         ) : (
@@ -1041,25 +1041,25 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
               <>
                 Install failed: <span className="text-danger">{installError}</span> — run it
                 yourself with{" "}
-                <span className="mono">uv tool install &quot;headroom-ai[all]&quot;</span> or{" "}
-                <span className="mono">pip install --user &quot;headroom-ai[all]&quot;</span>.
+                <span className="mono">uv tool install &quot;tokenfold-ai[all]&quot;</span> or{" "}
+                <span className="mono">pip install --user &quot;tokenfold-ai[all]&quot;</span>.
               </>
-            ) : headroomPresent ? (
+            ) : tokenfoldPresent ? (
               "No compression events yet, so nothing is measured."
             ) : (
-              `Headroom savings are not measured. ${headroom.failure ? `(${headroom.failure}) ` : ""}Enable the mode with /headroom on, or set it as a session default in Settings.`
+              `Tokenfold savings are not measured. ${tokenfold.failure ? `(${tokenfold.failure}) ` : ""}Enable the mode with /tokenfold on, or set it as a session default in Settings.`
             )}
           </p>
         )}
         {/* Routing is what separates "installed and idle" from "installed and working". */}
-        {headroomPresent && !headroomLoading ? (
+        {tokenfoldPresent && !tokenfoldLoading ? (
           <div className="border-t border-line px-3.5 py-2">
-            {headroom.routing.measured ? (
+            {tokenfold.routing.measured ? (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="mono text-[10px] uppercase tracking-[0.12em] text-dim">
                   routing
                 </span>
-                {(headroom.routes ?? []).map((route) => (
+                {(tokenfold.routes ?? []).map((route) => (
                   <span
                     key={route.host}
                     className={cn(
@@ -1077,26 +1077,26 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
                 <span
                   className={cn(
                     "mono rounded border px-1.5 py-0.5 text-[10px]",
-                    headroom.routing.proxyUp
+                    tokenfold.routing.proxyUp
                       ? "border-success/40 text-success"
                       : "border-danger/40 text-danger",
                   )}
                 >
-                  proxy {headroom.routing.proxyUp ? "up" : "down"}
+                  proxy {tokenfold.routing.proxyUp ? "up" : "down"}
                 </span>
-                {headroom.proxy ? (
+                {tokenfold.proxy ? (
                   <span
                     className="mono text-[10px] text-dim"
                     title="Live counters since this proxy process started"
                   >
-                    {fmt(headroom.proxy.requests)} requests · {fmt(headroom.proxy.compressed)}{" "}
-                    compressed · {fmtShort(headroom.proxy.tokensSaved)} saved
+                    {fmt(tokenfold.proxy.requests)} requests · {fmt(tokenfold.proxy.compressed)}{" "}
+                    compressed · {fmtShort(tokenfold.proxy.tokensSaved)} saved
                   </span>
                 ) : (
                   <span className="mono text-[10px] text-dim">counters not measured</span>
                 )}
-                {headroom.routing.failing.length > 0 ? (
-                  headroom.routing.failing.slice(0, 4).map((check) => (
+                {tokenfold.routing.failing.length > 0 ? (
+                  tokenfold.routing.failing.slice(0, 4).map((check) => (
                     <span
                       key={check.name}
                       className="mono text-[10px] text-dim"
@@ -1108,7 +1108,7 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
                 ) : (
                   <span className="mono text-[10px] text-dim">every check passing</span>
                 )}
-                {!headroom.routing.proxyUp ? (
+                {!tokenfold.routing.proxyUp ? (
                   <Button
                     size="sm"
                     variant="outline"
@@ -1121,7 +1121,7 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
                     ) : (
                       <Icon name="play" className="size-3" />
                     )}
-                    {startingRuntime ? "Starting" : "Start Headroom"}
+                    {startingRuntime ? "Starting" : "Start Tokenfold"}
                   </Button>
                 ) : null}
                 {runtimeError ? (
@@ -1131,7 +1131,7 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
             ) : (
               <span className="mono text-[10px] text-dim">
                 routing not measured —{" "}
-                {headroom.routing.failure || "headroom doctor did not answer"}
+                {tokenfold.routing.failure || "tokenfold doctor did not answer"}
               </span>
             )}
           </div>
@@ -1252,7 +1252,7 @@ export function ToolsPage({ agent, money }: { agent: AgentStats; money: (v: numb
 }
 
 /** One row per client that reached the proxy, folded the way the rtk table folds verbs. */
-function HeadroomClientTable({
+function TokenfoldClientTable({
   rows,
   calls,
   cost,
@@ -1338,7 +1338,7 @@ function HeadroomClientTable({
         rows={rows}
         rowKey={(row) => row.client}
         initialSort={{ key: "saved", dir: "desc" }}
-        ariaLabel="Headroom savings by client"
+        ariaLabel="Tokenfold savings by client"
         empty={<p className="p-4 text-xs text-dim">No client has recorded savings yet.</p>}
       />
       <div className="mono flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-3.5 py-2 text-[11px] text-dim">

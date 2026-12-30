@@ -5,12 +5,12 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { HeadroomUpstreams, UpstreamDialect } from './headroom-proxy.ts';
+import type { TokenfoldUpstreams, UpstreamDialect } from './tokenfold-proxy.ts';
 import {
-  HEADROOM_PUBLIC_UPSTREAM,
-  headroomProxyPort,
-  headroomProxyUpstream,
-  headroomProxyUrl,
+  TOKENFOLD_PUBLIC_UPSTREAM,
+  tokenfoldProxyPort,
+  tokenfoldProxyUpstream,
+  tokenfoldProxyUrl,
   liveUpstream,
   ompRoutedModelsFiles,
   opencodeConfigFiles,
@@ -18,29 +18,29 @@ import {
   sameUpstream,
   upstreamEntries,
   upstreamMismatches,
-} from './headroom-proxy.ts';
-import { liveHeadroomUpstreams, saveDeploymentUpstreams } from './headroom-runtime.ts';
-import { agentProviderRoute, ensureAgentProviderRoute } from './headroom-agent.ts';
+} from './tokenfold-proxy.ts';
+import { liveTokenfoldUpstreams, saveDeploymentUpstreams } from './tokenfold-runtime.ts';
+import { agentProviderRoute, ensureAgentProviderRoute } from './tokenfold-agent.ts';
 import { codexConfigFile } from './codex-state.ts';
 import { claudeHome } from './claude-state.ts';
-import type { HeadroomRoute } from './headroom-routing.ts';
+import type { TokenfoldRoute } from './tokenfold-routing.ts';
 import {
-  describeHeadroomRoute,
+  describeTokenfoldRoute,
   dshDefaultRoute,
   dshProfileFiles,
   dshProviders,
   jsonBaseUrl,
   jsonModelEntry,
-  readHeadroomRoute,
+  readTokenfoldRoute,
   sameProxyEndpoint,
   stripJsonComments,
-} from './headroom-routing.ts';
+} from './tokenfold-routing.ts';
 import { splicePath } from './jsonc-edit.ts';
-import { HOST_CAPS, hostCap, OMP_HEADROOM_DISABLED } from './host-caps.ts';
+import { HOST_CAPS, hostCap, OMP_TOKENFOLD_DISABLED } from './host-caps.ts';
 import { readLitellmCompression } from './plugin-settings.ts';
-import type { HeadroomRouteRecord } from './state.ts';
+import type { TokenfoldRouteRecord } from './state.ts';
 import { patchState, readState } from './state.ts';
-import { homeDir, piAgentDir, pigAgentDir, resolveHeadroomBinary, tersioHome, writeTextAtomic } from './utils.ts';
+import { homeDir, piAgentDir, pigAgentDir, resolveTokenfoldBinary, tersioHome, writeTextAtomic } from './utils.ts';
 
 export type NativeRouteHost = 'pi' | 'pig' | 'dsh' | 'opencode';
 export const NATIVE_ROUTE_HOSTS: ReadonlyArray<NativeRouteHost> = ['pi', 'pig', 'dsh', 'opencode'];
@@ -50,8 +50,8 @@ export interface NativeRouteResult {
   detail: string;
 }
 
-const runHeadroom = promisify(execFile);
-const CODEX_HEADROOM_BACKUP = 'headroom-codex.json';
+const runTokenfold = promisify(execFile);
+const CODEX_TOKENFOLD_BACKUP = 'tokenfold-codex.json';
 // Codex refuses a user block with this ID; the built-in provider is routed through `openai_base_url`.
 const CODEX_RESERVED_PROVIDERS = new Set(['openai']);
 
@@ -73,7 +73,7 @@ function codexConfigText(): string | null {
   }
 }
 
-/** The two root keys Headroom's Codex init replaces; absence is distinct from an empty value. */
+/** The two root keys Tokenfold's Codex init replaces; absence is distinct from an empty value. */
 function codexRootValue(text: string, key: string): { value: string | null; present: boolean } {
   let present = false;
   let value: string | null = null;
@@ -116,7 +116,7 @@ function codexSectionValue(text: string, section: string, key: string): { value:
 function readCodexBackup(): CodexRootBackup | null {
   try {
     const parsed = JSON.parse(
-      readFileSync(path.join(tersioHome(), CODEX_HEADROOM_BACKUP), 'utf8'),
+      readFileSync(path.join(tersioHome(), CODEX_TOKENFOLD_BACKUP), 'utf8'),
     ) as Partial<CodexRootBackup>;
     return {
       modelProvider: typeof parsed.modelProvider === 'string' ? parsed.modelProvider : null,
@@ -135,7 +135,7 @@ function readCodexBackup(): CodexRootBackup | null {
 function writeCodexBackup(backup: CodexRootBackup): boolean {
   try {
     const root = tersioHome();
-    writeTextAtomic(path.join(root, CODEX_HEADROOM_BACKUP), `${JSON.stringify(backup, null, 2)}\n`);
+    writeTextAtomic(path.join(root, CODEX_TOKENFOLD_BACKUP), `${JSON.stringify(backup, null, 2)}\n`);
     return true;
   } catch {
     return false;
@@ -144,7 +144,7 @@ function writeCodexBackup(backup: CodexRootBackup): boolean {
 
 function removeCodexBackup(): void {
   try {
-    const file = path.join(tersioHome(), CODEX_HEADROOM_BACKUP);
+    const file = path.join(tersioHome(), CODEX_TOKENFOLD_BACKUP);
     if (existsSync(file)) {
       // This file is Tersio's own marker, not a host config.
       rmSync(file, { force: true });
@@ -154,7 +154,7 @@ function removeCodexBackup(): void {
   }
 }
 
-/** Put the root provider keys back after Headroom's own unwrap removes its block. */
+/** Put the root provider keys back after Tokenfold's own unwrap removes its block. */
 export function restoreCodexRoot(text: string, backup: CodexRootBackup): string {
   const lines = text.split(/\r?\n/);
   const firstSection = lines.findIndex((line) => /^\s*\[/.test(line));
@@ -205,24 +205,24 @@ export function removeTomlSection(text: string, section: string): string {
 }
 
 function routableCodexProvider(value: string | null | undefined): string | null {
-  if (!value || value === 'headroom' || CODEX_RESERVED_PROVIDERS.has(value)) return null;
+  if (!value || value === 'tokenfold' || CODEX_RESERVED_PROVIDERS.has(value)) return null;
   return value;
 }
 
-export function inferCodexRootBackup(text: string, proxyUrl: string = headroomProxyUrl()): CodexRootBackup {
-  const upstream = headroomProxyUpstream('openai', undefined, headroomProxyPort(proxyUrl));
+export function inferCodexRootBackup(text: string, proxyUrl: string = tokenfoldProxyUrl()): CodexRootBackup {
+  const upstream = tokenfoldProxyUpstream('openai', undefined, tokenfoldProxyPort(proxyUrl));
   const modelProvider = codexRootValue(text, 'model_provider');
   // An absent provider is Codex's built-in OpenAI route, which only `openai_base_url` can move.
   const provider = routableCodexProvider(modelProvider.value);
   const providerBase = provider
     ? codexSectionValue(text, `model_providers.${provider}`, 'base_url')
     : { value: null, present: false };
-  if (modelProvider.value === 'headroom') {
+  if (modelProvider.value === 'tokenfold') {
     return {
       modelProvider: null,
       modelProviderPresent: false,
-      openaiBaseUrl: upstream && upstream !== headroomProxyUrl() ? upstream : null,
-      openaiBaseUrlPresent: Boolean(upstream && upstream !== headroomProxyUrl()),
+      openaiBaseUrl: upstream && upstream !== tokenfoldProxyUrl() ? upstream : null,
+      openaiBaseUrlPresent: Boolean(upstream && upstream !== tokenfoldProxyUrl()),
       provider: null,
       providerBaseUrl: null,
       providerBaseUrlPresent: false,
@@ -244,7 +244,7 @@ export function inferCodexRootBackup(text: string, proxyUrl: string = headroomPr
 function undoCodexRoute(text: string, held: CodexRootBackup, proxyUrl: string): string {
   const provider = codexRootValue(text, 'model_provider');
   const base = codexRootValue(text, 'openai_base_url');
-  const ours = provider.value === 'headroom';
+  const ours = provider.value === 'tokenfold';
   const root = { ...held };
   if (!ours && provider.value !== held.modelProvider) {
     root.modelProvider = provider.value;
@@ -267,29 +267,29 @@ function restoreCodexProvider(text: string, held: CodexRootBackup, proxyUrl: str
 }
 
 /** The user's own Codex settings: the backup, corrected by edits made since. */
-function codexOriginal(proxyUrl: string = headroomProxyUrl()): CodexRootBackup | null {
+function codexOriginal(proxyUrl: string = tokenfoldProxyUrl()): CodexRootBackup | null {
   const held = readCodexBackup();
   const text = codexConfigText();
   return held && text !== null ? inferCodexRootBackup(undoCodexRoute(text, held, proxyUrl), proxyUrl) : held;
 }
 
-async function headroomCommand(args: string[]): Promise<{ ok: boolean; detail: string }> {
-  const bin = resolveHeadroomBinary();
-  if (!bin) return { ok: false, detail: 'headroom is not installed' };
+async function tokenfoldCommand(args: string[]): Promise<{ ok: boolean; detail: string }> {
+  const bin = resolveTokenfoldBinary();
+  if (!bin) return { ok: false, detail: 'tokenfold is not installed' };
   try {
-    const result = await runHeadroom(bin, args, { timeout: 120_000, maxBuffer: 1024 * 1024 });
-    return { ok: true, detail: result.stdout.trim() || result.stderr.trim() || `headroom ${args.join(' ')}` };
+    const result = await runTokenfold(bin, args, { timeout: 120_000, maxBuffer: 1024 * 1024 });
+    return { ok: true, detail: result.stdout.trim() || result.stderr.trim() || `tokenfold ${args.join(' ')}` };
   } catch (e) {
     const error = e as { stdout?: string; stderr?: string; message?: string };
     return {
       ok: false,
-      detail: (error.stderr || error.stdout || error.message || `headroom ${args.join(' ')} failed`).trim(),
+      detail: (error.stderr || error.stdout || error.message || `tokenfold ${args.join(' ')} failed`).trim(),
     };
   }
 }
 
-/** Headroom owns Codex's provider block and hooks, so its own init/unwrap commands write them. */
-export async function routeCodexHeadroom(proxyUrl: string = headroomProxyUrl()): Promise<NativeRouteResult> {
+/** Tokenfold owns Codex's provider block and hooks, so its own init/unwrap commands write them. */
+export async function routeCodexTokenfold(proxyUrl: string = tokenfoldProxyUrl()): Promise<NativeRouteResult> {
   const before = codexConfigText();
   if (before !== null) {
     const held = readCodexBackup();
@@ -301,9 +301,9 @@ export async function routeCodexHeadroom(proxyUrl: string = headroomProxyUrl()):
       if (!writeCodexBackup(original)) return { ok: false, detail: 'codex: the backup could not be saved; not routed' };
     }
   }
-  const installed = await headroomCommand(['init', '-g', '--port', String(headroomProxyPort(proxyUrl)), 'codex']);
+  const installed = await tokenfoldCommand(['init', '-g', '--port', String(tokenfoldProxyPort(proxyUrl)), 'codex']);
   if (!installed.ok) {
-    if (!readHeadroomRoute('codex', proxyUrl).routed) removeCodexBackup();
+    if (!readTokenfoldRoute('codex', proxyUrl).routed) removeCodexBackup();
     return installed;
   }
   const backup = readCodexBackup();
@@ -314,28 +314,28 @@ export async function routeCodexHeadroom(proxyUrl: string = headroomProxyUrl()):
   if (backup && after !== null) {
     let routed = removeTomlSection(after, 'model_providers.openai');
     routed = restoreCodexRoot(routed, { ...backup, openaiBaseUrl: openaiBase, openaiBaseUrlPresent: true });
-    if (backup.provider && backup.provider !== 'headroom') {
+    if (backup.provider && backup.provider !== 'tokenfold') {
       routed = setTomlSectionValue(routed, `model_providers.${backup.provider}`, 'base_url', openaiBase);
     }
     writeTextAtomic(codexConfigFile(), routed);
   }
-  const route = readHeadroomRoute('codex', proxyUrl);
+  const route = readTokenfoldRoute('codex', proxyUrl);
   return route.routed
-    ? { ok: true, detail: `codex: ${describeHeadroomRoute(route)}` }
-    : { ok: false, detail: `codex: ${describeHeadroomRoute(route)}` };
+    ? { ok: true, detail: `codex: ${describeTokenfoldRoute(route)}` }
+    : { ok: false, detail: `codex: ${describeTokenfoldRoute(route)}` };
 }
 
-export async function unwrapCodexHeadroom(): Promise<NativeRouteResult> {
+export async function unwrapCodexTokenfold(): Promise<NativeRouteResult> {
   const before = codexConfigText();
   const held = readCodexBackup();
   // Read before the unwrap command rewrites the config.
   const backup = codexOriginal() ?? (before ? inferCodexRootBackup(before) : null);
-  const result = await headroomCommand(['unwrap', 'codex', '--no-stop-proxy']);
+  const result = await tokenfoldCommand(['unwrap', 'codex', '--no-stop-proxy']);
   if (result.ok && backup) {
     const text = codexConfigText();
     if (text !== null) {
       let restored = restoreCodexRoot(removeTomlSection(text, 'model_providers.openai'), backup);
-      if (held) restored = restoreCodexProvider(restored, held, headroomProxyUrl());
+      if (held) restored = restoreCodexProvider(restored, held, tokenfoldProxyUrl());
       writeTextAtomic(codexConfigFile(), restored);
     }
     removeCodexBackup();
@@ -348,12 +348,12 @@ function claudeFileBaseUrl(): string {
   return typeof env?.ANTHROPIC_BASE_URL === 'string' ? env.ANTHROPIC_BASE_URL : '';
 }
 
-/** Claude Code has a durable Headroom init: its own hooks and provider routing in settings.json. */
-export async function routeClaudeHeadroom(proxyUrl: string = headroomProxyUrl()): Promise<NativeRouteResult> {
-  const before = readHeadroomRoute('claude', proxyUrl);
+/** Claude Code has a durable Tokenfold init: its own hooks and provider routing in settings.json. */
+export async function routeClaudeTokenfold(proxyUrl: string = tokenfoldProxyUrl()): Promise<NativeRouteResult> {
+  const before = readTokenfoldRoute('claude', proxyUrl);
   const held = nativeRouteRecords('claude');
   if (!before.routed) {
-    const record: HeadroomRouteRecord = {
+    const record: TokenfoldRouteRecord = {
       file: path.join(claudeHome(), 'settings.json'),
       provider: 'anthropic',
       original: before.baseUrl ?? '',
@@ -363,23 +363,23 @@ export async function routeClaudeHeadroom(proxyUrl: string = headroomProxyUrl())
     if (!saveRecords('claude', [record]))
       return { ok: false, detail: 'claude: the route record could not be saved; nothing was changed' };
   }
-  const installed = await headroomCommand(['init', '-g', '--port', String(headroomProxyPort(proxyUrl)), 'claude']);
-  const route = readHeadroomRoute('claude', proxyUrl);
+  const installed = await tokenfoldCommand(['init', '-g', '--port', String(tokenfoldProxyPort(proxyUrl)), 'claude']);
+  const route = readTokenfoldRoute('claude', proxyUrl);
   if (!route.routed) saveRecords('claude', held);
   if (!installed.ok) return installed;
-  return { ok: route.routed, detail: `claude: ${describeHeadroomRoute(route)}` };
+  return { ok: route.routed, detail: `claude: ${describeTokenfoldRoute(route)}` };
 }
 
-/** Undo Headroom's Claude setup, but leave the proxy running: the caller stops it when no route is left. */
-export async function unwrapClaudeHeadroom(): Promise<NativeRouteResult> {
+/** Undo Tokenfold's Claude setup, but leave the proxy running: the caller stops it when no route is left. */
+export async function unwrapClaudeTokenfold(): Promise<NativeRouteResult> {
   const current = claudeFileBaseUrl();
   const record = nativeRouteRecords('claude')[0];
   // A URL the user set after routing wins over the recorded one.
   const keep =
-    current && !sameProxyEndpoint(current, headroomProxyUrl()) ? current : record?.key ? record.original : '';
-  const result = await headroomCommand(['unwrap', 'claude', '--no-stop-proxy']);
+    current && !sameProxyEndpoint(current, tokenfoldProxyUrl()) ? current : record?.key ? record.original : '';
+  const result = await tokenfoldCommand(['unwrap', 'claude', '--no-stop-proxy']);
   if (!result.ok) return result;
-  // Headroom's unwrap deletes ANTHROPIC_BASE_URL without restoring it.
+  // Tokenfold's unwrap deletes ANTHROPIC_BASE_URL without restoring it.
   if (keep && !claudeFileBaseUrl()) {
     try {
       const file = path.join(claudeHome(), 'settings.json');
@@ -391,10 +391,10 @@ export async function unwrapClaudeHeadroom(): Promise<NativeRouteResult> {
       return { ok: false, detail: `claude: ANTHROPIC_BASE_URL could not be restored: ${(e as Error).message}` };
     }
   }
-  const route = readHeadroomRoute('claude');
-  if (route.routed) return { ok: false, detail: `claude: ${describeHeadroomRoute(route)}` };
+  const route = readTokenfoldRoute('claude');
+  if (route.routed) return { ok: false, detail: `claude: ${describeTokenfoldRoute(route)}` };
   saveRecords('claude', []);
-  return { ok: true, detail: 'claude: Headroom routing removed' };
+  return { ok: true, detail: 'claude: Tokenfold routing removed' };
 }
 
 export function isNativeRouteHost(host: string): host is NativeRouteHost {
@@ -402,16 +402,16 @@ export function isNativeRouteHost(host: string): host is NativeRouteHost {
 }
 
 /** The URL the host's protocol needs: Anthropic and Gemini Antigravity clients use the root, OpenAI /v1. */
-export function nativeProxyUrl(api: string, proxyUrl: string = headroomProxyUrl()): string {
+export function nativeProxyUrl(api: string, proxyUrl: string = tokenfoldProxyUrl()): string {
   const root = proxyUrl.replace(/\/+$/, '');
   return /anthropic|google-gemini-cli/i.test(api) ? root : `${root}/v1`;
 }
 
-/** Claude is routed by Headroom's writer, but Tersio records the URL it replaced. */
+/** Claude is routed by Tokenfold's writer, but Tersio records the URL it replaced. */
 type RecordedHost = NativeRouteHost | 'claude';
 
-export function nativeRouteRecords(host: RecordedHost): HeadroomRouteRecord[] {
-  return readState().headroomRoutes?.[host] ?? [];
+export function nativeRouteRecords(host: RecordedHost): TokenfoldRouteRecord[] {
+  return readState().tokenfoldRoutes?.[host] ?? [];
 }
 
 export function hasNativeRoute(host: NativeRouteHost): boolean {
@@ -423,26 +423,26 @@ export function hasNativeRoute(host: NativeRouteHost): boolean {
  * block rewrites it on every switch, so the recorded route disappears without the user asking.
  * Only the endpoint Tersio replaced counts: a newer edit of the user's own is left alone.
  */
-export function routeDrifted(host: string, route: HeadroomRoute): boolean {
+export function routeDrifted(host: string, route: TokenfoldRoute): boolean {
   if (!isNativeRouteHost(host) || !route.measured || route.routed || !route.baseUrl) return false;
   const current = route.baseUrl;
   return nativeRouteRecords(host).some((record) => sameProxyEndpoint(current, record.original));
 }
 
-function saveRecords(host: RecordedHost, records: HeadroomRouteRecord[]): boolean {
-  const before = readState().headroomRoutes;
+function saveRecords(host: RecordedHost, records: TokenfoldRouteRecord[]): boolean {
+  const before = readState().tokenfoldRoutes;
   const all = { ...before };
   if (records.length > 0) all[host] = records;
   else delete all[host];
-  if (patchState({ headroomRoutes: all })) return true;
+  if (patchState({ tokenfoldRoutes: all })) return true;
   // A write that did not reach the store may still sit in the process-local copy, where a later route-off would
   // read it as Tersio's own: put this host's previous value back. Only this host: another process may have saved
   // another host's route since `before` was read, and the whole row from that snapshot would erase it.
-  const back = { ...readState().headroomRoutes };
+  const back = { ...readState().tokenfoldRoutes };
   const previous = before?.[host];
   if (previous) back[host] = previous;
   else delete back[host];
-  patchState({ headroomRoutes: back });
+  patchState({ tokenfoldRoutes: back });
   return false;
 }
 
@@ -712,8 +712,8 @@ const TARGET_PLANNERS: Record<NativeRouteHost, () => Target[]> = {
   opencode: opencodeTargets,
 };
 
-/** Point the active provider at Headroom and keep the URL it replaced. */
-export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = headroomProxyUrl()): NativeRouteResult {
+/** Point the active provider at Tokenfold and keep the URL it replaced. */
+export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = tokenfoldProxyUrl()): NativeRouteResult {
   // A provider change leaves the old record behind; put that endpoint back before recording a new one.
   if (nativeRouteRecords(host).length > 0) {
     const restored = removeNativeRoute(host);
@@ -753,44 +753,44 @@ export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = hea
     }
   }
   // A route only makes sense when the proxy names the provider it replaces for this protocol.
-  const live = new Map<UpstreamDialect, HeadroomUpstreams | null>();
+  const live = new Map<UpstreamDialect, TokenfoldUpstreams | null>();
   for (const target of targets) {
     const dialect = dialectOf(target.api);
     const anthropic = dialect === 'anthropic';
     // A host with no endpoint of its own still has a public default the proxy must name.
     const expected = target.original || (anthropic ? 'https://api.anthropic.com' : '');
     // A running proxy is what the route will actually reach, so its flags win; the saved deployment
-    // answers only when none can be read. An absent flag means headroom's public default.
-    const port = headroomProxyPort(proxyUrl);
-    if (!live.has(dialect)) live.set(dialect, liveHeadroomUpstreams(port, [dialect]));
+    // answers only when none can be read. An absent flag means tokenfold's public default.
+    const port = tokenfoldProxyPort(proxyUrl);
+    if (!live.has(dialect)) live.set(dialect, liveTokenfoldUpstreams(port, [dialect]));
     const running = live.get(dialect) ?? null;
-    const upstream = running ? liveUpstream(running, dialect) : headroomProxyUpstream(target.api, undefined, port);
+    const upstream = running ? liveUpstream(running, dialect) : tokenfoldProxyUpstream(target.api, undefined, port);
     if (!upstream) {
       const flag = anthropic ? '--anthropic-api-url' : '--openai-api-url';
       return {
         ok: false,
-        detail: `${host}: Headroom names no upstream for ${target.api || 'OpenAI'} traffic. Start it with ${flag} ${expected} first.`,
+        detail: `${host}: Tokenfold names no upstream for ${target.api || 'OpenAI'} traffic. Start it with ${flag} ${expected} first.`,
       };
     }
     const matches = target.model ? sameOrigin(upstream, expected) : sameUpstream(upstream, expected);
     if (expected && !matches) {
       // One proxy forwards to one upstream; moving it for this agent would strand the others.
-      const others = headroomRoutedHosts(host);
+      const others = tokenfoldRoutedHosts(host);
       const already =
         others.length > 0
           ? ` Already routed through ${upstream}: ${others.join(', ')}; repointing the proxy would break ${others.length === 1 ? 'it' : 'them'}.`
           : '';
       return {
         ok: false,
-        detail: `${host}: ${expected} is not Headroom's upstream (${upstream}).${already} Start Headroom with ${expected} first.`,
+        detail: `${host}: ${expected} is not Tokenfold's upstream (${upstream}).${already} Start Tokenfold with ${expected} first.`,
       };
     }
   }
   const planned = targets
     .map((target) => ({ target, url: nativeProxyUrl(target.api, proxyUrl) }))
     .filter(({ target, url }) => !sameProxyEndpoint(target.original, url));
-  if (planned.length === 0) return { ok: true, detail: `${host} already reaches Headroom` };
-  const records: HeadroomRouteRecord[] = planned.map(({ target, url }) => ({
+  if (planned.length === 0) return { ok: true, detail: `${host} already reaches Tokenfold` };
+  const records: TokenfoldRouteRecord[] = planned.map(({ target, url }) => ({
     file: target.file,
     provider: target.provider,
     model: target.model,
@@ -811,7 +811,7 @@ export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = hea
   } catch (e) {
     // The endpoint whose write threw is included: a failed write may have changed it halfway. Only an endpoint
     // that could not be put back keeps its record.
-    const stranded: HeadroomRouteRecord[] = [];
+    const stranded: TokenfoldRouteRecord[] = [];
     for (let index = 0; index <= written; index += 1) {
       const { target } = planned[index]!;
       try {
@@ -823,23 +823,23 @@ export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = hea
     saveRecords(host, stranded);
     return { ok: false, detail: (e as Error).message };
   }
-  const check = readHeadroomRoute(host, proxyUrl);
+  const check = readTokenfoldRoute(host, proxyUrl);
   if (check.routed) {
     return {
       ok: true,
-      detail: `${host}: ${records.length} endpoint${records.length === 1 ? '' : 's'} routed through Headroom`,
+      detail: `${host}: ${records.length} endpoint${records.length === 1 ? '' : 's'} routed through Tokenfold`,
     };
   }
   const restored = removeNativeRoute(host);
   return {
     ok: false,
-    detail: `${host} still bypasses Headroom after the write (${describeHeadroomRoute(check)})${restored.ok ? ', endpoints restored' : ''}`,
+    detail: `${host} still bypasses Tokenfold after the write (${describeTokenfoldRoute(check)})${restored.ok ? ', endpoints restored' : ''}`,
   };
 }
 
 /** The agents routed at the proxy right now; without one, nothing needs a proxy at all. */
-export function headroomRoutedHosts(except?: string): string[] {
-  const routed = Object.keys(HOST_CAPS).filter((id) => id !== except && readHeadroomRoute(id).routed);
+export function tokenfoldRoutedHosts(except?: string): string[] {
+  const routed = Object.keys(HOST_CAPS).filter((id) => id !== except && readTokenfoldRoute(id).routed);
   // Excluding OMP means the active route was removed, not that every other profile is unrouted.
   if (ompRoutedModelsFiles().length > 0 && !routed.includes('omp')) routed.push('omp');
   return routed;
@@ -849,11 +849,11 @@ function dialectOf(api: string): UpstreamDialect {
   return /anthropic/i.test(api) ? 'anthropic' : 'openai';
 }
 
-function forDialect(dialect: UpstreamDialect, url: string): HeadroomUpstreams {
+function forDialect(dialect: UpstreamDialect, url: string): TokenfoldUpstreams {
   return dialect === 'anthropic' ? { anthropic: url } : { openai: url };
 }
 
-/** Headroom sends a ChatGPT login to chatgpt.com whatever its OpenAI upstream is. Never log this file. */
+/** Tokenfold sends a ChatGPT login to chatgpt.com whatever its OpenAI upstream is. Never log this file. */
 function codexUsesChatgptLogin(): boolean {
   try {
     const auth = JSON.parse(readFileSync(path.join(path.dirname(codexConfigFile()), 'auth.json'), 'utf8')) as {
@@ -866,13 +866,13 @@ function codexUsesChatgptLogin(): boolean {
   }
 }
 
-function codexDefault(): HeadroomUpstreams {
-  return codexUsesChatgptLogin() ? {} : { openai: HEADROOM_PUBLIC_UPSTREAM.openai };
+function codexDefault(): TokenfoldUpstreams {
+  return codexUsesChatgptLogin() ? {} : { openai: TOKENFOLD_PUBLIC_UPSTREAM.openai };
 }
 
 /** What a routed host called before it was routed; null when nobody recorded it. */
-function recordedUpstreams(host: string): HeadroomUpstreams | null {
-  const proxy = headroomProxyUrl();
+function recordedUpstreams(host: string): TokenfoldUpstreams | null {
+  const proxy = tokenfoldProxyUrl();
   if (isNativeRouteHost(host)) {
     const records = nativeRouteRecords(host).filter((r) => r.original && !sameProxyEndpoint(r.original, proxy));
     const record = records.find((r) => !r.model) ?? records[0];
@@ -888,20 +888,20 @@ function recordedUpstreams(host: string): HeadroomUpstreams | null {
   }
   if (host === 'claude') {
     const record = nativeRouteRecords('claude')[0];
-    return record ? { anthropic: record.original || HEADROOM_PUBLIC_UPSTREAM.anthropic } : null;
+    return record ? { anthropic: record.original || TOKENFOLD_PUBLIC_UPSTREAM.anthropic } : null;
   }
   return null;
 }
 
 /** The upstreams one host needs from the shared proxy, routed or not. */
-export function headroomRouteUpstreams(host: string): HeadroomUpstreams {
-  if (hostCap(host)?.headroomGateway) return {};
-  const route = readHeadroomRoute(host);
+export function tokenfoldRouteUpstreams(host: string): TokenfoldUpstreams {
+  if (hostCap(host)?.tokenfoldGateway) return {};
+  const route = readTokenfoldRoute(host);
   if (route.routed) return recordedUpstreams(host) ?? {};
-  if (host === 'claude') return { anthropic: route.baseUrl || HEADROOM_PUBLIC_UPSTREAM.anthropic };
+  if (host === 'claude') return { anthropic: route.baseUrl || TOKENFOLD_PUBLIC_UPSTREAM.anthropic };
   if (host === 'codex') return route.baseUrl ? { openai: route.baseUrl } : codexDefault();
   if (!isNativeRouteHost(host)) return {};
-  const targets = TARGET_PLANNERS[host]().filter((t) => !sameProxyEndpoint(t.original, headroomProxyUrl()));
+  const targets = TARGET_PLANNERS[host]().filter((t) => !sameProxyEndpoint(t.original, tokenfoldProxyUrl()));
   const target = targets.find((t) => !t.model) ?? targets[0];
   if (target) return forDialect(dialectOf(target.api), target.original);
   const catalog = agentProviderRoute(host)?.catalog;
@@ -909,7 +909,7 @@ export function headroomRouteUpstreams(host: string): HeadroomUpstreams {
 }
 
 export interface RoutedUpstreams {
-  upstreams: HeadroomUpstreams;
+  upstreams: TokenfoldUpstreams;
   /** Routed hosts whose original endpoint nobody recorded. */
   unknown: string[];
   /** Set when two hosts need different upstreams for one dialect; the proxy must not be started. */
@@ -927,13 +927,13 @@ function printable(url: string): string {
 }
 
 /** What the shared proxy must forward for every routed host, plus one about to join. Throws on an invalid OMP profile. */
-export function routedHeadroomUpstreams(joining?: string): RoutedUpstreams {
-  const upstreams: HeadroomUpstreams = {};
+export function routedTokenfoldUpstreams(joining?: string): RoutedUpstreams {
+  const upstreams: TokenfoldUpstreams = {};
   const owner: Partial<Record<UpstreamDialect, string>> = {};
   const unknown: string[] = [];
-  for (const host of new Set([...(joining ? [joining] : []), ...headroomRoutedHosts()])) {
-    if (hostCap(host)?.headroomGateway) continue;
-    const needs = readHeadroomRoute(host).routed ? recordedUpstreams(host) : headroomRouteUpstreams(host);
+  for (const host of new Set([...(joining ? [joining] : []), ...tokenfoldRoutedHosts()])) {
+    if (hostCap(host)?.tokenfoldGateway) continue;
+    const needs = readTokenfoldRoute(host).routed ? recordedUpstreams(host) : tokenfoldRouteUpstreams(host);
     if (!needs) {
       unknown.push(host);
       continue;
@@ -944,7 +944,7 @@ export function routedHeadroomUpstreams(joining?: string): RoutedUpstreams {
         return {
           upstreams: {},
           unknown,
-          conflict: `${owner[dialect]} needs ${dialect} traffic sent to ${printable(held)}, ${host} needs ${printable(url)}; one Headroom proxy serves one of them. Turn Headroom off for one agent.`,
+          conflict: `${owner[dialect]} needs ${dialect} traffic sent to ${printable(held)}, ${host} needs ${printable(url)}; one Tokenfold proxy serves one of them. Turn Tokenfold off for one agent.`,
         };
       }
       if (!held) {
@@ -956,44 +956,44 @@ export function routedHeadroomUpstreams(joining?: string): RoutedUpstreams {
   return { upstreams, unknown, conflict: null };
 }
 
-function forwardsOf(live: HeadroomUpstreams, dialects: UpstreamDialect[]): string {
+function forwardsOf(live: TokenfoldUpstreams, dialects: UpstreamDialect[]): string {
   return dialects.map((dialect) => `${dialect} traffic to ${liveUpstream(live, dialect)}`).join(' and ');
 }
 
 /** Refuse repointing that would strand another agent. Static OMP routes count like durable routes. */
-export function headroomRestartConflict(
+export function tokenfoldRestartConflict(
   host: string,
-  wanted: HeadroomUpstreams,
-  live: HeadroomUpstreams | null,
+  wanted: TokenfoldUpstreams,
+  live: TokenfoldUpstreams | null,
 ): string | null {
   if (live === null) return null;
   const mismatched = upstreamMismatches(wanted, live);
   if (mismatched.length === 0) return null;
   // Gateway hosts name their upstream per request, so a proxy restart cannot strand their models.
   // omp also writes static routes in models files, so it strands like a durable-route host.
-  const others = headroomRoutedHosts(host).filter(
-    (id) => id !== host && (id === 'omp' || hostCap(id)?.headroomGateway !== true),
+  const others = tokenfoldRoutedHosts(host).filter(
+    (id) => id !== host && (id === 'omp' || hostCap(id)?.tokenfoldGateway !== true),
   );
   if (others.length === 0) return null;
-  return `${host}: the running Headroom forwards ${forwardsOf(live, mismatched)}; repointing it would break ${others.join(', ')}.`;
+  return `${host}: the running Tokenfold forwards ${forwardsOf(live, mismatched)}; repointing it would break ${others.join(', ')}.`;
 }
 
 /** Check a gateway route before starting a shared proxy. */
-export function headroomRoutePreflight(host: string): NativeRouteResult | null {
-  return hostCap(host)?.headroomGateway ? { ok: false, detail: OMP_HEADROOM_DISABLED } : null;
+export function tokenfoldRoutePreflight(host: string): NativeRouteResult | null {
+  return hostCap(host)?.tokenfoldGateway ? { ok: false, detail: OMP_TOKENFOLD_DISABLED } : null;
 }
 
 /** Point one agent at the proxy, through whichever writer that agent's config needs. */
-export async function routeHostOn(host: string, proxyUrl: string = headroomProxyUrl()): Promise<NativeRouteResult> {
+export async function routeHostOn(host: string, proxyUrl: string = tokenfoldProxyUrl()): Promise<NativeRouteResult> {
   if (host === 'codex' || host === 'claude') {
-    const routed = await (host === 'codex' ? routeCodexHeadroom(proxyUrl) : routeClaudeHeadroom(proxyUrl));
+    const routed = await (host === 'codex' ? routeCodexTokenfold(proxyUrl) : routeClaudeTokenfold(proxyUrl));
     if (routed.ok) {
-      const needs = routedHeadroomUpstreams();
-      if (!needs.conflict) saveDeploymentUpstreams(needs.upstreams, headroomProxyPort(proxyUrl));
+      const needs = routedTokenfoldUpstreams();
+      if (!needs.conflict) saveDeploymentUpstreams(needs.upstreams, tokenfoldProxyPort(proxyUrl));
     }
     return routed;
   }
-  const gateway = headroomRoutePreflight(host);
+  const gateway = tokenfoldRoutePreflight(host);
   if (gateway) return gateway;
   // A provider the host keeps in its own catalog needs a block before the endpoint can move.
   const ensured = ensureAgentProviderRoute(host);
@@ -1004,11 +1004,11 @@ export async function routeHostOn(host: string, proxyUrl: string = headroomProxy
 
 /** Put back every endpoint `routeHostOn` replaced, including the gateway line omp needs. */
 export async function routeHostOff(host: string): Promise<NativeRouteResult> {
-  if (host === 'codex') return unwrapCodexHeadroom();
-  if (host === 'claude') return unwrapClaudeHeadroom();
+  if (host === 'codex') return unwrapCodexTokenfold();
+  if (host === 'claude') return unwrapClaudeTokenfold();
   if (isNativeRouteHost(host)) return removeNativeRoute(host);
-  if (hostCap(host)?.headroomGateway) {
-    return restoreOmpGateway(headroomProxyPort())
+  if (hostCap(host)?.tokenfoldGateway) {
+    return restoreOmpGateway(tokenfoldProxyPort())
       ? { ok: true, detail: `${host}: gateway endpoint restored` }
       : { ok: false, detail: `${host} has no Tersio route to put back` };
   }
@@ -1017,31 +1017,31 @@ export async function routeHostOff(host: string): Promise<NativeRouteResult> {
 
 /**
  * Put back a route a third-party writer replaced. A native host still has Tersio's record, so the
- * recorded endpoint proves the drift. A durable host's block belongs to headroom, so its own writer
+ * recorded endpoint proves the drift. A durable host's block belongs to tokenfold, so its own writer
  * restores it and no record is needed. Neither path touches the gateway that overwrote the route.
  */
-export async function repairHeadroomRoute(
+export async function repairTokenfoldRoute(
   host: string,
-  proxyUrl: string = headroomProxyUrl(),
+  proxyUrl: string = tokenfoldProxyUrl(),
 ): Promise<NativeRouteResult> {
-  const gateway = headroomRoutePreflight(host);
+  const gateway = tokenfoldRoutePreflight(host);
   if (gateway) return gateway;
-  const route = readHeadroomRoute(host, proxyUrl);
-  if (!route.measured) return { ok: false, detail: describeHeadroomRoute(route) };
-  if (route.routed) return { ok: true, detail: `${host} already reaches Headroom` };
+  const route = readTokenfoldRoute(host, proxyUrl);
+  if (!route.measured) return { ok: false, detail: describeTokenfoldRoute(route) };
+  if (route.routed) return { ok: true, detail: `${host} already reaches Tokenfold` };
   if (host === 'codex' || host === 'claude') return routeHostOn(host, proxyUrl);
   if (isNativeRouteHost(host)) {
-    if (!routeDrifted(host, route)) return { ok: false, detail: describeHeadroomRoute(route) };
+    if (!routeDrifted(host, route)) return { ok: false, detail: describeTokenfoldRoute(route) };
     return installNativeRoute(host, proxyUrl);
   }
-  return { ok: false, detail: describeHeadroomRoute(route) };
+  return { ok: false, detail: describeTokenfoldRoute(route) };
 }
 
 /** Put back the endpoint Tersio replaced, leaving any newer edit alone. */
 export function removeNativeRoute(host: NativeRouteHost): NativeRouteResult {
   const records = nativeRouteRecords(host);
   if (records.length === 0) return { ok: true, detail: `no Tersio route recorded for ${host}` };
-  const failed: HeadroomRouteRecord[] = [];
+  const failed: TokenfoldRouteRecord[] = [];
   for (const record of records) {
     try {
       const text = readFileSync(record.file, 'utf8');

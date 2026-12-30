@@ -6,7 +6,7 @@ export const MODE_GLYPHS = {
   rtk: '🗜️',
   ponytail: '🧠',
   pstack: '🥔',
-  headroom: '🍃',
+  tokenfold: '🍃',
   codegraph: '🕸️',
 } as const;
 
@@ -15,7 +15,7 @@ export interface ModeSnapshot {
   rtk: boolean;
   ponytail: string;
   pstack: string | boolean;
-  headroom: string;
+  tokenfold: string;
   codegraph: string;
 }
 
@@ -27,7 +27,7 @@ export function formatModeLine(modes: ModeSnapshot): string {
     `${MODE_GLYPHS.rtk} rtk=${modes.rtk ? 'on' : 'off'}`,
     `${MODE_GLYPHS.ponytail} ponytail=${modes.ponytail}`,
     `${MODE_GLYPHS.pstack} pstack=${pstack}`,
-    `${MODE_GLYPHS.headroom} headroom=${modes.headroom}`,
+    `${MODE_GLYPHS.tokenfold} tokenfold=${modes.tokenfold}`,
     `${MODE_GLYPHS.codegraph} codegraph=${modes.codegraph}`,
   ].join(' · ');
 }

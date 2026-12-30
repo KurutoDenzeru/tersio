@@ -7,7 +7,7 @@ import {fetchPipelinePositions, postPipelinePositions} from "@/lib/data"
 import {cn} from "cn"
 import gsap from "gsap"
 import {useGSAP} from "@gsap/react"
-import {HeadroomDrawer, HostDrawer, ModeDrawer, RtkDrawer} from "./how-to-node-ui"
+import {TokenfoldDrawer, HostDrawer, ModeDrawer, RtkDrawer} from "./how-to-node-ui"
 import type {
     Alignment,
     Box,
@@ -208,7 +208,7 @@ function NodeBadge({
 export function PipelineCanvas({
   modes,
   hostState,
-  headroomRoutes,
+  tokenfoldRoutes,
   onSet,
   onHostAction,
   busy,
@@ -218,7 +218,7 @@ export function PipelineCanvas({
 }: {
   modes: ModeState | null
   hostState: HostState
-  headroomRoutes: Record<string, boolean>
+  tokenfoldRoutes: Record<string, boolean>
   /** False while the page still reads its first state. */
   loaded: boolean
   onSet: (
@@ -289,16 +289,16 @@ export function PipelineCanvas({
           id !== "prompt" &&
           id !== "output" &&
           id !== "pstack" &&
-          id !== "headroom" &&
+          id !== "tokenfold" &&
           id !== "codegraph" &&
           !id.startsWith("host-"),
       ),
     [nodeIds],
   )
   const hostIds = useMemo(() => nodeIds.filter((id) => id.startsWith("host-")), [nodeIds])
-  // The opt-in extras share a band of their own: pstack needs a preset to turn on, like headroom and CodeGraph.
+  // The opt-in extras share a band of their own: pstack needs a preset to turn on, like tokenfold and CodeGraph.
   const optionalIds = useMemo(
-    () => nodeIds.filter((id) => id === "pstack" || id === "headroom" || id === "codegraph"),
+    () => nodeIds.filter((id) => id === "pstack" || id === "tokenfold" || id === "codegraph"),
     [nodeIds],
   )
 
@@ -631,7 +631,7 @@ export function PipelineCanvas({
           </span>
           {!off ? (
             <span className="grid flex-1 grid-cols-2 content-center gap-x-3 gap-y-1 px-3.5 py-2.5">
-              {agentModeRows(host.id, modes, headroomRoutes[host.id]).map((row) => (
+              {agentModeRows(host.id, modes, tokenfoldRoutes[host.id]).map((row) => (
                 <span
                   key={row.key}
                   title={row.title}
@@ -663,7 +663,7 @@ export function PipelineCanvas({
     if (mode) {
       const off = isNodeOff(id)
       const version = hostState.modeVersions[mode.key]
-      // rtk and headroom are tools of their own; the other three ship inside this build.
+      // rtk and tokenfold are tools of their own; the other three ship inside this build.
       const versioned = version?.installed != null
       const stale = version?.outdated === true
       const title = versioned
@@ -918,7 +918,7 @@ export function PipelineCanvas({
                 box={box}
                 off={isNodeOff(id)}
                 selected={selected === id}
-                accent={id === "headroom"}
+                accent={id === "tokenfold"}
                 interactive={interactiveNode(id)}
                 label={`${nodeTitle(id)}, ${state.label}`.replace(/, $/, "")}
                 onPointerDown={onNodePointerDown(id)}
@@ -999,8 +999,8 @@ export function PipelineCanvas({
         </div>
       </div>
 
-      {selected === "headroom" ? (
-        <HeadroomDrawer
+      {selected === "tokenfold" ? (
+        <TokenfoldDrawer
           open
           onOpenChange={(open) => {
             if (!open) setSelected(null)
@@ -1044,7 +1044,7 @@ export function PipelineCanvas({
         />
       ) : null}
       {selected !== null &&
-      selected !== "headroom" &&
+      selected !== "tokenfold" &&
       selected !== "rtk" &&
       !selected.startsWith("host-") &&
       selected !== "prompt" &&

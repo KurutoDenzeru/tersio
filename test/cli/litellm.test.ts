@@ -7,7 +7,7 @@ import path, {dirname} from 'node:path';
 import {freePort, quietly, withHome} from '../helpers/env.ts';
 import {runLitellm} from '../../cli/litellm.ts';
 import {
-    readHeadroomDefault,
+    readTokenfoldDefault,
     readLitellmCompression,
     saveComboSetup,
     saveLitellmGatewayEnabled,
@@ -31,13 +31,13 @@ test('a write never copies legacy OMP plugin settings into the Tersio store', as
     mkdirSync(lockDir, { recursive: true });
     writeFileSync(
       path.join(lockDir, 'omp-plugins.lock.json'),
-      JSON.stringify({ settings: { '@krtclcdy/tersio': { headroomDefault: 'on', accent: 'amber' } } }),
+      JSON.stringify({ settings: { '@krtclcdy/tersio': { tokenfoldDefault: 'on', accent: 'amber' } } }),
     );
     await quietly(() => runLitellm(['policy', 'gateway']));
     const written = stored(home);
     expect(written.litellmCompression).toBe('gateway');
     // The legacy keys stay where they are: this file only ever receives what was asked for.
-    expect(written.headroomDefault).toBeUndefined();
+    expect(written.tokenfoldDefault).toBeUndefined();
     expect(written.accent).toBeUndefined();
   });
 });
@@ -65,17 +65,17 @@ test('a mode or status write never snapshots the legacy store into this file', a
       rtk: 'on',
       ponytail: 'off',
       pstack: 'off',
-      headroom: 'off',
+      tokenfold: 'off',
       level: 'custom',
     });
     saveComboSetup('lite');
     saveStatusVisible('omp', true);
     const written = stored(home);
-    for (const legacyOnly of ['accent', 'headroomDefault']) expect(written[legacyOnly]).toBeUndefined();
+    for (const legacyOnly of ['accent', 'tokenfoldDefault']) expect(written[legacyOnly]).toBeUndefined();
     // The patch itself landed, and reads still resolve the legacy values.
     expect(written.cavemanDefault).toBe('lite');
     expect((written.hosts as Record<string, Record<string, unknown>>).omp.statusVisible).toBe(true);
-    expect((await storedProfile()).headroomDefault).toBe('off');
+    expect((await storedProfile()).tokenfoldDefault).toBe('off');
   });
 });
 
@@ -91,22 +91,22 @@ test('a one-key write does not reset defaults that still live in the legacy stor
             cavemanDefault: 'ultra',
             rtkDefault: true,
             ponytailDefault: 'full',
-            headroomDefault: 'on',
+            tokenfoldDefault: 'on',
           },
         },
       }),
     );
     const before = await storedProfile();
-    expect(before.headroomDefault).toBe('on');
+    expect(before.tokenfoldDefault).toBe('on');
 
     await quietly(() => runLitellm(['policy', 'gateway']));
 
     // The file holds one key; every other default must still resolve from the legacy store.
     const after = await storedProfile();
-    expect(after.headroomDefault).toBe('on');
+    expect(after.tokenfoldDefault).toBe('on');
     expect(after.rtkDefault).toBe(true);
     expect(after.ponytailDefault).toBe('full');
-    expect(readHeadroomDefault()).toBe('on');
+    expect(readTokenfoldDefault()).toBe('on');
   });
 });
 

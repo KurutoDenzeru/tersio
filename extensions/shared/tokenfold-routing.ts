@@ -1,25 +1,25 @@
-// Whether the model the agent will call reaches Headroom's proxy. A live proxy with an unrouted
+// Whether the model the agent will call reaches Tokenfold's proxy. A live proxy with an unrouted
 // model compresses nothing, so the session block must stay out until this answer is yes.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   defaultOmpModel,
-  headroomProxyUrl,
+  tokenfoldProxyUrl,
   ompCachedEndpoint,
   ompConfigFile,
   ompModelsFile,
   ompProviderNames,
   opencodeConfigFiles,
-} from './headroom-proxy.ts';
-import { piCatalogEndpoint } from './headroom-agent.ts';
+} from './tokenfold-proxy.ts';
+import { piCatalogEndpoint } from './tokenfold-agent.ts';
 import { codexConfigFile } from './codex-state.ts';
 import { claudeHome } from './claude-state.ts';
 import { homeDir, piAgentDir, pigAgentDir } from './utils.ts';
 
 export { defaultOmpModel };
 
-export interface HeadroomRoute {
+export interface TokenfoldRoute {
   /** True when a config was read far enough to answer. */
   measured: boolean;
   failure: string;
@@ -232,7 +232,7 @@ export function stripJsonComments(text: string): string {
   return out;
 }
 
-function emptyRoute(host: string, proxyUrl: string, failure: string, unreadable = false): HeadroomRoute {
+function emptyRoute(host: string, proxyUrl: string, failure: string, unreadable = false): TokenfoldRoute {
   return {
     measured: false,
     failure,
@@ -247,7 +247,7 @@ function emptyRoute(host: string, proxyUrl: string, failure: string, unreadable 
 }
 
 /** A failed read: a missing file means the host has no config yet; any other failure leaves the route unknown. */
-function unreadableRoute(host: string, proxyUrl: string, failure: string, error: unknown): HeadroomRoute {
+function unreadableRoute(host: string, proxyUrl: string, failure: string, error: unknown): TokenfoldRoute {
   return emptyRoute(host, proxyUrl, failure, (error as NodeJS.ErrnoException).code !== 'ENOENT');
 }
 
@@ -268,7 +268,7 @@ function ompResolvedEndpoint(models: string, model: string): OmpEndpoint | null 
 }
 
 /** The default omp role's provider endpoint. */
-function readOmpRoute(proxyUrl: string): HeadroomRoute {
+function readOmpRoute(proxyUrl: string): TokenfoldRoute {
   let config: string;
   let models: string;
   try {
@@ -314,7 +314,7 @@ function opencodeBaseUrl(provider: unknown): string | null {
 }
 
 /** The active OpenCode model's provider endpoint. */
-function readOpencodeRoute(proxyUrl: string): HeadroomRoute {
+function readOpencodeRoute(proxyUrl: string): TokenfoldRoute {
   for (const file of opencodeConfigFiles()) {
     if (!fs.existsSync(file)) continue;
     let data: Record<string, unknown>;
@@ -367,7 +367,7 @@ function tomlValue(raw: string): string {
 }
 
 /** Root keys and model-provider blocks from Codex's TOML config. */
-export function codexRouteFrom(text: string, proxyUrl: string): HeadroomRoute {
+export function codexRouteFrom(text: string, proxyUrl: string): TokenfoldRoute {
   const root: Record<string, string> = {};
   const blocks = new Map<string, Record<string, string>>();
   let section = '';
@@ -403,7 +403,7 @@ export function codexRouteFrom(text: string, proxyUrl: string): HeadroomRoute {
   };
 }
 
-function readCodexRoute(proxyUrl: string): HeadroomRoute {
+function readCodexRoute(proxyUrl: string): TokenfoldRoute {
   try {
     return codexRouteFrom(fs.readFileSync(codexConfigFile(), 'utf8'), proxyUrl);
   } catch (e) {
@@ -412,7 +412,7 @@ function readCodexRoute(proxyUrl: string): HeadroomRoute {
 }
 
 /** Pi and PiG keep the active provider beside the model list; both use the same shape. */
-export function piRouteFrom(settingsText: string, modelsText: string, host: string, proxyUrl: string): HeadroomRoute {
+export function piRouteFrom(settingsText: string, modelsText: string, host: string, proxyUrl: string): TokenfoldRoute {
   let settings: Record<string, unknown>;
   let models: Record<string, unknown>;
   try {
@@ -559,7 +559,7 @@ export function dshDefaultRoute(profileText: string): { provider: string; model:
 }
 
 /** DeepSeek Harness reads one provider block and one profile default, both plain YAML. */
-export function dshRouteFrom(settingsText: string, profileText: string, proxyUrl: string): HeadroomRoute {
+export function dshRouteFrom(settingsText: string, profileText: string, proxyUrl: string): TokenfoldRoute {
   const providers = dshProviderBaseUrls(settingsText);
   // A profile patch overrides the shared settings, so its provider blocks win.
   for (const [name, baseUrl] of dshProviderBaseUrls(profileText)) providers.set(name, baseUrl);
@@ -579,7 +579,7 @@ export function dshRouteFrom(settingsText: string, profileText: string, proxyUrl
   };
 }
 
-function readPiRoute(host: 'pi' | 'pig', proxyUrl: string): HeadroomRoute {
+function readPiRoute(host: 'pi' | 'pig', proxyUrl: string): TokenfoldRoute {
   const dir = host === 'pig' ? pigAgentDir() : piAgentDir();
   try {
     const route = piRouteFrom(
@@ -611,7 +611,7 @@ export function dshProfileFiles(root: string = path.join(homeDir(), '.dsh')): st
     .filter((file) => fs.existsSync(file));
 }
 
-function readDshRoute(proxyUrl: string): HeadroomRoute {
+function readDshRoute(proxyUrl: string): TokenfoldRoute {
   let settings: string;
   try {
     settings = fs.readFileSync(path.join(homeDir(), '.dsh', 'settings.yaml'), 'utf8');
@@ -633,7 +633,7 @@ function readDshRoute(proxyUrl: string): HeadroomRoute {
  * `env` block of ~/.claude/settings.json. Reading the settings file covers a launch that inherits
  * no shell environment, which is how the desktop app starts.
  */
-function readClaudeRoute(proxyUrl: string): HeadroomRoute {
+function readClaudeRoute(proxyUrl: string): TokenfoldRoute {
   let settings: Record<string, unknown> = {};
   try {
     settings = JSON.parse(fs.readFileSync(path.join(claudeHome(), 'settings.json'), 'utf8')) as Record<string, unknown>;
@@ -658,7 +658,7 @@ function readClaudeRoute(proxyUrl: string): HeadroomRoute {
     routed,
   };
 }
-const ROUTE_READERS: Record<string, (proxyUrl: string) => HeadroomRoute> = {
+const ROUTE_READERS: Record<string, (proxyUrl: string) => TokenfoldRoute> = {
   omp: readOmpRoute,
   opencode: readOpencodeRoute,
   pi: (proxyUrl) => readPiRoute('pi', proxyUrl),
@@ -669,13 +669,13 @@ const ROUTE_READERS: Record<string, (proxyUrl: string) => HeadroomRoute> = {
 };
 
 /** Whether the host's active model reaches the proxy. Unmeasured beats a guessed yes. */
-export function readHeadroomRoute(host: string, proxyUrl: string = headroomProxyUrl()): HeadroomRoute {
+export function readTokenfoldRoute(host: string, proxyUrl: string = tokenfoldProxyUrl()): TokenfoldRoute {
   const reader = ROUTE_READERS[host];
-  return reader ? reader(proxyUrl) : emptyRoute(host, proxyUrl, `${host} has no headroom route`);
+  return reader ? reader(proxyUrl) : emptyRoute(host, proxyUrl, `${host} has no tokenfold route`);
 }
 
 /** One line for the dashboard and the prompt block. */
-export function describeHeadroomRoute(route: HeadroomRoute): string {
+export function describeTokenfoldRoute(route: TokenfoldRoute): string {
   if (!route.measured) return `route unknown: ${route.failure}`;
   const via = route.provider ? ` via ${route.provider}` : '';
   const at = route.baseUrl ? ` at ${route.baseUrl}` : '';

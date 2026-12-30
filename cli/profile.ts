@@ -7,7 +7,7 @@ import {
     CAVEMAN_DEFAULTS,
     CODEGRAPH_DEFAULTS,
     COMBO_PRESET_MODES,
-    HEADROOM_DEFAULTS,
+    TOKENFOLD_DEFAULTS,
     PACKAGE_NAME,
     PONYTAIL_DEFAULTS,
     PSTACK_DEFAULTS,
@@ -44,7 +44,7 @@ interface Profile {
   trim2Default: boolean;
   ponytailDefault: string;
   pstackDefault: string;
-  headroomDefault: string;
+  tokenfoldDefault: string;
   codegraphDefault: string;
   codegraphSync: CodegraphSyncMode;
   currency: CurrencyCode;
@@ -75,7 +75,7 @@ function defaultProfile(): Profile {
     trim2Default: false,
     ponytailDefault: 'off',
     pstackDefault: 'off',
-    headroomDefault: 'off',
+    tokenfoldDefault: 'off',
     codegraphDefault: 'on',
     codegraphSync: 'live',
     currency: DEFAULT_CURRENCY,
@@ -101,7 +101,7 @@ interface StoredSettings {
   trim2Default?: unknown;
   ponytailDefault?: unknown;
   pstackDefault?: unknown;
-  headroomDefault?: unknown;
+  tokenfoldDefault?: unknown;
   codegraphDefault?: unknown;
   codegraphSync?: unknown;
   hosts?: unknown;
@@ -155,8 +155,8 @@ function applyStored(base: Profile, stored: StoredSettings): void {
     base.ponytailDefault = stored.ponytailDefault;
   if (typeof stored.pstackDefault === 'string' && PSTACK_DEFAULTS.has(stored.pstackDefault))
     base.pstackDefault = stored.pstackDefault;
-  if (typeof stored.headroomDefault === 'string' && HEADROOM_DEFAULTS.has(stored.headroomDefault))
-    base.headroomDefault = stored.headroomDefault;
+  if (typeof stored.tokenfoldDefault === 'string' && TOKENFOLD_DEFAULTS.has(stored.tokenfoldDefault))
+    base.tokenfoldDefault = stored.tokenfoldDefault;
   if (typeof stored.codegraphDefault === 'string' && CODEGRAPH_DEFAULTS.has(stored.codegraphDefault))
     base.codegraphDefault = stored.codegraphDefault;
   if (
@@ -284,7 +284,7 @@ export type HostDefaultField =
   | 'ponytailDefault'
   | 'pstackDefault'
   | 'codegraphDefault'
-  | 'headroomDefault';
+  | 'tokenfoldDefault';
 
 /** A host's own section wins over the shared defaults, and only the fields the request chose land in it, so a later shared change still reaches the agent. */
 export async function saveHostDefaults(
@@ -322,7 +322,7 @@ export async function saveHostDefaults(
 
 function formatProfile(profile: Profile): string {
   // A hand-set mode no longer matches its preset, so the label says custom instead of a level it lost.
-  return `combo=${comboLevelOf(profile)} (caveman=${profile.cavemanDefault} · rtk=${profile.rtkDefault ? 'on' : 'off'} · ponytail=${profile.ponytailDefault} · pstack=${profile.pstackDefault} · headroom=${profile.headroomDefault}) · codegraph=${profile.codegraphDefault} · codegraph sync=${profile.codegraphSync}`;
+  return `combo=${comboLevelOf(profile)} (caveman=${profile.cavemanDefault} · rtk=${profile.rtkDefault ? 'on' : 'off'} · ponytail=${profile.ponytailDefault} · pstack=${profile.pstackDefault} · tokenfold=${profile.tokenfoldDefault}) · codegraph=${profile.codegraphDefault} · codegraph sync=${profile.codegraphSync}`;
 }
 
 /** The mode keys a harness exposes, in the order the status line prints them. */
@@ -332,7 +332,7 @@ export const CONFIG_KEYS = [
   'rtkDefault',
   'ponytailDefault',
   'pstackDefault',
-  'headroomDefault',
+  'tokenfoldDefault',
   'codegraphDefault',
 ] as const;
 type ConfigKey = (typeof CONFIG_KEYS)[number];
@@ -341,7 +341,7 @@ const CONFIG_SETS: Partial<Record<ConfigKey, Set<string>>> = {
   cavemanDefault: CAVEMAN_DEFAULTS,
   ponytailDefault: PONYTAIL_DEFAULTS,
   pstackDefault: PSTACK_DEFAULTS,
-  headroomDefault: HEADROOM_DEFAULTS,
+  tokenfoldDefault: TOKENFOLD_DEFAULTS,
   codegraphDefault: CODEGRAPH_DEFAULTS,
 };
 
@@ -405,10 +405,10 @@ export function formatCliStatus(profile: Profile): string {
     rtk === 'off' &&
     profile.ponytailDefault === 'off' &&
     profile.pstackDefault === 'off' &&
-    profile.headroomDefault === 'off' &&
+    profile.tokenfoldDefault === 'off' &&
     profile.codegraphDefault === 'off'
   )
     return '🧩 OFF';
   const label = level === 'off' || level === 'custom' ? 'CUSTOM' : level.toUpperCase();
-  return `🧩 ${label} | 🪨 caveman:${profile.cavemanDefault.toUpperCase()} | 🗜️ rtk:${rtk.toUpperCase()} | 🍃 headroom:${profile.headroomDefault.toUpperCase()} | 🧠 ponytail:${profile.ponytailDefault.toUpperCase()} | 🥔 pstack:${profile.pstackDefault.toUpperCase()} | 🕸️ codegraph:${profile.codegraphDefault.toUpperCase()}`;
+  return `🧩 ${label} | 🪨 caveman:${profile.cavemanDefault.toUpperCase()} | 🗜️ rtk:${rtk.toUpperCase()} | 🍃 tokenfold:${profile.tokenfoldDefault.toUpperCase()} | 🧠 ponytail:${profile.ponytailDefault.toUpperCase()} | 🥔 pstack:${profile.pstackDefault.toUpperCase()} | 🕸️ codegraph:${profile.codegraphDefault.toUpperCase()}`;
 }

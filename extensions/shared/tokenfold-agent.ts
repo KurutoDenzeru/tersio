@@ -1,4 +1,4 @@
-// Agent-neutral Headroom routing: one contract every host fills, so a switch works the same way
+// Agent-neutral Tokenfold routing: one contract every host fills, so a switch works the same way
 // whether the agent keeps its providers in YAML, in JSON, or only in its own model catalog.
 //
 // A host fills three answers: the model it runs, whether its config carries the provider that model
@@ -7,8 +7,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import {hostCap, type HostId, OMP_HEADROOM_DISABLED} from './host-caps.ts';
-import {headroomHostGateway, isHeadroomCompatibleApi} from './headroom-proxy.ts';
+import {hostCap, type HostId, OMP_TOKENFOLD_DISABLED} from './host-caps.ts';
+import {tokenfoldHostGateway, isTokenfoldCompatibleApi} from './tokenfold-proxy.ts';
 import {piAgentDir, pigAgentDir} from './utils.ts';
 
 /** The endpoint an agent's own catalog records for a provider the agent keeps built in. */
@@ -136,7 +136,7 @@ function piAgentProviderRoute(host: 'pi' | 'pig'): AgentProviderRoute | null {
 
 /** The active provider's route for one host, or null when the host names no model to route. */
 export function agentProviderRoute(host: string): AgentProviderRoute | null {
-  if (!hostCap(host)?.headroom) return null;
+  if (!hostCap(host)?.tokenfold) return null;
   switch (host as HostId) {
     case 'pi':
       return piAgentProviderRoute('pi');
@@ -153,20 +153,20 @@ export function agentProviderRoute(host: string): AgentProviderRoute | null {
  * `ok` with nothing to do, so the switch never invents an endpoint.
  */
 export function ensureAgentProviderRoute(host: string): AgentRouteResult {
-  if (headroomHostGateway(host)) return { ok: false, detail: OMP_HEADROOM_DISABLED };
+  if (tokenfoldHostGateway(host)) return { ok: false, detail: OMP_TOKENFOLD_DISABLED };
   const route = agentProviderRoute(host);
   if (!route) return { ok: true, detail: '' };
   if (route.configured) return { ok: true, detail: '' };
   if (!route.add) return { ok: false, detail: `${host}: ${route.provider} has no block and this host has no writer` };
   if (!route.catalog) return { ok: false, detail: `${host}: ${route.provider} is not in the agent's catalog` };
   const api = route.catalog.api;
-  if (!isHeadroomCompatibleApi(api)) {
+  if (!isTokenfoldCompatibleApi(api)) {
     return {
       ok: false,
       detail: `${host}: ${route.provider} speaks ${api}, which the proxy route does not rewrite`,
     };
   }
   if (!route.add(route.catalog))
-    return { ok: false, detail: `${host}: headroom could not write the ${route.provider} block` };
+    return { ok: false, detail: `${host}: tokenfold could not write the ${route.provider} block` };
   return { ok: true, detail: `${host}: ${route.provider} written from its catalog` };
 }

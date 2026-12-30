@@ -156,7 +156,7 @@ test('saveModeState keeps a session change for the next session', () => {
         rtk: 'off',
         ponytail: 'full',
         pstack: 'on',
-        headroom: 'off',
+        tokenfold: 'off',
       }),
     ).toBe(true);
     expect(readCavemanDefault('omp')).toBe('ultra');
@@ -276,7 +276,7 @@ test('package manifest declares always-on extensions plus updater feature and se
   expect(manifest.omp?.extensions).toEqual([
     './extensions/caveman/index.ts',
     './extensions/pstack/index.ts',
-    './extensions/headroom/omp.ts',
+    './extensions/tokenfold/omp.ts',
     './extensions/rtk/session.ts',
     './extensions/rtk/filter.ts',
     './extensions/trim2/index.ts',
@@ -321,10 +321,10 @@ test('installer accepts --ponytail-default override and reports it', () => {
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toMatch(/ponytail=full/);
 });
-test('other hosts can still select Headroom by flag', () => {
-  const result = run('install', '--host', 'pi', '--dry-run', '--yes', '--headroom-default', 'on', '--verbose');
+test('other hosts can still select Tokenfold by flag', () => {
+  const result = run('install', '--host', 'pi', '--dry-run', '--yes', '--tokenfold-default', 'on', '--verbose');
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toMatch(/Defaults for pi:.*headroom=on/);
+  expect(result.stdout).toMatch(/Defaults for pi:.*tokenfold=on/);
 });
 
 test('a pinned host scopes the printed defaults and the per-host write to that agent', () => {
@@ -353,7 +353,7 @@ test('a host save writes only the chosen fields, and one equal to the shared fal
     // rtkDefault stays out: it equals the shared value, so it is inheritance, not an override.
     expect(savedSettings.hosts.pi).toEqual({ comboDefault: 'max', cavemanDefault: 'ultra', ponytailDefault: 'ultra' });
     expect(savedSettings.hosts.pi.pstackDefault).toBeUndefined();
-    expect(savedSettings.hosts.pi.headroomDefault).toBeUndefined();
+    expect(savedSettings.hosts.pi.tokenfoldDefault).toBeUndefined();
     // A later save whose field equals the shared value is inheritance, not an override: the key drops, while the agent's own earlier overrides stand until a request chooses them otherwise.
     await saveHostDefaults('pi', ['rtkDefault'], { ...profile, rtkDefault: true }, {});
     const after = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8')) as Record<string, any>;
@@ -366,18 +366,18 @@ test('saving host defaults removes retired routing settings without changing oth
   await withHome(async (home) => {
     writeLock(home, {
       routingDefault: 'on',
-      headroomDefault: 'on',
+      tokenfoldDefault: 'on',
       hosts: {
-        omp: { routingDefault: 'on', headroomDefault: 'on' },
+        omp: { routingDefault: 'on', tokenfoldDefault: 'on' },
         pi: { routingDefault: 'off', codegraphDefault: 'off' },
       },
     });
     await saveHostDefaults('pi', ['codegraphDefault'], storedProfileSync('pi'), { quiet: true });
     const saved: unknown = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8'));
     expect(saved).toEqual({
-      headroomDefault: 'on',
+      tokenfoldDefault: 'on',
       hosts: {
-        omp: { headroomDefault: 'on' },
+        omp: { tokenfoldDefault: 'on' },
         pi: { codegraphDefault: 'off' },
       },
     });
@@ -390,7 +390,7 @@ test('a bare pinned install never snapshots the shared defaults into a host sect
   expect(result.stdout).toMatch(/Defaults for pi:/);
   // No choice was made, so pi keeps reading the shared store and later global changes still reach it.
   expect(result.stdout).not.toMatch(/would write session defaults for pi/);
-  // The Headroom prompt is interactive-only: a scripted run never asks and never installs.
+  // The Tokenfold prompt is interactive-only: a scripted run never asks and never installs.
   expect(result.stdout).not.toMatch(/optional token-saver/);
 });
 
@@ -450,7 +450,7 @@ test('apply-update without flags preserves stored combo defaults', () => {
     });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(
-      /Defaults: combo=balanced \(caveman=full · rtk=on · ponytail=full · pstack=on · headroom=off\)/,
+      /Defaults: combo=balanced \(caveman=full · rtk=on · ponytail=full · pstack=on · tokenfold=off\)/,
     );
   } finally {
     rmTree(home);
@@ -565,7 +565,7 @@ test('dry run reports the retired copies and removes nothing', () => {
   }
 });
 
-test('OMP saves a session-only Headroom default without a durable route or proxy start', () => {
+test('OMP saves a session-only Tokenfold default without a durable route or proxy start', () => {
   const home = tempHome();
   try {
     pluginPresent(home);
@@ -578,29 +578,29 @@ test('OMP saves a session-only Headroom default without a durable route or proxy
     writeFileSync(modelsFile, models);
     writeFileSync(configFile, 'modelRoles:\n  default: magpie/demo-model\nextensions:\n  - /x/rtk.ts\n');
     writeLock(home, {
-      headroomDefault: 'on',
-      hosts: { omp: { headroomDefault: 'on' }, pi: { headroomDefault: 'off' } },
+      tokenfoldDefault: 'on',
+      hosts: { omp: { tokenfoldDefault: 'on' }, pi: { tokenfoldDefault: 'off' } },
     });
     const settingsFile = path.join(home, '.tersio', 'settings.json');
     const bin = path.join(home, 'bin');
-    const headroom = fakeExecutable(
+    const tokenfold = fakeExecutable(
       bin,
-      'headroom',
-      'printf "%s\\n" "$@" >> headroom-started',
-      'echo %*>>headroom-started',
+      'tokenfold',
+      'printf "%s\\n" "$@" >> tokenfold-started',
+      'echo %*>>tokenfold-started',
     );
     fakeExecutable(bin, 'pgrep', 'exit 1', 'exit /b 1');
     const env = {
       PATH: bin,
-      TERSIO_HEADROOM_BIN: headroom,
-      TERSIO_HEADROOM_FORCE: '1',
-      TERSIO_HEADROOM_PROXY_URL: 'http://127.0.0.1:1/',
-      TERSIO_HEADROOM_WAIT_MS: '100',
+      TERSIO_TOKENFOLD_BIN: tokenfold,
+      TERSIO_TOKENFOLD_FORCE: '1',
+      TERSIO_TOKENFOLD_PROXY_URL: 'http://127.0.0.1:1/',
+      TERSIO_TOKENFOLD_WAIT_MS: '100',
     };
     for (const selection of [
-      ['--host', 'omp', '--headroom-default', 'on'],
-      ['--headroom-default', 'on'],
-      ['--host', 'omp', '--headroom-default', 'inherit'],
+      ['--host', 'omp', '--tokenfold-default', 'on'],
+      ['--tokenfold-default', 'on'],
+      ['--host', 'omp', '--tokenfold-default', 'inherit'],
     ]) {
       const accepted = spawnSync(process.execPath, [installer, 'install', '--yes', ...selection], {
         cwd: root,
@@ -612,29 +612,29 @@ test('OMP saves a session-only Headroom default without a durable route or proxy
       // `inherit` has no own default to describe; the shared value carries the gateway.
       if (!selection.includes('inherit')) expect(accepted.stdout).toContain('session-only transport');
       expect(readFileSync(modelsFile, 'utf8')).toBe(models);
-      expect(existsSync(path.join(home, 'headroom-started'))).toBe(false);
+      expect(existsSync(path.join(home, 'tokenfold-started'))).toBe(false);
     }
 
     const existing = runOmpInstall(home, env, '--yes', '--codegraph-default', 'off');
     expect(existing.status, existing.stderr).toBe(0);
     expect(existing.stdout).toContain('session-only transport');
-    expect(existsSync(path.join(home, 'headroom-started'))).toBe(false);
+    expect(existsSync(path.join(home, 'tokenfold-started'))).toBe(false);
     expect(readFileSync(modelsFile, 'utf8')).toBe(models);
     const preserved = JSON.parse(readFileSync(settingsFile, 'utf8')) as {
-      headroomDefault: string;
-      hosts?: { omp?: { headroomDefault?: string }; pi?: { headroomDefault?: string } };
+      tokenfoldDefault: string;
+      hosts?: { omp?: { tokenfoldDefault?: string }; pi?: { tokenfoldDefault?: string } };
     };
-    expect(preserved.headroomDefault).toBe('on');
-    expect(preserved.hosts?.omp?.headroomDefault).not.toBe('on');
-    expect(preserved.hosts?.pi?.headroomDefault).toBe('off');
+    expect(preserved.tokenfoldDefault).toBe('on');
+    expect(preserved.hosts?.omp?.tokenfoldDefault).not.toBe('on');
+    expect(preserved.hosts?.pi?.tokenfoldDefault).toBe('off');
 
-    const disabled = runOmpInstall(home, env, '--yes', '--headroom-default', 'off', '--codegraph-default', 'off');
+    const disabled = runOmpInstall(home, env, '--yes', '--tokenfold-default', 'off', '--codegraph-default', 'off');
     expect(disabled.status, disabled.stderr).toBe(0);
     const after = JSON.parse(readFileSync(settingsFile, 'utf8')) as typeof preserved;
-    expect(after.headroomDefault).toBe('on');
-    expect(after.hosts?.omp?.headroomDefault).toBe('off');
-    expect(after.hosts?.pi?.headroomDefault).toBe('off');
-    expect(existsSync(path.join(home, 'headroom-started'))).toBe(false);
+    expect(after.tokenfoldDefault).toBe('on');
+    expect(after.hosts?.omp?.tokenfoldDefault).toBe('off');
+    expect(after.hosts?.pi?.tokenfoldDefault).toBe('off');
+    expect(existsSync(path.join(home, 'tokenfold-started'))).toBe(false);
   } finally {
     rmTree(home);
   }
@@ -2030,7 +2030,7 @@ test('uninstall --host pi --dry-run --remove-rtk leaves the wiring file in place
   }
 });
 
-// The install prompts are Clack's, so only a real terminal proves the chain: agent menu → preset menu → the optional Headroom question. Each step is an Enter on the highlighted row.
+// The install prompts are Clack's, so only a real terminal proves the chain: agent menu → preset menu → the optional Tokenfold question. Each step is an Enter on the highlighted row.
 const INSTALL_PTY_PY = [
   'import os, pty, select, fcntl, termios, struct, time, sys',
   'argv = sys.argv[1:]',
@@ -2052,7 +2052,7 @@ const INSTALL_PTY_PY = [
   '        buf += d',
   '    return True',
   'pump(6)',
-  // Four prompts (preset, Headroom, MCP, then the final confirm) land at their own pace, so the
+  // Four prompts (preset, Tokenfold, MCP, then the final confirm) land at their own pace, so the
   // driver answers on a cadence until the child exits. A fixed count is what a slow runner outran.
   'deadline = time.time() + 45',
   'while time.time() < deadline:',
@@ -2076,11 +2076,11 @@ const DEAD_ENDPOINTS = {
 test.skipIf(process.platform === 'win32')(
   'a terminal install saves the OMP session gateway default without a durable route',
   () => {
-    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-install-headroom-'));
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-install-tokenfold-'));
     try {
       // A real (non-dry) install into a temp home: the plugin step is fast, and the prompts run first.
       const binDir = path.join(home, 'bin');
-      fakeExecutable(binDir, 'headroom', 'exit 0', 'exit /b 0');
+      fakeExecutable(binDir, 'tokenfold', 'exit 0', 'exit /b 0');
       fakeRtkBin(binDir);
       const installed = path.join(home, '.omp', 'plugins', 'node_modules', '@krtclcdy', 'tersio');
       mkdirSync(installed, { recursive: true });
@@ -2104,23 +2104,23 @@ test.skipIf(process.platform === 'win32')(
             ...cliEnv(home),
             ...DEAD_ENDPOINTS,
             PI_OFFLINE: '1',
-            TERSIO_HEADROOM_FORCE: '1',
-            TERSIO_HEADROOM_WAIT_MS: '500',
+            TERSIO_TOKENFOLD_FORCE: '1',
+            TERSIO_TOKENFOLD_WAIT_MS: '500',
             PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
           },
         },
       );
       expect(result.error, 'python3 with pty is available').toBeUndefined();
       const screen = result.stdout;
-      expect(screen).toMatch(/Headroom is already installed/);
+      expect(screen).toMatch(/Tokenfold is already installed/);
       expect(screen).toContain('session-only transport');
-      expect(existsSync(path.join(home, 'headroom-started'))).toBe(false);
+      expect(existsSync(path.join(home, 'tokenfold-started'))).toBe(false);
       const savedSettings = JSON.parse(readFileSync(path.join(home, '.tersio', 'settings.json'), 'utf8')) as Record<
         string,
         unknown
       >;
       const hosts = savedSettings.hosts as Record<string, Record<string, unknown>> | undefined;
-      expect(hosts?.omp?.headroomDefault, `OMP default saved; store: ${JSON.stringify(savedSettings)}`).toBe('on');
+      expect(hosts?.omp?.tokenfoldDefault, `OMP default saved; store: ${JSON.stringify(savedSettings)}`).toBe('on');
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -2128,19 +2128,19 @@ test.skipIf(process.platform === 'win32')(
   90000,
 );
 
-// `headroom update` confirms before upgrading; a piped stdin saw EOF and aborted, so the delegated update never ran.
+// `tokenfold update` confirms before upgrading; a piped stdin saw EOF and aborted, so the delegated update never ran.
 test.skipIf(isWindows())(
-  'an update delegates headroom with --yes so the upgrade answers its own prompt',
+  'an update delegates tokenfold with --yes so the upgrade answers its own prompt',
   () => {
-    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-update-headroom-'));
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tersio-update-tokenfold-'));
     try {
       const binDir = path.join(home, 'bin');
-      const headroom = path.join(binDir, 'headroom');
-      const argsFile = path.join(home, 'headroom-args');
+      const tokenfold = path.join(binDir, 'tokenfold');
+      const argsFile = path.join(home, 'tokenfold-args');
       mkdirSync(binDir, { recursive: true });
       // A stub that records the argv it was given, since the flag is the whole fix.
-      writeFileSync(headroom, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}"\n`, 'utf8');
-      chmodSync(headroom, 0o755);
+      writeFileSync(tokenfold, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}"\n`, 'utf8');
+      chmodSync(tokenfold, 0o755);
 
       const result = spawnSync(process.execPath, [installer, '--apply-update', '--yes', '--host', 'pi'], {
         cwd: root,
@@ -2148,7 +2148,7 @@ test.skipIf(isWindows())(
         env: cliEnv(home, {
           ...DEAD_ENDPOINTS,
           PI_OFFLINE: '1',
-          TERSIO_HEADROOM_BIN: headroom,
+          TERSIO_TOKENFOLD_BIN: tokenfold,
           PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
         }),
         timeout: 150_000,
@@ -2168,7 +2168,7 @@ test.skipIf(isWindows())(
 // extension with "package root not found". ponytail/ is its own package, so a parent import broke it too.
 const PI_LOAD_ENTRIES = [
   '.pi/agent/extensions/commands/index.ts',
-  '.pi/agent/extensions/headroom/index.ts',
+  '.pi/agent/extensions/tokenfold/index.ts',
   '.pi/agent/extensions/rtk/filter.ts',
   '.pi/agent/ponytail/pi-extension/index.ts',
 ] as const;

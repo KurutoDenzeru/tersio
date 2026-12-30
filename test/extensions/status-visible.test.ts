@@ -97,7 +97,7 @@ test('/combo status and bare /combo report modes while the footer stays hidden',
   comboToggleExtension(pi);
   const run = commands.get('combo')!;
   const expected =
-    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:ON | 🕸️ codegraph:OFF';
+    '🧩 MAX | 🪨 caveman:ULTRA | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:ULTRA | 🥔 pstack:ON | 🕸️ codegraph:OFF';
 
   for (const [index, arg] of ['status', ''].entries()) {
     await run(arg, ctx);

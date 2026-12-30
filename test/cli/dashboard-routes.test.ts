@@ -22,7 +22,7 @@ import { isWindows, withHome } from '../helpers/env.ts';
 // The route handlers pass these names straight to a child process, so the guards are the boundary.
 describe('dashboard route guards', () => {
   test('only the binary Tersio manages reaches the vendor routes', () => {
-    expect(isVendorTool('headroom')).toBe(true);
+    expect(isVendorTool('tokenfold')).toBe(true);
     // rtk installs and removes itself; a vendor route must never touch it.
     expect(isVendorTool('rtk')).toBe(false);
     expect(isVendorTool('caveman')).toBe(false);
@@ -37,7 +37,7 @@ describe('dashboard payloads are serialized once', () => {
       const health: unknown = JSON.parse(healthJson());
       expect(health).toBeTypeOf('object');
       expect(health).toHaveProperty('tersio');
-      expect(health).toHaveProperty('headroom');
+      expect(health).toHaveProperty('tokenfold');
 
       const status: unknown = JSON.parse(await statusJson());
       expect(status).toBeTypeOf('object');

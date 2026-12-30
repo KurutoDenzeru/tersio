@@ -255,9 +255,9 @@ export const RTK_REPO = 'rtk-ai/rtk';
 /** rtk ships its own binary and installer; Tersio only ever binds the one a user already has. */
 export const RTK_INSTALL_DOCS = 'https://www.rtk-ai.app/docs/getting-started/installation/';
 export const RTK_RELEASE_API = `https://api.github.com/repos/${RTK_REPO}/releases/latest`;
-/** The Headroom project, read the same way: the binary's version against the latest release tag. */
-export const HEADROOM_REPO = 'headroomlabs-ai/headroom';
-export const HEADROOM_RELEASE_API = `https://api.github.com/repos/${HEADROOM_REPO}/releases/latest`;
+/** The Tokenfold project, read the same way: the binary's version against the latest release tag. */
+export const TOKENFOLD_REPO = 'tokenfoldlabs-ai/tokenfold';
+export const TOKENFOLD_RELEASE_API = `https://api.github.com/repos/${TOKENFOLD_REPO}/releases/latest`;
 /** Caveman's bodies, as paths in the repository. A body is fetched at a release tag, never at the tip. */
 export const CAVEMAN_BODY_PATHS = {
   full: 'skills/caveman/SKILL.md',
@@ -364,10 +364,10 @@ export function resolveRtkBinary(managedDir = path.join(homeDir(), '.bun', 'bin'
 }
 
 // `pip install --user` drops console scripts in a directory that is usually not on PATH (macOS: ~/Library/Python/3.x/bin), so the probe reads python's own user base.
-let headroomUserDir: { home: string; dir: string | null } | null = null;
-function headroomUserScriptDir(): string | null {
+let tokenfoldUserDir: { home: string; dir: string | null } | null = null;
+function tokenfoldUserScriptDir(): string | null {
   const home = homeDir();
-  if (headroomUserDir?.home === home) return headroomUserDir.dir;
+  if (tokenfoldUserDir?.home === home) return tokenfoldUserDir.dir;
   let dir: string | null = null;
   try {
     const base = execFileSync('python3', ['-m', 'site', '--user-base'], {
@@ -379,18 +379,18 @@ function headroomUserScriptDir(): string | null {
   } catch {
     /* no python3 on PATH: the static candidates still stand */
   }
-  headroomUserDir = { home, dir };
+  tokenfoldUserDir = { home, dir };
   return dir;
 }
 
-// Headroom ships as a pip/uv package whose console script often lands off PATH, so the probe walks python's user-script dir and ~/.local/bin (uv's tool bin) after PATH; no managed dir by default.
-export function resolveHeadroomBinary(managedDir: string | null = null): string | null {
+// Tokenfold ships as a pip/uv package whose console script often lands off PATH, so the probe walks python's user-script dir and ~/.local/bin (uv's tool bin) after PATH; no managed dir by default.
+export function resolveTokenfoldBinary(managedDir: string | null = null): string | null {
   // A pinned path wins: a uv or pipx install somewhere unusual, and the tests that need a known binary.
-  const pinned = (process.env.TERSIO_HEADROOM_BIN ?? '').trim();
+  const pinned = (process.env.TERSIO_TOKENFOLD_BIN ?? '').trim();
   if (pinned) return existsSync(pinned) && !statSync(pinned).isDirectory() ? pinned : null;
-  const user = headroomUserScriptDir();
+  const user = tokenfoldUserScriptDir();
   const extraDirs = [user, path.join(homeDir(), '.local', 'bin')].filter((dir): dir is string => dir !== null);
-  return firstExecutable(process.platform === 'win32' ? 'headroom.exe' : 'headroom', managedDir, extraDirs);
+  return firstExecutable(process.platform === 'win32' ? 'tokenfold.exe' : 'tokenfold', managedDir, extraDirs);
 }
 
 // A host binary to scan for its subagent marker.

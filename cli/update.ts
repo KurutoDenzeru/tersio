@@ -22,12 +22,12 @@ import {
   CAVEMAN_RAW,
   cavemanRelease,
   findPackageRoot,
-  HEADROOM_RELEASE_API,
+  TOKENFOLD_RELEASE_API,
   httpsGet,
   normalizeRtkVersion,
   ompPluginsDir,
   readTextIfExists,
-  resolveHeadroomBinary,
+  resolveTokenfoldBinary,
   resolveRtkBinary,
   RTK_RELEASE_API,
   sha256Hex,
@@ -224,7 +224,7 @@ interface UpdatePlan {
   cliSource: 'npm' | 'github' | null;
   npm: string | null;
   rtk: [string | null, string | null];
-  headroom: [string | null, string | null];
+  tokenfold: [string | null, string | null];
   codegraph: [string | null, string | null];
   ruleLocal: string | null;
   // The rule bodies at the newest release; the tag names them, the hashes only decide staleness.
@@ -234,10 +234,10 @@ interface UpdatePlan {
   ponytail: string | null;
 }
 
-/** `headroom, version 0.42.0` and its release tags `v0.42.0` read the same version. */
-function normalizeHeadroom(value: string | undefined): string | null {
+/** `tokenfold, version 0.42.0` and its release tags `v0.42.0` read the same version. */
+function normalizeTokenfold(value: string | undefined): string | null {
   const normalized = String(value ?? '')
-    .replace(/^headroom,\s*version\s*/i, '')
+    .replace(/^tokenfold,\s*version\s*/i, '')
     .replace(/^v/i, '')
     .trim();
   return normalized || null;
@@ -266,10 +266,10 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
     ? path.join(pluginsDir, 'node_modules', '@krtclcdy', 'tersio', 'extensions', 'ponytail', 'package.json')
     : null;
   const controller = new AbortController();
-  const headroomBin = resolveHeadroomBinary();
+  const tokenfoldBin = resolveTokenfoldBinary();
   // Probed beside the other add-ons; a missing or older bundle can be installed into Tersio's own cache.
   const codegraphLatest = settle(fetchLatestVersion(CODEGRAPH_NPM_LATEST, 'version'), 1500);
-  const [rtkLocal, rtkRelease, headroomLocal, headroomRelease, ruleLocal, ruleRemote, ponytailLocalText] =
+  const [rtkLocal, rtkRelease, tokenfoldLocal, tokenfoldRelease, ruleLocal, ruleRemote, ponytailLocalText] =
     await Promise.all([
       settle(
         rtkBin
@@ -282,17 +282,17 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
       // `TERSIO_RTK_URL` points this at a stub, the same seam the update check and the doctor row use.
       settle(fetchLatestVersion(process.env.TERSIO_RTK_URL || RTK_RELEASE_API, 'tag_name'), 1500),
       settle(
-        headroomBin
-          ? execP(headroomBin, ['--version'], { timeout: 5000 }).then(
-              (r) => normalizeHeadroom(r.stdout.trim() || r.stderr.trim()) || null,
+        tokenfoldBin
+          ? execP(tokenfoldBin, ['--version'], { timeout: 5000 }).then(
+              (r) => normalizeTokenfold(r.stdout.trim() || r.stderr.trim()) || null,
             )
           : Promise.resolve(null),
         6000,
       ),
       settle(
-        httpsGet(HEADROOM_RELEASE_API, { signal: controller.signal }).then((text) => {
+        httpsGet(TOKENFOLD_RELEASE_API, { signal: controller.signal }).then((text) => {
           try {
-            return normalizeHeadroom((JSON.parse(text) as { tag_name?: string }).tag_name) || null;
+            return normalizeTokenfold((JSON.parse(text) as { tag_name?: string }).tag_name) || null;
           } catch {
             return null;
           }
@@ -317,7 +317,7 @@ async function probeUpdatePlan(release: LatestRelease | null): Promise<UpdatePla
     cliSource: release?.source ?? null,
     npm: release?.npm ?? null,
     rtk: [rtkLocal, rtkRelease],
-    headroom: [headroomLocal, headroomRelease],
+    tokenfold: [tokenfoldLocal, tokenfoldRelease],
     codegraph: [installedCodegraphVersion(), await codegraphLatest],
     ruleLocal,
     rule: ruleRemote,
@@ -349,7 +349,7 @@ function planLines(plan: UpdatePlan): { stale: string[]; status: string[] } {
   if (rtkNow && rtkNew && rtkNow !== rtkNew)
     status.push(`RTK binary: ${rtkNow}; ${rtkNew} is out — rtk updates itself`);
   else push('RTK binary', rtkNow, rtkNew);
-  push('Headroom binary', plan.headroom[0], plan.headroom[1]);
+  push('Tokenfold binary', plan.tokenfold[0], plan.tokenfold[1]);
   const [codegraphNow, codegraphNew] = plan.codegraph;
   if (!codegraphNow) status.push('CodeGraph bundle: not installed');
   else if (codegraphNew && newerThan(codegraphNew, codegraphNow))

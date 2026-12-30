@@ -43,7 +43,7 @@ export function codexLocalMarketplaceRoot(): string {
   return join(tersioHome(), 'codex-marketplace');
 }
 
-export const CODEX_PROMPT_NAMES = ['combo', 'caveman', 'rtk', 'ponytail', 'pstack', 'headroom', 'tersio'] as const;
+export const CODEX_PROMPT_NAMES = ['combo', 'caveman', 'rtk', 'ponytail', 'pstack', 'tokenfold', 'tersio'] as const;
 export type CodexPromptName = (typeof CODEX_PROMPT_NAMES)[number];
 /** Prefix of the marker every managed prompt and uninstall check matches, with or without a command name. */
 export const CODEX_PROMPT_MARKER = '<!-- tersio-managed prompt';
@@ -172,7 +172,7 @@ const SESSION_MODE_KEYS = [
   'rtkDefault',
   'ponytailDefault',
   'pstackDefault',
-  'headroomDefault',
+  'tokenfoldDefault',
 ] as const;
 type SessionModeKey = (typeof SESSION_MODE_KEYS)[number];
 
@@ -253,7 +253,7 @@ export function codexStatusLine(sessionId?: unknown): string {
     rtk: normalizeMode('rtk', readMode('rtkDefault', sessionId)) ?? 'off',
     ponytail: normalizeMode('ponytail', readMode('ponytailDefault', sessionId)) ?? 'off',
     pstack: normalizeMode('pstack', readMode('pstackDefault', sessionId)) ?? 'off',
-    headroom: normalizeMode('headroom', readMode('headroomDefault', sessionId)) ?? 'off',
+    tokenfold: normalizeMode('tokenfold', readMode('tokenfoldDefault', sessionId)) ?? 'off',
     // Codex loads no CodeGraph extension, but its edit-sync hook rides the same flag, so it reads the stored default.
     codegraph: readCodegraphDefault('codex'),
   };
@@ -313,7 +313,7 @@ export function codexSlashCommand(
   sessionId?: unknown,
 ): { patch: CodexModePatch; message: string } | null {
   const text = normalizeInputCommand(prompt);
-  const match = text.match(/^\/(combo|caveman|ponytail|pstack|rtk|headroom|codegraph|tersio)(?:\s+(.+))?$/);
+  const match = text.match(/^\/(combo|caveman|ponytail|pstack|rtk|tokenfold|codegraph|tersio)(?:\s+(.+))?$/);
   if (!match) return null;
   const command = match[1]!;
   const value = (match[2] ?? '').trim().toLowerCase();
@@ -367,17 +367,17 @@ export function codexSlashCommand(
       patch: {},
       message: 'pstack is available through $pstack or /prompts:pstack; the literal slash hook is explanatory only.',
     };
-  if (command === 'headroom') {
-    const key = 'headroomDefault';
+  if (command === 'tokenfold') {
+    const key = 'tokenfoldDefault';
     if (!value || value === 'status') {
-      const current = normalizeMode('headroom', readMode(key, sessionId)) ?? 'off';
-      return { patch: {}, message: `Tersio headroom is ${current}. Use /headroom on or /headroom off.` };
+      const current = normalizeMode('tokenfold', readMode(key, sessionId)) ?? 'off';
+      return { patch: {}, message: `Tersio tokenfold is ${current}. Use /tokenfold on or /tokenfold off.` };
     }
-    const level = normalizeMode('headroom', value);
-    if (!level) return { patch: {}, message: `Tersio headroom: unknown value "${value}". Use on or off.` };
+    const level = normalizeMode('tokenfold', value);
+    if (!level) return { patch: {}, message: `Tersio tokenfold: unknown value "${value}". Use on or off.` };
     return {
       patch: { [key]: level },
-      message: `Tersio headroom set to ${level} for Codex. The endpoint route applies at install or from the dashboard switch.`,
+      message: `Tersio tokenfold set to ${level} for Codex. The endpoint route applies at install or from the dashboard switch.`,
     };
   }
   if (command === 'codegraph') {
@@ -393,7 +393,7 @@ export function codexSlashCommand(
       message: `Tersio codegraph set to ${value} for Codex. The index sync hook follows the same switch.`,
     };
   }
-  return { patch: {}, message: 'Tersio: use /combo, /caveman, /ponytail, /pstack, /rtk, /headroom, or /codegraph.' };
+  return { patch: {}, message: 'Tersio: use /combo, /caveman, /ponytail, /pstack, /rtk, /tokenfold, or /codegraph.' };
 }
 
 /**
@@ -477,7 +477,7 @@ function withoutTersioHook(groups: unknown[]): { kept: unknown[]; removed: boole
 }
 
 /**
- * Add Tersio's prompt hook to `~/.codex/hooks.json`, beside rtk and headroom. Current Codex removed
+ * Add Tersio's prompt hook to `~/.codex/hooks.json`, beside rtk and tokenfold. Current Codex removed
  * plugin hooks, so the copy inside the plugin never runs; this file is the surface that still does.
  */
 export function ensureCodexUserHook(command: string, file = codexUserHooksFile(), dryRun = false): CodexUserHookResult {

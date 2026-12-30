@@ -87,7 +87,7 @@ export interface ModeState {
   rtkDefault: boolean
   ponytailDefault: string
   pstackDefault: string
-  headroomDefault: string
+  tokenfoldDefault: string
   codegraphDefault: string
   codegraphSync: string
   hosts?: Record<string, Record<string, string | boolean>>
@@ -103,10 +103,10 @@ const MODE_GLYPHS = [
   },
   { key: "rtk", glyph: "🗜️", label: "rtk", level: (m: ModeState) => (m.rtkDefault ? "ON" : "OFF") },
   {
-    key: "headroom",
+    key: "tokenfold",
     glyph: "🍃",
-    label: "headroom",
-    level: (m: ModeState) => (m.headroomDefault ?? "off").toUpperCase(),
+    label: "tokenfold",
+    level: (m: ModeState) => (m.tokenfoldDefault ?? "off").toUpperCase(),
   },
   {
     key: "ponytail",
@@ -192,7 +192,7 @@ export function ModeBanner({
     <button
       type="button"
       onClick={onOpen}
-      title={`Session-start defaults: ${label} | ${MODE_GLYPHS.map((m) => `${m.label}:${modes ? m.level(modes) : "OFF"}`).join(" | ")}. OMP Headroom. ${OMP_SESSION_ONLY_DISCLOSURE} Open the Quick start to change defaults.`}
+      title={`Session-start defaults: ${label} | ${MODE_GLYPHS.map((m) => `${m.label}:${modes ? m.level(modes) : "OFF"}`).join(" | ")}. OMP Tokenfold. ${OMP_SESSION_ONLY_DISCLOSURE} Open the Quick start to change defaults.`}
       className={cn(
         "mono flex h-8 min-w-0 max-w-[540px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[11px] transition-[background,border-color] duration-200 hover:bg-track",
         full && "w-full max-w-none",

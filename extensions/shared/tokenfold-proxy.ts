@@ -1,19 +1,19 @@
-// Headroom's durable agent integration readers and OMP route restoration.
-// Nothing here starts a proxy; headroom's own install does that.
+// Tokenfold's durable agent integration readers and OMP route restoration.
+// Nothing here starts a proxy; tokenfold's own install does that.
 import fs from 'node:fs';
 import path from 'node:path';
 import {homeDir, ompAgentDataDir, ompAgentDir as resolveOmpAgentDir, ompHostModelsDb} from './utils.ts';
 import {hostCap, opencodeConfigDir} from './host-caps.ts';
 import {sqliteRead} from './sqlite.ts';
 
-/** Headroom's default proxy port, written into the durable config of the tools its init omits. */
-export const HEADROOM_PORT = 8787;
+/** Tokenfold's default proxy port, written into the durable config of the tools its init omits. */
+export const TOKENFOLD_PORT = 8787;
 
 /** Port the OMP session dashboard bridge listens on; never the proxy port. */
 export const OMP_DASHBOARD_PORT = 8790;
 
 export function ompDashboardPort(exclude?: number): number {
-  const raw = process.env.TERSIO_OMP_HEADROOM_DASHBOARD_PORT;
+  const raw = process.env.TERSIO_OMP_TOKENFOLD_DASHBOARD_PORT;
   const configured = raw === undefined ? Number.NaN : Number(raw);
   const first = Number.isInteger(configured) && configured > 0 && configured < 65_536 ? configured : OMP_DASHBOARD_PORT;
   // The dashboard must never take the port the durable proxy owns, whatever the overrides say.
@@ -24,83 +24,50 @@ export function ompDashboardPort(exclude?: number): number {
 }
 
 /** The URL every reader and writer uses; the override keeps tests and alternate installs off the default port. */
-export function headroomProxyUrl(): string {
-  return (process.env.TERSIO_HEADROOM_PROXY_URL ?? `http://127.0.0.1:${HEADROOM_PORT}/`).trim();
+export function tokenfoldProxyUrl(): string {
+  return (process.env.TERSIO_TOKENFOLD_PROXY_URL ?? `http://127.0.0.1:${TOKENFOLD_PORT}/`).trim();
 }
 
-/** The upstream Headroom's saved deployment forwards to, or null when no manifest names one. */
-export function headroomProxyUpstream(
+/** The upstream the running tokenfold proxy forwards to, read from the state file Tersio writes. */
+export function tokenfoldProxyUpstream(
   api: string,
   home: string = homeDir(),
-  port: number = headroomProxyPort(),
+  port: number = tokenfoldProxyPort(),
 ): string | null {
-  const dir = path.join(home, '.headroom', 'deploy');
-  let profiles: string[];
   try {
-    profiles = fs.readdirSync(dir);
+    const file = path.join(home, '.tersio', 'tokenfold', 'proxy.json');
+    const state = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (typeof state.upstream !== 'string' || state.port !== port) return null;
+    const anthropic = /anthropic/i.test(api);
+    const dialect: UpstreamDialect = anthropic ? 'anthropic' : 'openai';
+    return /anthropic/i.test(state.upstream) === (dialect === 'anthropic') ? state.upstream : null;
   } catch {
     return null;
   }
-  let newest: { updated: string; manifest: Record<string, unknown> } | null = null;
-  for (const profile of profiles) {
-    try {
-      const manifest = JSON.parse(fs.readFileSync(path.join(dir, profile, 'manifest.json'), 'utf8')) as Record<
-        string,
-        unknown
-      >;
-      // shortcut: port-less profiles map to the default port, upgrade when Headroom writes their port.
-      const manifestPort = manifest.port === undefined ? HEADROOM_PORT : manifest.port;
-      if (manifestPort !== port) continue;
-      const updated =
-        typeof manifest.updated_at === 'string'
-          ? manifest.updated_at
-          : typeof manifest.created_at === 'string'
-            ? manifest.created_at
-            : '';
-      if (!newest || updated > newest.updated) newest = { updated, manifest };
-    } catch {
-      /* a broken profile cannot name an upstream */
-    }
-  }
-  if (!newest) return null;
-  const env =
-    newest.manifest.base_env && typeof newest.manifest.base_env === 'object'
-      ? (newest.manifest.base_env as Record<string, unknown>)
-      : {};
-  const args = Array.isArray(newest.manifest.proxy_args)
-    ? newest.manifest.proxy_args.filter((arg): arg is string => typeof arg === 'string')
-    : [];
-  const anthropic = /anthropic/i.test(api);
-  const flag = anthropic ? '--anthropic-api-url' : '--openai-api-url';
-  const envKey = anthropic ? 'ANTHROPIC_TARGET_API_URL' : 'OPENAI_TARGET_API_URL';
-  const at = args.indexOf(flag);
-  const fromArgs = at >= 0 ? args[at + 1] : null;
-  const fromEnv = typeof env[envKey] === 'string' ? (env[envKey] as string) : null;
-  return fromArgs || fromEnv || null;
 }
 
-/** The API dialects headroom forwards, each to its own upstream. */
+/** The API dialects tokenfold forwards, each to its own upstream. */
 export type UpstreamDialect = 'anthropic' | 'openai';
 export const UPSTREAM_DIALECTS: readonly UpstreamDialect[] = ['anthropic', 'openai'];
-export const HEADROOM_UPSTREAM_FLAG: Record<UpstreamDialect, string> = {
+export const TOKENFOLD_UPSTREAM_FLAG: Record<UpstreamDialect, string> = {
   anthropic: '--anthropic-api-url',
   openai: '--openai-api-url',
 };
-export const HEADROOM_UPSTREAM_ENV: Record<UpstreamDialect, string> = {
+export const TOKENFOLD_UPSTREAM_ENV: Record<UpstreamDialect, string> = {
   anthropic: 'ANTHROPIC_TARGET_API_URL',
   openai: 'OPENAI_TARGET_API_URL',
 };
-/** Where headroom forwards a dialect whose flag is absent: the vendor's public API. */
-export const HEADROOM_PUBLIC_UPSTREAM: Record<UpstreamDialect, string> = {
+/** Where tokenfold forwards a dialect whose flag is absent: the vendor's public API. */
+export const TOKENFOLD_PUBLIC_UPSTREAM: Record<UpstreamDialect, string> = {
   anthropic: 'https://api.anthropic.com',
   openai: 'https://api.openai.com',
 };
 
 /** The upstream per dialect; an absent dialect is one the request does not need the proxy to know. */
-export type HeadroomUpstreams = Partial<Record<UpstreamDialect, string>>;
+export type TokenfoldUpstreams = Partial<Record<UpstreamDialect, string>>;
 
 /** The dialects a set of upstreams names, in flag order. */
-export function upstreamEntries(upstreams: HeadroomUpstreams): Array<[UpstreamDialect, string]> {
+export function upstreamEntries(upstreams: TokenfoldUpstreams): Array<[UpstreamDialect, string]> {
   const out: Array<[UpstreamDialect, string]> = [];
   for (const dialect of UPSTREAM_DIALECTS) {
     const url = upstreams[dialect];
@@ -109,9 +76,9 @@ export function upstreamEntries(upstreams: HeadroomUpstreams): Array<[UpstreamDi
   return out;
 }
 
-/** The upstream a running proxy forwards a dialect to: its flag, or headroom's public default when the flag is absent. */
-export function liveUpstream(live: HeadroomUpstreams, dialect: UpstreamDialect): string {
-  return live[dialect] ?? HEADROOM_PUBLIC_UPSTREAM[dialect];
+/** The upstream a running proxy forwards a dialect to: its flag, or tokenfold's public default when the flag is absent. */
+export function liveUpstream(live: TokenfoldUpstreams, dialect: UpstreamDialect): string {
+  return live[dialect] ?? TOKENFOLD_PUBLIC_UPSTREAM[dialect];
 }
 
 /** The same upstream, path included: a proxy pointed at another provider must not take this route. */
@@ -129,39 +96,39 @@ export function sameUpstream(a: string, b: string): boolean {
  * The dialects whose live upstream is not the wanted one. No live reading proves nothing, so every
  * wanted dialect counts as a mismatch.
  */
-export function upstreamMismatches(wanted: HeadroomUpstreams, live: HeadroomUpstreams | null): UpstreamDialect[] {
+export function upstreamMismatches(wanted: TokenfoldUpstreams, live: TokenfoldUpstreams | null): UpstreamDialect[] {
   return upstreamEntries(wanted)
     .filter(([dialect, url]) => !live || !sameUpstream(liveUpstream(live, dialect), url))
     .map(([dialect]) => dialect);
 }
 
 /** The port the rest of the system must write into a durable config. */
-export function headroomProxyPort(proxyUrl: string = headroomProxyUrl()): number {
+export function tokenfoldProxyPort(proxyUrl: string = tokenfoldProxyUrl()): number {
   try {
     const port = new URL(proxyUrl).port;
     if (port) return Number(port);
   } catch {
-    /* an invalid override falls back to headroom's default */
+    /* an invalid override falls back to tokenfold's default */
   }
-  return HEADROOM_PORT;
+  return TOKENFOLD_PORT;
 }
 
-/** The Tersio hosts headroom can route, with a writer or a hand-set provider endpoint. */
-export function headroomHostSupported(host: string): boolean {
-  return hostCap(host)?.headroom === true;
+/** The Tersio hosts tokenfold can route, with a writer or a hand-set provider endpoint. */
+export function tokenfoldHostSupported(host: string): boolean {
+  return hostCap(host)?.tokenfold === true;
 }
 
 /** True when the host's provider block lives in a file Tersio writes itself. */
-export function headroomHostDurable(host: string): boolean {
-  return hostCap(host)?.headroomDurable === true;
+export function tokenfoldHostDurable(host: string): boolean {
+  return hostCap(host)?.tokenfoldDurable === true;
 }
 
-/** True when Headroom reaches the host through a session-scoped local gateway, so no provider line moves. */
-export function headroomHostGateway(host: string): boolean {
-  return hostCap(host)?.headroomGateway === true;
+/** True when Tokenfold reaches the host through a session-scoped local gateway, so no provider line moves. */
+export function tokenfoldHostGateway(host: string): boolean {
+  return hostCap(host)?.tokenfoldGateway === true;
 }
 
-/** omp's agent state directory, honoring the relocation variable headroom's own helper reads. */
+/** omp's agent state directory, honoring the relocation variable tokenfold's own helper reads. */
 export function ompAgentDir(): string {
   const dir = resolveOmpAgentDir();
   if (dir === null) throw new Error('Invalid OMP profile');
@@ -193,7 +160,7 @@ export function ompProfileModelsFiles(): string[] {
 }
 
 /** Match proxy URLs even in inactive providers and fallback entries. */
-export function configReferencesHeadroomProxy(text: string, port: number = headroomProxyPort()): boolean {
+export function configReferencesTokenfoldProxy(text: string, port: number = tokenfoldProxyPort()): boolean {
   const withoutComments = text.replace(
     /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|https?:\/\/[^\s"'`,}#]+|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
     (token) => (token.startsWith('//') || token.startsWith('/*') ? '' : token),
@@ -209,7 +176,7 @@ export function configReferencesHeadroomProxy(text: string, port: number = headr
 }
 
 /** Files that still name the shared proxy, including inactive providers and fallback models. */
-export function ompRoutedModelsFiles(port: number = headroomProxyPort()): string[] {
+export function ompRoutedModelsFiles(port: number = tokenfoldProxyPort()): string[] {
   return ompProfileModelsFiles().filter((file) => {
     let text: string;
     try {
@@ -218,7 +185,7 @@ export function ompRoutedModelsFiles(port: number = headroomProxyPort()): string
       if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
       throw error;
     }
-    return configReferencesHeadroomProxy(text, port);
+    return configReferencesTokenfoldProxy(text, port);
   });
 }
 
@@ -289,7 +256,7 @@ export function ompCachedEndpoint(model: string): OmpCachedEndpoint | null {
   return null;
 }
 
-/** OpenCode's config; the first that exists wins, matching headroom's own lookup order. */
+/** OpenCode's config; the first that exists wins, matching tokenfold's own lookup order. */
 export function opencodeConfigFiles(): string[] {
   const dir = opencodeConfigDir();
   return [path.join(dir, 'opencode.json'), path.join(dir, 'opencode.jsonc')];
@@ -304,7 +271,7 @@ function pointsToProxy(baseUrl: string, port: number): boolean {
   try {
     const url = new URL(baseUrl);
     const urlPort = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
-    return loopbackHost(url.hostname) && (urlPort === port || urlPort === HEADROOM_PORT);
+    return loopbackHost(url.hostname) && (urlPort === port || urlPort === TOKENFOLD_PORT);
   } catch {
     return false;
   }
@@ -318,7 +285,7 @@ interface OmpProviderBlock {
   markerLine: number | null;
 }
 
-export function isHeadroomCompatibleApi(api: string): boolean {
+export function isTokenfoldCompatibleApi(api: string): boolean {
   return (
     api === 'anthropic-messages' ||
     api === 'openai-completions' ||
@@ -358,8 +325,8 @@ function ompProviderBlocks(text: string): OmpProviderBlock[] {
         .trim()
         .replace(/^['"]|['"]$/g, '');
       current.baseLine = i;
-    } else if (/^(?:#\s*)?tersio-headroom-upstream:/.test(trimmed)) {
-      current.marker = trimmed.replace(/^(?:#\s*)?tersio-headroom-upstream:\s*/, '').replace(/^['"]|['"]$/g, '');
+    } else if (/^(?:#\s*)?tersio-tokenfold-upstream:/.test(trimmed)) {
+      current.marker = trimmed.replace(/^(?:#\s*)?tersio-tokenfold-upstream:\s*/, '').replace(/^['"]|['"]$/g, '');
       current.markerLine = i;
     }
   }
@@ -376,7 +343,7 @@ export function ompProviderNames(text: string): Set<string> {
  * Put back the endpoints Tersio moved in omp's models file and drop the markers it wrote. Only a line
  * still pointing at this proxy is restored, so a provider the user changed afterwards is left alone.
  */
-export function restoreOmpGateway(port: number = headroomProxyPort(), file?: string): boolean {
+export function restoreOmpGateway(port: number = tokenfoldProxyPort(), file?: string): boolean {
   let text: string;
   let target: string;
   try {
@@ -400,7 +367,7 @@ export function restoreOmpGateway(port: number = headroomProxyPort(), file?: str
       const trimmed = raw.trim();
       if (trimmed !== '' && raw.length - raw.trimStart().length <= 2) break;
       if (!trimmed.startsWith('baseUrl:')) continue;
-      const marker = lines[i - 1]?.trim().match(/^# tersio-headroom-upstream:\s*(.+)$/)?.[1];
+      const marker = lines[i - 1]?.trim().match(/^# tersio-tokenfold-upstream:\s*(.+)$/)?.[1];
       const current = trimmed
         .slice('baseUrl:'.length)
         .trim()

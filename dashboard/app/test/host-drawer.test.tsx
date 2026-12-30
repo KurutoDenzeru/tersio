@@ -2,7 +2,7 @@ import {act, cleanup, fireEvent, render, screen, waitFor} from "@testing-library
 import type {ComponentProps} from "react"
 import {useState} from "react"
 import {afterEach, expect, test, vi} from "vitest"
-import {HeadroomDrawer, HostDrawer} from "../src/components/agents/how-to-node-ui"
+import {TokenfoldDrawer, HostDrawer} from "../src/components/agents/how-to-node-ui"
 import {ModeBanner, type ModeState} from "../src/components/agents/shell"
 
 afterEach(() => {
@@ -24,7 +24,7 @@ const BASE_MODES: ModeState = {
   rtkDefault: false,
   ponytailDefault: "off",
   pstackDefault: "off",
-  headroomDefault: "off",
+  tokenfoldDefault: "off",
   codegraphDefault: "off",
   codegraphSync: "live",
 }
@@ -47,9 +47,9 @@ function renderHostDrawer(overrides: Partial<ComponentProps<typeof HostDrawer>> 
   )
 }
 
-function renderHeadroomDrawer(overrides: Partial<ComponentProps<typeof HeadroomDrawer>> = {}) {
+function renderTokenfoldDrawer(overrides: Partial<ComponentProps<typeof TokenfoldDrawer>> = {}) {
   return render(
-    <HeadroomDrawer
+    <TokenfoldDrawer
       open
       onOpenChange={() => {}}
       modes={null}
@@ -184,35 +184,35 @@ test("failed Trim-2 stats fetch shows unavailable, not zero", async () => {
   expect(await screen.findByText(/Statistics unavailable/)).toBeTruthy()
 })
 
-test("the OMP drawer explains the session-only gateway and owns its Headroom switch", async () => {
+test("the OMP drawer explains the session-only gateway and owns its Tokenfold switch", async () => {
   const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ({
     ok: true,
     json: async () =>
-      init?.method === "POST" ? { ok: true } : { headroomDefault: "on", hosts: {} },
+      init?.method === "POST" ? { ok: true } : { tokenfoldDefault: "on", hosts: {} },
   }))
   vi.stubGlobal("fetch", fetchMock)
   renderHostDrawer()
 
-  const title = await screen.findByText("Headroom for OMP is session-only")
+  const title = await screen.findByText("Tokenfold for OMP is session-only")
   const alert = title.closest('[role="alert"]')?.textContent
   expect(alert).toContain("existing OMP proxy route remains configured")
   expect(alert).toContain("Permanent OMP routes stay disabled")
   expect(alert).toContain("Custom providers without payload events, Vertex, unsupported APIs")
   expect(alert).toContain("streaming features are limited")
   // The per-agent default is a switch: turning it off writes OMP's own section only.
-  const headroom = await screen.findByRole("switch", { name: "Headroom default for omp" })
-  expect(screen.queryByRole("combobox", { name: "Headroom default for omp" })).toBeNull()
-  fireEvent.click(headroom)
+  const tokenfold = await screen.findByRole("switch", { name: "Tokenfold default for omp" })
+  expect(screen.queryByRole("combobox", { name: "Tokenfold default for omp" })).toBeNull()
+  fireEvent.click(tokenfold)
   await waitFor(() =>
     expect(fetchMock).toHaveBeenCalledWith(
       "/settings",
-      expect.objectContaining({ body: JSON.stringify({ headroomDefault: "off", host: "omp" }) }),
+      expect.objectContaining({ body: JSON.stringify({ tokenfoldDefault: "off", host: "omp" }) }),
     ),
   )
 })
 
-test("shared Headroom default does not promise that OMP sessions or proxy routes are off", async () => {
-  const modes: ModeState = { ...BASE_MODES, headroomDefault: "on", codegraphDefault: "on" }
+test("shared Tokenfold default does not promise that OMP sessions or proxy routes are off", async () => {
+  const modes: ModeState = { ...BASE_MODES, tokenfoldDefault: "on", codegraphDefault: "on" }
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -223,9 +223,9 @@ test("shared Headroom default does not promise that OMP sessions or proxy routes
   render(<ModeBanner modes={modes} onOpen={() => {}} />)
   const banner = screen.getByRole("button")
   expect(banner.textContent).toContain("DEFAULTS")
-  expect(banner.textContent).toContain("headroom:ON")
+  expect(banner.textContent).toContain("tokenfold:ON")
   expect(banner.title).toContain(
-    "OMP Headroom. When enabled, a new OMP session uses a session-only transport",
+    "OMP Tokenfold. When enabled, a new OMP session uses a session-only transport",
   )
   expect(banner.title).toContain(
     "Vertex, unsupported APIs, judgment and discovery or prewarm requests may bypass it",
@@ -236,10 +236,10 @@ test("shared Headroom default does not promise that OMP sessions or proxy routes
     "fetch",
     vi.fn(async () => ({
       ok: true,
-      json: async () => ({ headroom: { present: true }, targets: [] }),
+      json: async () => ({ tokenfold: { present: true }, targets: [] }),
     })),
   )
-  renderHeadroomDrawer({ modes })
+  renderTokenfoldDrawer({ modes })
   expect(screen.getByText("Shared session default")).toBeTruthy()
   const note = screen.getByText(/This is a default, not the current session state/).textContent
   expect(note).toContain("session-only transport")
@@ -311,7 +311,7 @@ test.each([false, true])(
         ok: true,
         json: async () =>
           url.includes("health")
-            ? { headroom: { present: !routed } }
+            ? { tokenfold: { present: !routed } }
             : // OMP is installed either way: the missing switch must come from the no-durable-route rule,
               // not from the agent being absent.
               {
@@ -329,10 +329,10 @@ test.each([false, true])(
       }
     })
     vi.stubGlobal("fetch", fetchMock)
-    renderHeadroomDrawer()
+    renderTokenfoldDrawer()
 
     await screen.findByText("OMP")
-    const route = screen.queryByRole("switch", { name: "Route OMP through headroom" })
+    const route = screen.queryByRole("switch", { name: "Route OMP through tokenfold" })
     if (!routed) {
       // Nothing to switch: a dead control is gone rather than shown disabled.
       expect(route).toBeNull()
@@ -343,7 +343,7 @@ test.each([false, true])(
     fireEvent.click(route as HTMLElement)
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining("/api/headroom/route"),
+        expect.stringContaining("/api/tokenfold/route"),
         expect.objectContaining({ body: JSON.stringify({ name: "omp", on: false }) }),
       ),
     )
@@ -363,7 +363,7 @@ test("with the shared default off, the OMP row explains it instead of leaking th
     vi.fn(async (url: string) => ({
       ok: true,
       json: async () =>
-        String(url).includes("/api/headroom/route")
+        String(url).includes("/api/tokenfold/route")
           ? {
               endpoint: "http://127.0.0.1:8787/",
               port: 8787,
@@ -379,10 +379,10 @@ test("with the shared default off, the OMP row explains it instead of leaking th
                 },
               ],
             }
-          : { headroom: { present: true }, targets: [] },
+          : { tokenfold: { present: true }, targets: [] },
     })),
   )
-  renderHeadroomDrawer({ modes: BASE_MODES })
+  renderTokenfoldDrawer({ modes: BASE_MODES })
   const badge = await screen.findByText("off")
   expect(badge.title).toContain("shared session default is off")
   expect(badge.title).not.toContain("ENOENT")
@@ -401,7 +401,7 @@ function renderOmpRow(modes: ModeState, detail: string) {
     vi.fn(async (url: string) => ({
       ok: true,
       json: async () =>
-        String(url).includes("/api/headroom/route")
+        String(url).includes("/api/tokenfold/route")
           ? {
               endpoint: "http://127.0.0.1:8787/",
               port: 8787,
@@ -417,16 +417,16 @@ function renderOmpRow(modes: ModeState, detail: string) {
                 },
               ],
             }
-          : { headroom: { present: true }, targets: [] },
+          : { tokenfold: { present: true }, targets: [] },
     })),
   )
-  renderHeadroomDrawer({ modes })
+  renderTokenfoldDrawer({ modes })
 }
 
 test("an OMP-only override names itself in both directions", async () => {
   // OMP's own section says on while the shared default says off: the badge is on, and the
   // tooltip credits the override instead of the switch that would change nothing.
-  renderOmpRow({ ...BASE_MODES, hosts: { omp: { headroomDefault: "on" } } }, "not routed")
+  renderOmpRow({ ...BASE_MODES, hosts: { omp: { tokenfoldDefault: "on" } } }, "not routed")
   const onBadge = await screen.findByText("session only")
   expect(onBadge.title).toContain("OMP's own default compresses")
   expect(onBadge.title).not.toContain("The shared session default")
@@ -435,19 +435,19 @@ test("an OMP-only override names itself in both directions", async () => {
 
 test("an OMP-only override that is off does not point at the shared switch", async () => {
   renderOmpRow(
-    { ...BASE_MODES, headroomDefault: "on", hosts: { omp: { headroomDefault: "off" } } },
+    { ...BASE_MODES, tokenfoldDefault: "on", hosts: { omp: { tokenfoldDefault: "off" } } },
     "not routed",
   )
   const offBadge = await screen.findByText("off")
   expect(offBadge.title).toContain("OMP's own default is off")
-  expect(offBadge.title).toContain("tersio modes headroom on --host omp")
-  // The fix must name a control that exists: the per-agent Headroom row, not a missing heading.
+  expect(offBadge.title).toContain("tersio modes tokenfold on --host omp")
+  // The fix must name a control that exists: the per-agent Tokenfold row, not a missing heading.
   expect(offBadge.title).not.toContain("Default for new sessions below")
-  expect(offBadge.title).toContain("Headroom row in Oh My Pi's own drawer")
+  expect(offBadge.title).toContain("Tokenfold row in Oh My Pi's own drawer")
   cleanup()
 })
 
-test("a missing Headroom binary is not reported as session-only compression", async () => {
+test("a missing Tokenfold binary is not reported as session-only compression", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -460,7 +460,7 @@ test("a missing Headroom binary is not reported as session-only compression", as
     vi.fn(async (url: string) => ({
       ok: true,
       json: async () =>
-        String(url).includes("/api/headroom/route")
+        String(url).includes("/api/tokenfold/route")
           ? {
               endpoint: "http://127.0.0.1:8787/",
               port: 8787,
@@ -476,10 +476,10 @@ test("a missing Headroom binary is not reported as session-only compression", as
                 },
               ],
             }
-          : { headroom: { present: false }, targets: [] },
+          : { tokenfold: { present: false }, targets: [] },
     })),
   )
-  renderHeadroomDrawer({ modes: { ...BASE_MODES, headroomDefault: "on" } })
+  renderTokenfoldDrawer({ modes: { ...BASE_MODES, tokenfoldDefault: "on" } })
   // The default is on, but without the binary nothing compresses: the badge must not claim it does.
   expect(await screen.findByText("off")).toBeTruthy()
   expect(screen.queryByText("session only")).toBeNull()
@@ -498,12 +498,12 @@ test("the drawer never invents a proxy port the server did not report", async ()
     vi.fn(async (url: string) => ({
       ok: true,
       json: async () =>
-        String(url).includes("/api/headroom/route")
+        String(url).includes("/api/tokenfold/route")
           ? { endpoint: "http://127.0.0.1:8787/", targets: [] }
-          : { headroom: { present: true }, targets: [] },
+          : { tokenfold: { present: true }, targets: [] },
     })),
   )
-  renderHeadroomDrawer()
+  renderTokenfoldDrawer()
   // The endpoint still shows, but no port is printed: a fallback would be a number nobody measured.
   expect(await screen.findByText("http://127.0.0.1:8787/v1")).toBeTruthy()
   expect(screen.queryByText("8787")).toBeNull()
@@ -518,13 +518,13 @@ test("the OMP row says session only, and the drawer states both proxy ports", as
       disconnect() {}
     },
   )
-  const modes: ModeState = { ...BASE_MODES, headroomDefault: "on", codegraphDefault: "on" }
+  const modes: ModeState = { ...BASE_MODES, tokenfoldDefault: "on", codegraphDefault: "on" }
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => ({
       ok: true,
       json: async () =>
-        String(url).includes("/api/headroom/route")
+        String(url).includes("/api/tokenfold/route")
           ? {
               endpoint: "http://127.0.0.1:8788/",
               port: 8788,
@@ -542,10 +542,10 @@ test("the OMP row says session only, and the drawer states both proxy ports", as
                 },
               ],
             }
-          : { headroom: { present: true }, targets: [] },
+          : { tokenfold: { present: true }, targets: [] },
     })),
   )
-  renderHeadroomDrawer({ modes })
+  renderTokenfoldDrawer({ modes })
   // A durable route is disabled for OMP by design; the row must not read as "compression off".
   const badge = await screen.findByText("session only")
   // The paragraph must not describe a switch OMP does not have.
@@ -576,15 +576,15 @@ test("a gateway policy with the stack down reads fail closed, not compressed", a
     vi.fn(async (url: string) => ({
       ok: true,
       json: async () =>
-        String(url).includes("/api/headroom/route")
+        String(url).includes("/api/tokenfold/route")
           ? {
               litellm: { policy: "gateway", enabled: true, gatewayUp: true, compressorUp: false },
               targets: [],
             }
-          : { headroom: { present: true }, targets: [] },
+          : { tokenfold: { present: true }, targets: [] },
     })),
   )
-  renderHeadroomDrawer()
+  renderTokenfoldDrawer()
   // The policy alone is not the owner: with the compressor down, the guardrail fails closed.
   expect(
     await screen.findByText(/fail closed: the policy is gateway but the stack is not answering/),
@@ -607,17 +607,17 @@ test("a running gateway under the local policy is reported as two owners, not on
     vi.fn(async (url: string) => ({
       ok: true,
       json: async () =>
-        String(url).includes("/api/headroom/route")
+        String(url).includes("/api/tokenfold/route")
           ? {
               endpoint: "http://127.0.0.1:8787/",
               port: 8787,
               litellm: { policy: "local", enabled: true, gatewayUp: true, compressorUp: true },
               targets: [],
             }
-          : { headroom: { present: true }, targets: [] },
+          : { tokenfold: { present: true }, targets: [] },
     })),
   )
-  renderHeadroomDrawer()
+  renderTokenfoldDrawer()
   // `enable` refuses under local, so this state means both compress the same models.
   expect(await screen.findByText(/again by the running guardrail/)).toBeTruthy()
 })

@@ -25,7 +25,7 @@ import {
 } from '../extensions/shared/plugin-settings.ts';
 import {findRepoRoot} from '../extensions/codegraph/shared.ts';
 import {gatewayStatus, litellmGatewaySettings, validateGatewayConfig} from '../extensions/shared/litellm-runtime.ts';
-import {headroomProxyUrl} from '../extensions/shared/headroom-proxy.ts';
+import {tokenfoldProxyUrl} from '../extensions/shared/tokenfold-proxy.ts';
 import type {DetectedHost} from './hosts.ts';
 import {
     detectHosts,
@@ -61,7 +61,7 @@ import {
     piAgentDir,
     pigAgentDir,
     readTextIfExists,
-    resolveHeadroomBinary,
+    resolveTokenfoldBinary,
     resolveHostBinary,
     resolveRtkBinary,
     RTK_RELEASE_API,
@@ -128,11 +128,11 @@ function reportUnused(label: string, detail: string): void {
   console.log(`  —  ${label}: not installed ${detail}`);
 }
 
-const HEADROOM_SENTINEL = 'FATAL checkout failed order=8841';
+const TOKENFOLD_SENTINEL = 'FATAL checkout failed order=8841';
 const LOOPBACK_HOSTS: Record<string, true> = { '127.0.0.1': true, localhost: true, '[::1]': true };
 
 /** BENCHMARK §9's payload: 200 log lines, one FATAL line that compression must keep. */
-function headroomEffectPayload(): string {
+function tokenfoldEffectPayload(): string {
   const lines = Array.from({ length: 200 }, (_, i) => {
     const minute = String(i).padStart(2, '0');
     const req = String(i).padStart(4, '0');
@@ -141,7 +141,7 @@ function headroomEffectPayload(): string {
       `latency_ms=${i % 120} path=/api/v1/items`
     );
   });
-  lines[67] = `2026-11-03T10:01:07Z ${HEADROOM_SENTINEL}`;
+  lines[67] = `2026-11-03T10:01:07Z ${TOKENFOLD_SENTINEL}`;
   const content = `Keep the FATAL line.\n${lines.join('\n')}`;
   return JSON.stringify({ model: 'gpt-4o', messages: [{ role: 'user', content }], config: {} });
 }
@@ -168,14 +168,14 @@ function compressAnswer(body: unknown): CompressAnswer | null {
   return { before, after, messages, transforms };
 }
 
-type HeadroomEffect = { kind: 'ok' | 'fail'; detail: string } | { kind: 'skip'; reason: string };
+type TokenfoldEffect = { kind: 'ok' | 'fail'; detail: string } | { kind: 'skip'; reason: string };
 
 /**
- * Compresses the §9 payload on a loopback headroom proxy. Only a readable answer can fail; anything else skips.
+ * Compresses the §9 payload on a loopback tokenfold proxy. Only a readable answer can fail; anything else skips.
  * The proxy records this call in its own request log, as it does every `/v1/compress`; it has no way to ask for an
- * unrecorded one, so each `tersio doctor` run adds one entry to Headroom's history.
+ * unrecorded one, so each `tersio doctor` run adds one entry to Tokenfold's history.
  */
-async function headroomEffect(proxyUrl: string): Promise<HeadroomEffect> {
+async function tokenfoldEffect(proxyUrl: string): Promise<TokenfoldEffect> {
   let target: URL;
   try {
     target = new URL('/v1/compress', proxyUrl);
@@ -189,7 +189,7 @@ async function headroomEffect(proxyUrl: string): Promise<HeadroomEffect> {
     res = await fetch(target, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: headroomEffectPayload(),
+      body: tokenfoldEffectPayload(),
       signal: AbortSignal.timeout(5000),
     });
   } catch {
@@ -200,9 +200,9 @@ async function headroomEffect(proxyUrl: string): Promise<HeadroomEffect> {
   if (answer === null) return { kind: 'skip', reason: 'answer has no compress fields' };
   const counts = `tokens ${answer.before}->${answer.after}`;
   if (answer.after >= answer.before) return { kind: 'fail', detail: `${counts}, no drop` };
-  // Fewer tokens with no transform named is not compression Headroom claims to have done, so it cannot pass.
+  // Fewer tokens with no transform named is not compression Tokenfold claims to have done, so it cannot pass.
   if (answer.transforms.length === 0) return { kind: 'fail', detail: `${counts}, no transform applied` };
-  if (!JSON.stringify(answer.messages).includes(HEADROOM_SENTINEL))
+  if (!JSON.stringify(answer.messages).includes(TOKENFOLD_SENTINEL))
     return { kind: 'fail', detail: `${counts}, sentinel line lost` };
   const saved = Math.round((1 - answer.after / answer.before) * 100);
   return { kind: 'ok', detail: `${counts} (-${saved}%), sentinel kept` };
@@ -222,8 +222,8 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
 
   // OMP loads the plugin from its plugins dir; pi from its npm dir, per its settings.json.
   const rtkBin = resolveRtkBinary();
-  // Headroom is the user's own opt-in install, so the row only reports it and never installs.
-  const headroomBin = resolveHeadroomBinary();
+  // Tokenfold is the user's own opt-in install, so the row only reports it and never installs.
+  const tokenfoldBin = resolveTokenfoldBinary();
   // OpenCode's own binary, when installed: `~/.opencode/bin` first, then PATH.
   const opencodeBin = resolveHostBinary('opencode', path.join(HOME, '.opencode', 'bin'));
   // One source for the installed plugin path, so the doctor follows a package rename.
@@ -349,8 +349,8 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         },
       )
     : Promise.resolve(null);
-  const headroomVersionProbe: Promise<string | null> = headroomBin
-    ? execP(headroomBin, ['--version'], { timeout: 5000 }).then(
+  const tokenfoldVersionProbe: Promise<string | null> = tokenfoldBin
+    ? execP(tokenfoldBin, ['--version'], { timeout: 5000 }).then(
         (r) => r.stdout.trim() || r.stderr.trim() || null,
         (e) => {
           const err = e as { stdout?: string; stderr?: string };
@@ -378,7 +378,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       rtkMtime,
       rtkVersion,
       ponytailMtime,
-      headroomVersionRaw,
+      tokenfoldVersionRaw,
     ],
     opencodeService,
   ] = await runInteractivePhase('Checking installation', () =>
@@ -398,7 +398,7 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
         probes.rtkMtime,
         rtkVersionProbe,
         probes.ponytailMtime,
-        headroomVersionProbe,
+        tokenfoldVersionProbe,
       ]),
       opencodeServiceProbe,
     ]),
@@ -575,15 +575,15 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
       `${legacyRtk}: Tersio's rtk hook already rewrites bash — run: tersio doctor --fix rtk (or remove the file)`,
       true,
     );
-  // Headroom is the user's own opt-in install; its binary and compression are checked here.
-  const headroomVersion = headroomVersionRaw?.match(/version\s+(\S+)/)?.[1] ?? headroomVersionRaw ?? '';
-  if (headroomBin !== null) {
-    check('Headroom binary', true, headroomVersion);
+  // Tokenfold is the user's own opt-in install; its binary and compression are checked here.
+  const tokenfoldVersion = tokenfoldVersionRaw?.match(/version\s+(\S+)/)?.[1] ?? tokenfoldVersionRaw ?? '';
+  if (tokenfoldBin !== null) {
+    check('Tokenfold binary', true, tokenfoldVersion);
     // No fixer changes a compression result: a failure here is manual, not repairable.
-    const effect = await headroomEffect(headroomProxyUrl());
-    if (effect.kind === 'skip') console.log(`  —  headroom-effect: skipped: ${effect.reason}`);
-    else check('headroom-effect', effect.kind === 'ok', effect.detail, true);
-  } else console.log('  —  Headroom: not installed · optional: pip install "headroom-ai[all]", then /headroom on');
+    const effect = await tokenfoldEffect(tokenfoldProxyUrl());
+    if (effect.kind === 'skip') console.log(`  —  tokenfold-effect: skipped: ${effect.reason}`);
+    else check('tokenfold-effect', effect.kind === 'ok', effect.detail, true);
+  } else console.log('  —  Tokenfold: not installed · optional: pip install "tokenfold-ai[all]", then /tokenfold on');
   // Who compresses a litellm model. Native models are never part of this decision.
   const litellmPolicy = effectiveLitellmCompression();
   // The probe phase already read config.yml, and it guards the profile the same way.
@@ -769,7 +769,7 @@ function fixScope(): FixTarget | null {
 }
 
 function checkFixScope(raw: string): FixTarget {
-  const valid: FixTarget[] = ['extensions', 'registrations', 'rtk', 'ponytail', 'cli', 'service', 'headroom', 'mcp'];
+  const valid: FixTarget[] = ['extensions', 'registrations', 'rtk', 'ponytail', 'cli', 'service', 'tokenfold', 'mcp'];
   if (!valid.includes(raw as FixTarget)) {
     console.error(`[fail] Invalid --fix scope: ${raw}. Valid: ${valid.join(', ')}`);
     process.exit(1);
@@ -883,8 +883,8 @@ async function runDoctorFix(tally: DoctorSummary, scoped: FixTarget | null): Pro
         { value: 'ponytail', label: 'Ponytail package', hint: 'bundled reinstall via tersio dep' },
         { value: 'cli', label: 'CLI update', hint: 'latest tersio + delegated refresh' },
         {
-          value: 'headroom',
-          label: 'Headroom proxy',
+          value: 'tokenfold',
+          label: 'Tokenfold proxy',
           hint: 'reuse a healthy proxy or start one without stopping existing proxies',
         },
         { value: 'mcp', label: 'MCP entry path', hint: 'point an existing Tersio MCP entry at this CLI' },
@@ -963,4 +963,4 @@ function statsIndexLag(): string | null {
 function section(name: string): void {
   console.log(`\n${name}`);
 }
-export { duplicateRtkHook, headroomEffect, runDoctor };
+export { duplicateRtkHook, tokenfoldEffect, runDoctor };

@@ -33,7 +33,7 @@ import {
     readCavemanDefault,
     readCodegraphDefault,
     readComboDefault,
-    readHeadroomDefault,
+    readTokenfoldDefault,
     readPluginSettings,
     readPonytailDefault,
     readPstackDefault,
@@ -101,21 +101,21 @@ async function loadPonytailInstructions(mode: string): Promise<string> {
   return ponytailFallback(mode);
 }
 
-// What a fresh session starts from: a stored per-mode default wins, and with none the Combo preset supplies the three it owns. pstackDefault, headroomDefault and codegraphDefault are independent defaults, so a session that stores any of them still honors them without changing the preset's three modes. A host's own section wins over the shared keys, and a host that stores only a preset gets that preset's three modes rather than a mix of its preset and the shared levels.
+// What a fresh session starts from: a stored per-mode default wins, and with none the Combo preset supplies the three it owns. pstackDefault, tokenfoldDefault and codegraphDefault are independent defaults, so a session that stores any of them still honors them without changing the preset's three modes. A host's own section wins over the shared keys, and a host that stores only a preset gets that preset's three modes rather than a mix of its preset and the shared levels.
 function savedModes(host: HostScope): {
   caveman: string;
   rtk: string;
   ponytail: string;
   pstack: string;
-  headroom: string;
+  tokenfold: string;
   codegraph: string;
 } {
   const settings = readPluginSettings();
   const own = (settings.hosts as Record<string, Record<string, unknown>> | undefined)?.[host] ?? {};
-  // pstack, Headroom and CodeGraph are not part of a preset, so their own defaults apply regardless of the preset.
+  // pstack, Tokenfold and CodeGraph are not part of a preset, so their own defaults apply regardless of the preset.
   const independent = {
     pstack: readPstackDefault(host),
-    headroom: readHeadroomDefault(host),
+    tokenfold: readTokenfoldDefault(host),
     codegraph: readCodegraphDefault(host),
   };
   const presetKeys = ['cavemanDefault', 'rtkDefault', 'ponytailDefault'];
@@ -173,7 +173,7 @@ export default function comboToggleExtension(pi: ExtensionApi): void {
       modes.rtk === 'off' &&
       modes.ponytail === 'off' &&
       modes.pstack === 'off' &&
-      modes.headroom === 'off' &&
+      modes.tokenfold === 'off' &&
       modes.codegraph === 'off'
     )
       return;
@@ -181,7 +181,7 @@ export default function comboToggleExtension(pi: ExtensionApi): void {
     pi.appendEntry?.('rtk-mode', { enabled: modes.rtk === 'on' });
     pi.appendEntry?.('ponytail-mode', { mode: modes.ponytail });
     if (modes.pstack !== 'off') pi.appendEntry?.('pstack-mode', { mode: modes.pstack });
-    if (modes.headroom !== 'off') pi.appendEntry?.('headroom-mode', { mode: modes.headroom });
+    if (modes.tokenfold !== 'off') pi.appendEntry?.('tokenfold-mode', { mode: modes.tokenfold });
     if (modes.codegraph !== 'off') pi.appendEntry?.('codegraph-mode', { mode: modes.codegraph });
     if (preset && modes.caveman === preset.caveman && modes.rtk === preset.rtk && modes.ponytail === preset.ponytail) {
       pi.appendEntry?.('combo-level', { level: combo });
@@ -221,7 +221,7 @@ export default function comboToggleExtension(pi: ExtensionApi): void {
             '/combo balanced — middle, not recommended: caveman=full, rtk=on, ponytail=full\n' +
             '/combo max      — aggressive: caveman=ultra, rtk=on, ponytail=ultra\n' +
             'pstack is not part of a preset. Set it on its own with /pstack on|off\n' +
-            'headroom is not part of a preset either. Set it on its own with /headroom on|off',
+            'tokenfold is not part of a preset either. Set it on its own with /tokenfold on|off',
           'info',
         );
         return;
@@ -306,7 +306,7 @@ export default function comboToggleExtension(pi: ExtensionApi): void {
         shared.rtk === 'off' &&
         shared.ponytail === 'off' &&
         shared.pstack === 'off' &&
-        shared.headroom === 'off'
+        shared.tokenfold === 'off'
       ) {
         setSharedComboModes(savedModes(host));
       }

@@ -116,21 +116,21 @@ test('pi and pig share the same mcpServers shape', () => {
   });
 });
 
-test('a Headroom entry is preserved during installation and removal', () => {
+test('a Tokenfold entry is preserved during installation and removal', () => {
   withHome((home) => {
     const file = path.join(home, '.omp', 'agent', 'mcp.json');
     mkdirSync(path.dirname(file), { recursive: true });
-    const headroom = { command: 'headroom', args: ['mcp'], env: { CUSTOM: '1' } };
-    writeFileSync(file, JSON.stringify({ mcpServers: { headroom }, disabledServers: ['headroom'] }), 'utf8');
+    const tokenfold = { command: 'tokenfold', args: ['mcp'], env: { CUSTOM: '1' } };
+    writeFileSync(file, JSON.stringify({ mcpServers: { tokenfold }, disabledServers: ['tokenfold'] }), 'utf8');
     expect(ensureTersioMcp('omp')).toBe(true);
     let data = JSON.parse(readFileSync(file, 'utf8'));
-    expect(data.mcpServers.headroom).toEqual(headroom);
+    expect(data.mcpServers.tokenfold).toEqual(tokenfold);
     expect(data.mcpServers.tersio).toBeDefined();
-    expect(data.disabledServers).toEqual(['headroom']);
+    expect(data.disabledServers).toEqual(['tokenfold']);
     expect(removeTersioMcp('omp')).toBe(true);
     data = JSON.parse(readFileSync(file, 'utf8'));
-    expect(data.mcpServers.headroom).toEqual(headroom);
-    expect(data.disabledServers).toEqual(['headroom']);
+    expect(data.mcpServers.tokenfold).toEqual(tokenfold);
+    expect(data.disabledServers).toEqual(['tokenfold']);
   });
 });
 
@@ -501,7 +501,7 @@ test('MCP diagnostics understand OpenCode command arrays and ignore unknown file
   });
 });
 
-test('a custom JSONC entry, Headroom entry and disabled state all survive installation', () => {
+test('a custom JSONC entry, Tokenfold entry and disabled state all survive installation', () => {
   withHome((home) => {
     const file = path.join(home, '.config', 'opencode', 'opencode.jsonc');
     mkdirSync(path.dirname(file), { recursive: true });
@@ -514,7 +514,7 @@ test('a custom JSONC entry, Headroom entry and disabled state all survive instal
       '      "command": ["custom", "/custom/output"],',
       '      "enabled": false',
       '    },',
-      '    "headroom": { "type": "local", "command": ["headroom"] },',
+      '    "tokenfold": { "type": "local", "command": ["tokenfold"] },',
       '    "other": { "type": "local", "command": ["other"] }',
       '  }',
       '}',
@@ -529,7 +529,7 @@ test('a custom JSONC entry, Headroom entry and disabled state all survive instal
       mcp: Record<string, unknown>;
     };
     expect(data.mcp.tersio).toEqual({ type: 'local', command: ['custom', '/custom/output'], enabled: false });
-    expect(data.mcp.headroom).toEqual({ type: 'local', command: ['headroom'] });
+    expect(data.mcp.tokenfold).toEqual({ type: 'local', command: ['tokenfold'] });
     expect(data.mcp.other).toEqual({ type: 'local', command: ['other'] });
   });
 });
@@ -594,7 +594,7 @@ test('OpenCode MCP honors XDG_CONFIG_HOME without touching the default config', 
     const dir = path.join(root, 'opencode');
     mkdirSync(dir, { recursive: true });
     const legacy = path.join(dir, 'config.json');
-    writeFileSync(legacy, JSON.stringify({ mcp: { headroom: { type: 'local', command: ['headroom'] } } }), 'utf8');
+    writeFileSync(legacy, JSON.stringify({ mcp: { tokenfold: { type: 'local', command: ['tokenfold'] } } }), 'utf8');
     const json = path.join(dir, 'opencode.json');
     expect(tersioMcpConfigured('opencode')).toBe(false);
     expect(ensureTersioMcp('opencode')).toBe(true);
@@ -617,7 +617,7 @@ test('OpenCode MCP honors XDG_CONFIG_HOME without touching the default config', 
     expect(tersioMcpMissingPath('opencode')).toBeNull();
     expect(tersioMcpFile('opencode')).toBe(jsonc);
     expect(removeTersioMcp('opencode')).toBe(true);
-    expect(JSON.parse(readFileSync(legacy, 'utf8')).mcp.headroom.command).toEqual(['headroom']);
+    expect(JSON.parse(readFileSync(legacy, 'utf8')).mcp.tokenfold.command).toEqual(['tokenfold']);
     expect(readFileSync(fallback, 'utf8')).toBe(before);
   });
 });
@@ -876,15 +876,15 @@ test('invalid OpenCode MCP sections and unterminated comments are not overwritte
   });
 });
 
-test('OpenCode keeps a JSONC-only Tersio registration and both unrelated Headroom entries', () => {
+test('OpenCode keeps a JSONC-only Tersio registration and both unrelated Tokenfold entries', () => {
   withHome((home) => {
     const dir = path.join(home, '.config', 'opencode');
     mkdirSync(dir, { recursive: true });
     const json = path.join(dir, 'opencode.json');
     const jsonc = path.join(dir, 'opencode.jsonc');
-    const first = JSON.stringify({ mcp: { headroom: { type: 'local', command: ['headroom-json'] } } });
+    const first = JSON.stringify({ mcp: { tokenfold: { type: 'local', command: ['tokenfold-json'] } } });
     const second =
-      '{\n  // keep this comment\n  "mcp": {\n    "tersio": {"type":"local","command":["custom"]},\n    "headroom": {"type":"local","command":["headroom-jsonc"]}\n  }\n}\n';
+      '{\n  // keep this comment\n  "mcp": {\n    "tersio": {"type":"local","command":["custom"]},\n    "tokenfold": {"type":"local","command":["tokenfold-jsonc"]}\n  }\n}\n';
     writeFileSync(json, first, 'utf8');
     writeFileSync(jsonc, second, 'utf8');
     expect(tersioMcpConfigured('opencode')).toBe(true);
@@ -895,9 +895,9 @@ test('OpenCode keeps a JSONC-only Tersio registration and both unrelated Headroo
     expect(readFileSync(json, 'utf8')).toBe(first);
     const after = readFileSync(jsonc, 'utf8');
     expect(after).toContain('// keep this comment');
-    expect(JSON.parse(after.replace(/^\s*\/\/.*$/gm, '')).mcp.headroom).toEqual({
+    expect(JSON.parse(after.replace(/^\s*\/\/.*$/gm, '')).mcp.tokenfold).toEqual({
       type: 'local',
-      command: ['headroom-jsonc'],
+      command: ['tokenfold-jsonc'],
     });
     expect(tersioMcpConfigured('opencode')).toBe(false);
   });

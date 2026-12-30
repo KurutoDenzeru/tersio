@@ -12,7 +12,7 @@ interface TersioSettings {
   comboDefault?: string;
   cavemanDefault?: string;
   rtkDefault?: string | boolean;
-  headroomDefault?: string;
+  tokenfoldDefault?: string;
   ponytailDefault?: string;
   pstackDefault?: string;
   codegraphDefault?: string;
@@ -45,7 +45,7 @@ interface ModeContext {
   caveman?: Record<string, string>;
   ponytail?: Record<string, string>;
   pstack?: string;
-  headroom?: string;
+  tokenfold?: string;
   codegraph?: string;
 }
 
@@ -74,19 +74,19 @@ function modeWord(value: string | boolean | undefined): string {
 function comboLine(settings: TersioSettings): string {
   const caveman = modeWord(settings.cavemanDefault);
   const rtk = modeWord(settings.rtkDefault);
-  const headroom = modeWord(settings.headroomDefault);
+  const tokenfold = modeWord(settings.tokenfoldDefault);
   const ponytail = modeWord(settings.ponytailDefault);
   const pstack = modeWord(settings.pstackDefault);
   const codegraph = modeWord(settings.codegraphDefault);
   const allOff =
-    caveman === 'OFF' && rtk === 'OFF' && headroom === 'OFF' && ponytail === 'OFF' && pstack === 'OFF' && codegraph === 'OFF';
+    caveman === 'OFF' && rtk === 'OFF' && tokenfold === 'OFF' && ponytail === 'OFF' && pstack === 'OFF' && codegraph === 'OFF';
   if (allOff) return '';
   const level = String(settings.comboDefault || 'off');
   return [
     '🧩 ' + level.toUpperCase(),
     '🪨 caveman:' + caveman,
     '🗜️ rtk:' + rtk,
-    '🍃 headroom:' + headroom,
+    '🍃 tokenfold:' + tokenfold,
     '🧠 ponytail:' + ponytail,
     '🥔 pstack:' + pstack,
     '🕸️ codegraph:' + codegraph,
@@ -161,13 +161,13 @@ function modeBlocks(settings: TersioSettings, context: ModeContext, routed: bool
   const ponytail = String(settings.ponytailDefault || 'off');
   if (ponytail !== 'off' && context.ponytail?.[ponytail]) blocks.push(context.ponytail[ponytail]);
   if (String(settings.pstackDefault || 'off') === 'on' && context.pstack) blocks.push(context.pstack);
-  const headroom = String(settings.headroomDefault || 'off');
-  if (headroom !== 'off') {
+  const tokenfold = String(settings.tokenfoldDefault || 'off');
+  if (tokenfold !== 'off') {
     // The recovery rule names the MCP tool, so it is honest only while Claude is routed.
-    if (routed && context.headroom) blocks.push(context.headroom);
+    if (routed && context.tokenfold) blocks.push(context.tokenfold);
     else
       blocks.push(
-        '🍃 HEADROOM MODE REQUESTED — Claude Code is not routed through Headroom. Turn it on from the Tersio dashboard or run `tersio install --host claude`.',
+        '🍃 TOKENFOLD MODE REQUESTED — Claude Code is not routed through Tokenfold. Turn it on from the Tersio dashboard or run `tersio install --host claude`.',
       );
   }
   if (String(settings.codegraphDefault || 'off') === 'on' && context.codegraph) blocks.push(context.codegraph);
@@ -180,7 +180,7 @@ function activeModes(settings: TersioSettings): string[] {
   if (String(settings.cavemanDefault || 'off') !== 'off') active.push('caveman');
   if (String(settings.ponytailDefault || 'off') !== 'off') active.push('ponytail');
   if (String(settings.pstackDefault || 'off') === 'on') active.push('pstack');
-  if (String(settings.headroomDefault || 'off') !== 'off') active.push('headroom');
+  if (String(settings.tokenfoldDefault || 'off') !== 'off') active.push('tokenfold');
   return active;
 }
 
@@ -188,7 +188,7 @@ const MODE_LABELS: Record<string, string> = {
   caveman: 'Caveman',
   ponytail: 'Ponytail',
   pstack: 'pstack',
-  headroom: 'Headroom',
+  tokenfold: 'Tokenfold',
 };
 
 /** A stop phrase turns modes off in the same persistent store the slash commands use. */

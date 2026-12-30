@@ -42,8 +42,8 @@ function cavemanContext(): Record<string, string> {
 }
 
 /** The heading and recovery rule a compressed result carries; the plugin injects it only when routed. */
-const HEADROOM_CONTEXT =
-  '🍃 HEADROOM MODE ACTIVE — level: on\nTool outputs, file reads, and history may be compressed before reaching you. A compressed result can elide details; treat its elision markers as real. Recover the original by hash with the tersio_headroom MCP tool ({action:"retrieve", hash:"<HASH>"}). If that tool is not available, re-run the source command or re-read the file.';
+const TOKENFOLD_CONTEXT =
+  '🍃 TOKENFOLD MODE ACTIVE — level: on\nTool outputs, file reads, and history may be compressed before reaching you. A compressed result can elide details; treat its elision markers as real. Recover the original by hash with the tersio_tokenfold MCP tool ({action:"retrieve", hash:"<HASH>"}). If that tool is not available, re-run the source command or re-read the file.';
 
 /** The search guidance injected when CodeGraph is on; the MCP tool does the work, so no index watcher is promised. */
 const CODEGRAPH_CONTEXT =
@@ -71,7 +71,7 @@ function claudeModeContext(): Record<string, unknown> {
       ultra: getPonytailInstructions('ultra'),
     },
     pstack,
-    headroom: HEADROOM_CONTEXT,
+    tokenfold: TOKENFOLD_CONTEXT,
     codegraph: CODEGRAPH_CONTEXT,
   };
 }
@@ -150,7 +150,7 @@ export function claudeLocalPluginFiles(): Record<string, string> {
     [`${CLAUDE_PLUGIN_NAME}/commands/rtk.md`]: readPackaged('commands/rtk.md'),
     [`${CLAUDE_PLUGIN_NAME}/commands/pstack.md`]: readPackaged('commands/pstack.md'),
     [`${CLAUDE_PLUGIN_NAME}/commands/ponytail.md`]: readPackaged('commands/ponytail.md'),
-    [`${CLAUDE_PLUGIN_NAME}/commands/headroom.md`]: readPackaged('commands/headroom.md'),
+    [`${CLAUDE_PLUGIN_NAME}/commands/tokenfold.md`]: readPackaged('commands/tokenfold.md'),
     [`${CLAUDE_PLUGIN_NAME}/commands/help.md`]: readPackaged('commands/help.md'),
     [`${CLAUDE_PLUGIN_NAME}/commands/update.md`]: readPackaged('commands/update.md'),
   };

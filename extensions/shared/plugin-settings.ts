@@ -144,7 +144,7 @@ const PONYTAIL_MODES = new Set(['off', 'lite', 'full', 'ultra']);
 // Opt-in only: no combo preset writes this, so it never reaches a user who did not ask for it.
 const PSTACK_MODES = new Set(['off', 'on']);
 // Same opt-in contract as pstack: the binary is the user's own install, the mode only tracks it.
-const HEADROOM_MODES = new Set(['off', 'on']);
+const TOKENFOLD_MODES = new Set(['off', 'on']);
 
 function readStringDefault(key: string, valid: Set<string>, host?: HostScope | null): string {
   // A host's own section wins, so one agent can run lite while another runs balanced.
@@ -184,8 +184,8 @@ export function readPstackDefault(host?: HostScope | null): string {
   return readStringDefault('pstackDefault', PSTACK_MODES, host);
 }
 
-export function readHeadroomDefault(host?: HostScope | null): string {
-  return readStringDefault('headroomDefault', HEADROOM_MODES, host);
+export function readTokenfoldDefault(host?: HostScope | null): string {
+  return readStringDefault('tokenfoldDefault', TOKENFOLD_MODES, host);
 }
 
 function readChoice<T extends string>(key: string, valid: readonly T[], fallback: T, host?: HostScope | null): T {
@@ -359,14 +359,14 @@ export interface SavedModeState {
   rtk: string;
   ponytail: string;
   pstack: string;
-  headroom: string;
+  tokenfold: string;
 }
 
 /**
- * A session change becomes the next session's default. OMP's Headroom override changes only
+ * A session change becomes the next session's default. OMP's Tokenfold override changes only
  * when explicitly requested, without changing the shared default for other hosts.
  */
-export function saveModeState(host: HostScope, state: SavedModeState, writeHeadroom = false): boolean {
+export function saveModeState(host: HostScope, state: SavedModeState, writeTokenfold = false): boolean {
   try {
     changeSettings((stored) => {
       const patch: Record<string, unknown> = {
@@ -375,10 +375,10 @@ export function saveModeState(host: HostScope, state: SavedModeState, writeHeadr
         ponytailDefault: state.ponytail,
         pstackDefault: state.pstack,
       };
-      if (host !== 'omp') patch.headroomDefault = state.headroom;
+      if (host !== 'omp') patch.tokenfoldDefault = state.tokenfold;
       // `custom` is derived from the three modes; storing it would make the preset reader fall back to off.
       if (state.level !== 'custom') patch.comboDefault = state.level;
-      const hostPatch = host === 'omp' && writeHeadroom ? { ...patch, headroomDefault: state.headroom } : patch;
+      const hostPatch = host === 'omp' && writeTokenfold ? { ...patch, tokenfoldDefault: state.tokenfold } : patch;
       return {
         ...stored,
         ...patch,

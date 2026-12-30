@@ -375,9 +375,9 @@ function readModes(store: Store, section: Store): ModeSnapshot {
     rtk: setting(store, section, 'rtkDefault') === true,
     ponytail: String(setting(store, section, 'ponytailDefault') ?? 'off'),
     pstack: (setting(store, section, 'pstackDefault') as string | boolean) ?? 'off',
-    // dsh is a native route host: the installer points the provider at Headroom's proxy, so the stored
+    // dsh is a native route host: the installer points the provider at Tokenfold's proxy, so the stored
     // default is the truth and the bar reports it instead of promising a mode the host cannot honour.
-    headroom: setting(store, section, 'headroomDefault') === 'on' ? 'on' : 'off',
+    tokenfold: setting(store, section, 'tokenfoldDefault') === 'on' ? 'on' : 'off',
     // DSH mounts the CodeGraph search through its MCP bundle, so the stored default is what it reports.
     codegraph: readCodegraphDefault('dsh'),
   };
@@ -406,9 +406,9 @@ function statusLine(store: Store, section: Store): string {
   const modes = readModes(store, section);
   const pstack = modes.pstack === true || modes.pstack === 'on' ? 'on' : 'off';
   const level = statusLevel(modes);
-  if (level === 'off' && pstack === 'off' && modes.headroom === 'off') return '🧩 OFF';
+  if (level === 'off' && pstack === 'off' && modes.tokenfold === 'off') return '🧩 OFF';
   const label = level === 'off' || level === 'custom' ? 'CUSTOM' : level.toUpperCase();
-  return `🧩 ${label} | ${MODE_GLYPHS.caveman} caveman:${modeValue(modes.caveman)} | ${MODE_GLYPHS.rtk} rtk:${modeValue(modes.rtk)} | ${MODE_GLYPHS.headroom} headroom:${modeValue(modes.headroom)} | ${MODE_GLYPHS.ponytail} ponytail:${modeValue(modes.ponytail)} | ${MODE_GLYPHS.pstack} pstack:${modeValue(pstack)} | ${MODE_GLYPHS.codegraph} codegraph:${modeValue(modes.codegraph)}`;
+  return `🧩 ${label} | ${MODE_GLYPHS.caveman} caveman:${modeValue(modes.caveman)} | ${MODE_GLYPHS.rtk} rtk:${modeValue(modes.rtk)} | ${MODE_GLYPHS.tokenfold} tokenfold:${modeValue(modes.tokenfold)} | ${MODE_GLYPHS.ponytail} ponytail:${modeValue(modes.ponytail)} | ${MODE_GLYPHS.pstack} pstack:${modeValue(pstack)} | ${MODE_GLYPHS.codegraph} codegraph:${modeValue(modes.codegraph)}`;
 }
 
 /** One payload for the bar: the rendered line, the preset level, and each mode's value. */
@@ -425,7 +425,7 @@ const SWITCHABLE: Record<string, readonly string[]> = {
   rtk: ['off', 'on'],
   ponytail: ['off', 'lite', 'full', 'ultra'],
   pstack: ['off', 'on'],
-  headroom: ['off', 'on'],
+  tokenfold: ['off', 'on'],
   codegraph: ['off', 'on'],
 };
 
