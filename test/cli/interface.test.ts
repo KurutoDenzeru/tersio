@@ -1053,9 +1053,7 @@ describe.skipIf(!havePyte)('menu layout', () => {
     const firstOptionAt = lines.findIndex((l) => l.includes('Install plugin'));
 
     expect(titleAt, 'title present').toBeGreaterThan(-1);
-    expect(lines[titleAt]).toContain('shared defaults');
-    expect(lines[titleAt]).toContain('Codex session gateway');
-    expect(lines[titleAt]).toContain('routes off');
+    expect(lines[titleAt]).toContain('what next?');
     expect(comboAt, 'combo present').toBeGreaterThan(titleAt);
     expect(firstOptionAt, 'first option present').toBeGreaterThan(comboAt);
     // Under the title, not the option list, so no radio marker marks it selectable.

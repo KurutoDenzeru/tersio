@@ -1,7 +1,6 @@
 // Shared helpers for the installer and AI add-ons updater. Node built-ins only — must stay dependency-free.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import {
   accessSync,
   closeSync,
@@ -370,7 +369,7 @@ export function resolveTokenfoldBinary(managedDir: string | null = null): string
   if (pinned) return existsSync(pinned) && !statSync(pinned).isDirectory() ? pinned : null;
   const bundles = path.join(tersioHome(), 'tokenfold', 'bundles');
   try {
-    for (const name of readdirSync(bundles).toSorted().reverse()) {
+    for (const name of readdirSync(bundles).toSorted().toReversed()) {
       const bin = path.join(bundles, name, process.platform === 'win32' ? 'tokenfold.exe' : 'tokenfold');
       if (existsSync(bin)) return bin;
     }

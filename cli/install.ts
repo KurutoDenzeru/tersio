@@ -41,7 +41,6 @@ import {
 } from './common.ts';
 import {
     askInteractiveChoice,
-    askInteractiveMultiSelect,
     askInteractiveConfirm,
     closeRL,
     execNetwork,

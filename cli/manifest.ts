@@ -1,7 +1,7 @@
 // Single list of install writes, shared by installer, doctor, and tests.
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { findPackageRoot, readTextIfExists } from '../extensions/shared/utils.ts';
 import type { WriteOptions } from './common.ts';

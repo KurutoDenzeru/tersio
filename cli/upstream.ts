@@ -15,7 +15,6 @@ import {CLAUDE_PLUGIN_FILES, claudePackagedPluginDir} from '../extensions/shared
 import {cacheDelete, cacheGet, cacheKeys, cachePut, cacheStamp} from '../extensions/shared/cache-store.ts';
 import {readRetentionDays} from '../extensions/shared/plugin-settings.ts';
 import {
-    EXT_DIR,
     PI_PONYTAIL_FILES,
     PONYTAIL_BUNDLE_FILES,
     PONYTAIL_DIR,
@@ -430,18 +429,6 @@ async function dateOf(repo: string, ref: string): Promise<number | null> {
 }
 
 /** The newest commit under a path: the candidate for a commit pin. */
-async function newestCommitUnder(repo: string, under: string): Promise<string | null> {
-  try {
-    const token = githubToken();
-    const json = await fetchJson<Array<{ sha?: string }>>(
-      `${GH}/repos/${repo}/commits?path=${encodeURIComponent(under)}&per_page=1`,
-      token ? { headers: { Authorization: `Bearer ${token}` } } : {},
-    );
-    return json[0]?.sha ?? null;
-  } catch {
-    return null;
-  }
-}
 
 /** The head of an upstream file, so a review reads what moved. */
 async function previewOf(repo: string, ref: string, file: string): Promise<Preview | null> {

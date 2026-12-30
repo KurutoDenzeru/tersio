@@ -180,7 +180,7 @@ let lock: Promise<unknown> = Promise.resolve();
 /** One proxy start at a time: two sessions starting together must not spawn two proxies. */
 export async function withTokenfoldRuntimeLock<T>(work: () => Promise<T>): Promise<T | undefined> {
   const previous = lock;
-  let release: () => void = () => {};
+  let release!: () => void;
   lock = new Promise<void>((resolve) => {
     release = resolve;
   });

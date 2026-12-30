@@ -1,5 +1,5 @@
 // The Claude Code plugin Tersio writes into a local marketplace, and the files it must carry.
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findPackageRoot } from './utils.ts';
 import { tersioMcpLaunch } from './mcp-config.ts';

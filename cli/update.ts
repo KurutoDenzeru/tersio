@@ -660,18 +660,21 @@ export async function updateSelectedBinaries(names: readonly string[]): Promise<
   return ok;
 }
 
+/** True when a local version is behind the newest release. */
+function isStale(now: string | null, next: string | null): boolean {
+  return Boolean(now && next && newerThan(next, now));
+}
+
 /** Current and newest version per binary, so the interactive picker can show what is stale. */
 export async function binaryUpdateStatus(): Promise<Array<{ name: string; current: string | null; latest: string | null; stale: boolean }>> {
   const release = await latestRelease();
   const plan = await probeUpdatePlan(release);
-  const stale = (now: string | null, next: string | null): boolean =>
-    Boolean(now && next && newerThan(next, now));
   return [
-    { name: 'tokenfold', current: plan.tokenfold[0], latest: plan.tokenfold[1], stale: stale(plan.tokenfold[0], plan.tokenfold[1]) },
-    { name: 'codegraph', current: plan.codegraph[0], latest: plan.codegraph[1], stale: stale(plan.codegraph[0], plan.codegraph[1]) },
-    { name: 'rtk', current: plan.rtk[0], latest: plan.rtk[1], stale: stale(plan.rtk[0], plan.rtk[1]) },
+    { name: 'tokenfold', current: plan.tokenfold[0], latest: plan.tokenfold[1], stale: isStale(plan.tokenfold[0], plan.tokenfold[1]) },
+    { name: 'codegraph', current: plan.codegraph[0], latest: plan.codegraph[1], stale: isStale(plan.codegraph[0], plan.codegraph[1]) },
+    { name: 'rtk', current: plan.rtk[0], latest: plan.rtk[1], stale: isStale(plan.rtk[0], plan.rtk[1]) },
     { name: 'caveman', current: plan.ruleLocal ? plan.rule?.tag ?? CAVEMAN_PIN : null, latest: plan.rule?.tag ?? null, stale: Boolean(plan.ruleLocal && plan.rule && plan.ruleLocal !== plan.rule.hashes) },
-    { name: 'ponytail', current: plan.ponytail, latest: plan.ponytailLatest ?? plan.ponytail, stale: !plan.ponytail || stale(plan.ponytail, plan.ponytailLatest) },
+    { name: 'ponytail', current: plan.ponytail, latest: plan.ponytailLatest ?? plan.ponytail, stale: !plan.ponytail || isStale(plan.ponytail, plan.ponytailLatest) },
   ];
 }
 

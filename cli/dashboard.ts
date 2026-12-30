@@ -75,7 +75,6 @@ import {
     resolveTokenfoldBinary,
     resolveHostBinary,
     resolveRtkBinary,
-    ruleBodyProblem,
     tersioHome,
     withResolvers,
 } from '../extensions/shared/utils.ts';

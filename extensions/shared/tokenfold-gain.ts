@@ -177,7 +177,7 @@ function resolveTokenfoldBinarySync(): string | null {
   const home = process.env.TERSIO_HOME ?? path.join(os.homedir(), '.tersio');
   const root = path.join(home, 'tokenfold', 'bundles');
   try {
-    for (const name of readdirSync(root).toSorted().reverse()) {
+    for (const name of readdirSync(root).toSorted().toReversed()) {
       const bin = path.join(root, name, process.platform === 'win32' ? 'tokenfold.exe' : 'tokenfold');
       if (existsSync(bin)) return bin;
     }

@@ -24,7 +24,7 @@ export const TOKENFOLD_INSTRUCTION =
   'Tool output may arrive compressed by Tokenfold. Compressed items carry a marker; call the tokenfold retrieve tool when a detail is missing.';
 
 function resolveMode(entries: ReturnType<typeof sessionEntries> | null | undefined, fallback: string = DEFAULT_MODE): string {
-  for (const entry of [...(entries ?? [])].reverse()) {
+  for (const entry of [...(entries ?? [])].toReversed()) {
     if (entry.type === 'custom' && entry.customType === 'tokenfold-mode') {
       const mode = normalizeMode('tokenfold', (entry.data as { mode?: unknown } | undefined)?.mode);
       if (mode) return mode;
@@ -33,14 +33,9 @@ function resolveMode(entries: ReturnType<typeof sessionEntries> | null | undefin
   return normalizeMode('tokenfold', fallback) || DEFAULT_MODE;
 }
 
-function isOffCommand(text: unknown): boolean {
-  return /^\s*\/tokenfold\s+off\b/i.test(String(text ?? ''));
-}
-
 export default async function tokenfoldSessionExtension(pi: ExtensionApi): Promise<void> {
   const host = hostIdOf(pi);
   let currentMode = DEFAULT_MODE;
-  let sessionContext: ExtensionCtx | undefined;
 
   setExtensionLabel(pi, 'Tokenfold session toggle');
 
@@ -63,7 +58,6 @@ export default async function tokenfoldSessionExtension(pi: ExtensionApi): Promi
   pi.registerCommand?.('tokenfold', {
     description: 'Toggle the tokenfold token-saver mode for this session',
     handler: async (args, ctx) => {
-      sessionContext = ctx;
       const arg = String(args || '').trim().toLowerCase();
       if (!arg || arg === 'status') {
         const route = readTokenfoldRoute(host);
@@ -113,7 +107,6 @@ export default async function tokenfoldSessionExtension(pi: ExtensionApi): Promi
   }
 
   pi.on?.('session_start', async (_event: unknown, ctx?: ExtensionCtx) => {
-    sessionContext = ctx;
     reconcileSharedComboEntries(sessionEntries(ctx));
     currentMode = resolveMode(sessionEntries(ctx), readTokenfoldDefault(host));
     if (currentMode === 'on') await startIfOn(ctx);
@@ -123,7 +116,7 @@ export default async function tokenfoldSessionExtension(pi: ExtensionApi): Promi
     // The proxy is shared by every session, so a shutdown leaves it running.
   });
 
-  pi.on?.<SystemPromptEvent>('before_agent_start', async (event: SystemPromptEvent | undefined, ctx?: ExtensionCtx) => {
+  pi.on?.<SystemPromptEvent>('before_agent_start', async (event: SystemPromptEvent | undefined) => {
     if (!event || currentMode !== 'on') return;
     if (systemPromptIncludes(event.systemPrompt, TOKENFOLD_INSTRUCTION)) return;
     return injectPromptText(pi, event, { text: TOKENFOLD_INSTRUCTION, sectionTag: 'tokenfold' });

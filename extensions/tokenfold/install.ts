@@ -59,6 +59,18 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
+/** The numeric version parts of a bundle folder name. */
+function bundleVersionParts(dir: string): number[] {
+  return (
+    path
+      .basename(dir)
+      .split('-')
+      .pop()
+      ?.split('.')
+      .map((part) => Number(part) || 0) ?? []
+  );
+}
+
 /** Every installed bundle, newest version first. A bundle without both binaries is ignored. */
 export async function installedTokenfoldBundles(): Promise<string[]> {
   const root = tokenfoldBundleRoot();
@@ -74,16 +86,9 @@ export async function installedTokenfoldBundles(): Promise<string[]> {
     if (!(await exists(path.join(dir, BINARY_NAME))) || !(await exists(path.join(dir, PROXY_NAME)))) continue;
     found.push(dir);
   }
-  const versionOf = (dir: string): number[] =>
-    path
-      .basename(dir)
-      .split('-')
-      .pop()
-      ?.split('.')
-      .map((part) => Number(part) || 0) ?? [];
   return found.toSorted((a, b) => {
-    const left = versionOf(a);
-    const right = versionOf(b);
+    const left = bundleVersionParts(a);
+    const right = bundleVersionParts(b);
     for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
       const diff = (right[i] ?? 0) - (left[i] ?? 0);
       if (diff !== 0) return diff;
