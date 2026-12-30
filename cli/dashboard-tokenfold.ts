@@ -20,7 +20,7 @@ import {
     routedTokenfoldUpstreams,
     type RoutedUpstreams,
 } from '../extensions/shared/tokenfold-routes.ts';
-import {liveTokenfoldUpstreams, tersioBridgeOn} from '../extensions/shared/tokenfold-runtime.ts';
+import {liveTokenfoldUpstreams, tersioBridgeOn, tokenfoldRuntimeUp} from '../extensions/shared/tokenfold-runtime.ts';
 import {readTokenfoldReport} from '../extensions/shared/agent-stats.ts';
 import {detectHosts} from './hosts.ts';
 import {codexPresent, resolveTokenfoldBinary, resolveHostBinary} from '../extensions/shared/utils.ts';
@@ -86,8 +86,8 @@ export async function handleTokenfoldRoutes(
   // Every Tersio agent, with the one fact a reader needs: does its traffic reach the proxy.
   if (req.url === '/api/tokenfold/route' && req.method === 'GET') {
     const bin = resolveTokenfoldBinary();
-    // The page reads this on open: bring the proxy up so the status reflects a running transport.
-    if (bin && !(await import('../extensions/shared/tokenfold-runtime.ts')).tokenfoldRuntimeUp()) {
+    const proxyUp = await tokenfoldRuntimeUp();
+    if (bin !== null && !proxyUp) {
       try {
         let upstreams = routedTokenfoldUpstreams().upstreams;
         if (Object.keys(upstreams).length === 0) {
