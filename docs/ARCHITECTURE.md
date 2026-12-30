@@ -11,7 +11,7 @@ Three kinds of switch:
 
 - **A voice switch** changes how a reply reads. Caveman does this.
 - **A size switch** changes how much code changes. Ponytail does this.
-- **A tool switch** changes what the agent reads or runs. RTK, CodeGraph, Headroom, and pstack do
+- **A tool switch** changes what the agent reads or runs. RTK, CodeGraph, Tokenfold, and pstack do
   this in different ways.
 
 Every switch is optional. With every switch off, the agent runs as it would without Tersio.
@@ -69,7 +69,7 @@ Both paths add the same text. They differ in when the cost is paid. A saved defa
 from the start. A slash command arrives after the context has grown.
 
 The status line shows what is on. Every mode command, and every session start, prints a line like
-`🧩 Combo | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 headroom:OFF | 🧠 ponytail:LITE | 🥔 pstack:OFF | 🕸️ codegraph:ON`.
+`🧩 Combo | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 tokenfold:OFF | 🧠 ponytail:LITE | 🥔 pstack:OFF | 🕸️ codegraph:ON`.
 
 ## Caveman
 
@@ -173,23 +173,24 @@ flowchart LR
 - **Sync modes:** `live` watches files, a timer checks on a clock, `manual` waits for you.
 - **The heavy work stays out of the agent.** A helper program owns the map and the file watching.
 
-## Headroom
+## Tokenfold
 
-Headroom is a separate tool that compresses what the agent sends: tool output, logs, file reads, and
-history. It sits as a proxy between the agent and the model provider.
+Tokenfold compresses what the agent sends: tool output, logs, file reads, and JSON. Tersio bundles it:
+one native archive per platform, downloaded once, checksum-verified, and run as a loopback proxy.
 
 ```mermaid
 flowchart LR
-  A["agent"] --> P["Headroom proxy"]
+  A["agent"] --> P["Tokenfold proxy"]
   P -->|"compressed request"| M["model provider"]
   M --> P
   P --> A
 ```
 
-- **Tersio flips the switch.** It writes the setup through Headroom's own commands.
-- **Headroom owns the proxy.** It owns the settings and the undo.
-- **A compressed item leaves a marker.** Tersio can fetch the original through MCP.
-- **Compression is best effort.** Some traffic skips the proxy, so a green switch is not proof.
+- **Tersio bundles it.** One native archive per platform, pinned to a version, downloaded on first use.
+- **Tersio owns the route.** It records the endpoint each host had, points the host at the proxy, and puts it back on off.
+- **One proxy per machine.** It listens on `127.0.0.1:8787` and forwards to the host's own provider.
+- **No Python runtime.** The proxy and CLI are Rust binaries; the optional Select v3 worker is not used.
+- **A compressed item leaves a marker.** Tersio can fetch the original through its retrieval path.
 - **Measured from the proxy record,** not from the switch.
 
 ## Trim-2
@@ -223,7 +224,7 @@ flowchart LR
 - `lite` = Caveman lite, Ponytail lite, RTK on.
 - `balanced` = Caveman full, Ponytail full, RTK on.
 - `max` = Caveman ultra, Ponytail ultra, RTK on.
-- pstack, Headroom, and CodeGraph are not part of a preset. They stay where you set them.
+- pstack, Tokenfold, and CodeGraph are not part of a preset. They stay where you set them.
 
 A stored per-mode default beats the preset. That is why a benchmark arm removes the stored keys so
 the preset applies.
@@ -239,7 +240,7 @@ Mode switches live on their own commands. Bare `/tersio` prints status.
 | `/rtk on\|off\|status` | RTK shell output. |
 | `/ponytail <level>\|off\|status` | Ponytail code levels. |
 | `/pstack on\|off\|status` | pstack rigor mode. |
-| `/headroom on\|off\|status` | Headroom compression. |
+| `/tokenfold on\|off\|status` | Tokenfold compression. |
 | `/codegraph on\|off\|status` | CodeGraph code map. |
 | `/tersio status [on\|off\|toggle]` | Show or hide the status line. |
 | `/tersio update <rtk\|caveman\|all>` | Update add-ons. |
@@ -315,7 +316,7 @@ flowchart LR
 
 - **The plugin runs only while the agent runs.** There is no background service.
 - **Prompt blocks append.** A mode replaces its own block; it cannot rewrite another mode's text.
-- **Headroom compression is best effort.** Some traffic skips the proxy.
+- **Tokenfold compression is best effort.** Some traffic skips the proxy.
 - **CodeGraph covers the languages its upstream package reads.** Tersio adds no language rules.
 - **A mode's cost is paid on every turn.** A saved default is in the prompt from turn one, so the
   session total grows even when the replies get shorter.

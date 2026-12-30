@@ -1,10 +1,10 @@
-# Tersio benchmark: 🧩 Combo + 🍃 Headroom + 🥔 pstack
+# Tersio benchmark: 🧩 Combo + 🍃 Tokenfold + 🥔 pstack
 
-Protocol: [BENCHMARK.md](./BENCHMARK.md). Stack: Combo plus Headroom `on` and pstack `on`.
+Protocol: [BENCHMARK.md](./BENCHMARK.md). Stack: Combo plus Tokenfold `on` and pstack `on`.
 
 - Agent: omp 19.9.0
 - Model: `fireworks-nexus/deepseek-v4.1-flash-1214-flex`, thinking effort `max`, temperature not reported by the harness
-- Mode or stack: Combo `lite`, `balanced`, `max`, each with Headroom `on` and pstack `on`
+- Mode or stack: Combo `lite`, `balanced`, `max`, each with Tokenfold `on` and pstack `on`
 - CodeGraph index: bundle 1.6.7, sync mode `manual`, built from the fixture commit
 - Tersio: 2.25.31
 - Repository and commit: `tersio` at `f40ff12`, fixture commit `a6b1017`

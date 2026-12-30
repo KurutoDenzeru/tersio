@@ -16,7 +16,7 @@ The scratch home removes the live per-mode keys and sets `comboDefault`, plus th
 
 ## Prose
 
-CodeGraph writes no prompt text and Headroom is a transport layer, so these rows are the Combo preset rows.
+CodeGraph writes no prompt text and Tokenfold is a transport layer, so these rows are the Combo preset rows.
 
 | Case | Reply median | Δ Tokens | Δ% | Total median | Δ Net | Quality |
 |---|---:|---:|---:|---:|---:|---:|

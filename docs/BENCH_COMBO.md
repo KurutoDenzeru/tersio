@@ -9,7 +9,7 @@ Protocol: [BENCHMARK.md](./BENCHMARK.md).
 - Runs (N), date: prose 5 runs per prompt (15 per case); agentic 3 per case, 2026-12-30
 - Sessions: one process per run, the fixture reset before each agentic run
 - Path: saved default, written per condition into a scratch `TERSIO_HOME`
-- Stack: Combo `lite`, `balanced`, and `max`. Caveman, RTK, and Ponytail only. pstack, Headroom, and CodeGraph are off.
+- Stack: Combo `lite`, `balanced`, and `max`. Caveman, RTK, and Ponytail only. pstack, Tokenfold, and CodeGraph are off.
 
 The scratch home removes the live per-mode keys, because a stored level beats the preset, and sets only
 `comboDefault`. A probe confirmed the Caveman, Ponytail, and RTK blocks land in the system prompt.
