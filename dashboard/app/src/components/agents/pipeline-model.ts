@@ -251,23 +251,23 @@ export function edgePath(
 /** The default view: the prompt band in the center, prompt left, the opt-in extras above, output right, hosts below. */
 export function defaultPositions(installedHosts: ReadonlyArray<string>): Record<string, Box> {
   const HOST_COLUMNS = 3
-  const HOST_ROW_STEP = NODE_H + 80
+  const HOST_ROW_STEP = 152
   const positions: Record<string, Box> = {
-    prompt: { x: 40, y: 264, w: NODE_W, h: NODE_H },
+    prompt: { x: 8, y: 256, w: NODE_W, h: NODE_H },
     // Default Feedback: the three always-on prompt modes, one row.
     caveman: { x: 320, y: 264, w: NODE_W, h: NODE_H },
     rtk: { x: 592, y: 264, w: NODE_W, h: NODE_H },
     ponytail: { x: 864, y: 264, w: NODE_W, h: NODE_H },
     // Optional Feedback: the opt-in extras, one row above the feedback band.
-    tokenfold: { x: 592, y: 56, w: NODE_W, h: NODE_H },
-    codegraph: { x: 864, y: 56, w: NODE_W, h: NODE_H },
-    output: { x: 1136, y: 264, w: NODE_W, h: NODE_H },
+    tokenfold: { x: 320, y: 112, w: NODE_W, h: NODE_H },
+    codegraph: { x: 592, y: 112, w: NODE_W, h: NODE_H },
+    output: { x: 1208, y: 264, w: NODE_W, h: NODE_H },
   }
   // The agent band: the host card is taller because it lists its live modes, and a fourth host starts a new row under the first column.
   installedHosts.forEach((host, i) => {
     positions[`host-${host}`] = {
-      x: 184 + (i % HOST_COLUMNS) * 272,
-      y: 496 + Math.floor(i / HOST_COLUMNS) * HOST_ROW_STEP,
+      x: 320 + (i % HOST_COLUMNS) * 272,
+      y: 416 + Math.floor(i / HOST_COLUMNS) * HOST_ROW_STEP,
       w: NODE_W,
       h: NODE_H + 48,
     }
