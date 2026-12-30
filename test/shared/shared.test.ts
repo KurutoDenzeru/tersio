@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { SERVING_CONCURRENCY, carbonParamsFor, co2GramsFor, footprintFor } from '../../extensions/shared/carbon.ts';
+import { SERVING_CONCURRENCY, carbonParamsFor, footprintFor } from '../../extensions/shared/carbon.ts';
 import { loadLivePrices, priceFor, refreshPrices } from '../../extensions/shared/pricing.ts';
 import { sqliteEngine, sqliteExec, sqliteExecNoTransaction, sqliteRead } from '../../extensions/shared/sqlite.ts';
 import { canonicalModelId, usdCost } from '../../extensions/shared/usage-ledger.ts';
