@@ -142,7 +142,7 @@ async function updateRtk(ctx: AddonUpdaterCtx): Promise<string> {
 
 async function updateCaveman(ctx: AddonUpdaterCtx, dryRun = false): Promise<string> {
   // In a checkout the rule bodies are tracked files: an in-session update would rewrite the repository.
-  if (fsSync.existsSync(path.join(findPackageRoot(EXTENSION_DIR), 'tersio.ts')))
+  if (fsSync.existsSync(path.join(findPackageRoot(EXTENSION_DIR), 'cmd', 'tersio', 'main.go')))
     return report(
       ctx,
       'Caveman update skipped: this Tersio runs from a source checkout; its rule bodies are tracked files (use: tersio upstream).',

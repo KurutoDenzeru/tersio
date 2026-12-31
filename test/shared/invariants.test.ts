@@ -13,9 +13,7 @@ import { priceFor, priceResolver, savePricesOverride } from '../../extensions/sh
 import { readPluginSettings, tersioSettingsFile, updateSettings } from '../../extensions/shared/plugin-settings.ts';
 import { createDataBackup, listDataBackups, restoreDataBackup } from '../../extensions/shared/snapshots.ts';
 import { sqliteEngine } from '../../extensions/shared/sqlite.ts';
-import { convertUsd, formatCurrency, FX_SNAPSHOT_RATES, CURRENCY_CODES } from '../../cli/currency.ts';
 import { normalizeRtkVersion, withFileLock, writeTextAtomic } from '../../extensions/shared/utils.ts';
-import { newerThan } from '../../cli/update.ts';
 import { shareOf } from '../../dashboard/app/src/lib/format.ts';
 import { hasSqlite, withHome } from '../helpers/env.ts';
 import { sessionPath, writeUsageStore } from '../helpers/omp-fixture.ts';
@@ -403,18 +401,7 @@ test('shareOf sums a partition of any positive total, including sub-dollar total
   expect(shareOf(1, -1)).toBe(0);
 });
 
-test('currency conversion and formatting stay finite and non-negative', () => {
-  const rng = makeRng(47);
-  for (const currency of CURRENCY_CODES) {
-    for (let i = 0; i < 10; i += 1) {
-      const usd = i === 0 ? 0 : 10 ** (randInt(rng, -6, 8) + rng());
-      const converted = convertUsd(usd, currency);
-      expect(converted).toBeCloseTo(usd * FX_SNAPSHOT_RATES[currency], 9);
-      expect(Number.isFinite(converted) && converted >= 0).toBe(true);
-      expect(formatCurrency(usd, currency)).not.toBe('');
-    }
-  }
-});
+
 
 test('sameProxyEndpoint is reflexive, symmetric, and loopback-aware', () => {
   const rng = makeRng(53);
@@ -433,27 +420,7 @@ test('sameProxyEndpoint is reflexive, symmetric, and loopback-aware', () => {
   expect(sameProxyEndpoint('not a url', 'http://localhost:8787')).toBe(false);
 });
 
-test('newerThan is a strict numeric order on versions', () => {
-  const rng = makeRng(61);
-  const version = (): string => {
-    const major = randInt(rng, 0, 3);
-    const minor = randInt(rng, 0, 12);
-    const patch = randInt(rng, 0, 30);
-    return `${rng() < 0.25 ? 'v' : ''}${major}.${minor}.${patch}`;
-  };
-  const compare = (a: string, b: string): number => Number(newerThan(a, b)) - Number(newerThan(b, a));
-  for (let i = 0; i < 100; i += 1) {
-    const a = version();
-    const b = version();
-    const c = version();
-    expect(newerThan(a, b) && newerThan(b, a)).toBe(false);
-    expect(compare(a, b)).toBe(-compare(b, a));
-    if (newerThan(a, b) && newerThan(b, c)) expect(newerThan(a, c)).toBe(true);
-  }
-  expect(newerThan('1.2.10', '1.2.9')).toBe(true);
-  expect(newerThan('v1.10.0', '1.9.99')).toBe(true);
-  expect(newerThan('1.2.3', 'v1.2.3')).toBe(false);
-});
+
 
 test('normalizeRtkVersion is idempotent and strips the documented prefixes', () => {
   const rng = makeRng(59);

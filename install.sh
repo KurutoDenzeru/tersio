@@ -87,7 +87,7 @@ case "$MODE" in
     install_via_bun
     ;;
   npm)
-    has_npm || { echo "tersio installer: npm not found — install Node.js 20.12+ first (https://nodejs.org)" >&2; exit 1; }
+    has_npm || { echo "tersio installer: npm not found — install Node.js/npm first (https://nodejs.org)" >&2; exit 1; }
     install_via_npm
     ;;
   *)
@@ -96,7 +96,7 @@ case "$MODE" in
     elif has_npm; then
       install_via_npm
     else
-      echo "tersio installer: neither bun nor npm found — install bun (https://bun.sh) or Node.js 20.12+ (https://nodejs.org)" >&2
+      echo "tersio installer: neither bun nor npm found — install bun (https://bun.sh) or Node.js/npm (https://nodejs.org)" >&2
       exit 1
     fi
     ;;
@@ -138,11 +138,6 @@ echo "Running the main installer..."
 if ! SMOKE="$("$TERSIO" --version 2>&1)"; then
   echo "tersio installer: the installed tersio failed its smoke check (--version)." >&2
   [ -n "$SMOKE" ] && echo "  $SMOKE" >&2
-  if ! command -v node >/dev/null 2>&1; then
-    echo "Node.js is required: the installed bin starts with '#!/usr/bin/env node'." >&2
-    echo "Install Node.js 20.12+ (https://nodejs.org), then run: tersio install" >&2
-    exit 1
-  fi
   echo "The release payload may be broken — retry once fixed, or pin a known-good version:" >&2
   echo "  npm install -g @krtclcdy/tersio@latest --no-audit --no-fund" >&2
   exit 1

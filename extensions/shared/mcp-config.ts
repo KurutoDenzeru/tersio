@@ -72,20 +72,6 @@ function bunLaunch(bin: string): { command: string; args: string[] } | null {
  * the bare name stays the fallback so a moved install still starts.
  */
 function launch(): { command: string; args: string[] } {
-  const bun = resolveHostBinary(IS_WINDOWS ? 'bun.exe' : 'bun');
-  if (bun) {
-    try {
-      const root = findPackageRoot(path.dirname(fileURLToPath(import.meta.url)));
-      const source = path.join(root, 'tersio.ts');
-      if (fs.existsSync(source)) return { command: bun, args: [source, 'mcp'] };
-      // A published package has no root source file; with bun present its own build is still this
-      // package, while the `tersio` on PATH may be an older installation.
-      const built = path.join(root, 'dist', 'tersio.js');
-      if (fs.existsSync(built)) return { command: bun, args: [built, 'mcp'] };
-    } catch {
-      /* a copied extension tree may have no package manifest */
-    }
-  }
   const bin = resolveHostBinary('tersio');
   if (bin) {
     const underBun = bunLaunch(bin);
@@ -285,13 +271,9 @@ function isTersioScript(script: string): boolean {
   const resolved = path.resolve(script);
   try {
     const root = findPackageRoot(path.dirname(fileURLToPath(import.meta.url)));
-    if (resolved === path.join(root, 'tersio.ts') || resolved === path.join(root, 'dist', 'tersio.js')) return true;
+    if (resolved === path.join(root, 'cmd', 'tersio', 'main.go')) return true;
   } catch {
     /* A copied extension tree may have no package manifest. */
-  }
-  if (path.basename(resolved) === 'tersio.ts') {
-    const manifest = readJson(path.join(path.dirname(resolved), 'package.json'));
-    if (manifest?.name === '@krtclcdy/tersio' && fs.existsSync(resolved)) return true;
   }
   const suffix = resolved.split(path.sep).slice(-5).join('/');
   return (IS_WINDOWS ? suffix.toLowerCase() : suffix) === 'node_modules/@krtclcdy/tersio/dist/tersio.js';

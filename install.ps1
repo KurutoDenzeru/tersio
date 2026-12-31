@@ -81,13 +81,13 @@ switch ($Mode) {
     Install-ViaBun
   }
   'npm' {
-    if (-not (Test-Command 'npm')) { throw 'tersio installer: npm not found - install Node.js 20.12+ first (https://nodejs.org)' }
+    if (-not (Test-Command 'npm')) { throw 'tersio installer: npm not found - install Node.js/npm first (https://nodejs.org)' }
     Install-ViaNpm
   }
   default {
     if (Test-Command 'bun') { Install-ViaBun }
     elseif (Test-Command 'npm') { Install-ViaNpm }
-    else { throw 'tersio installer: neither bun nor npm found - install bun (https://bun.sh) or Node.js 20.12+ (https://nodejs.org)' }
+    else { throw 'tersio installer: neither bun nor npm found - install bun (https://bun.sh) or Node.js/npm (https://nodejs.org)' }
   }
 }
 
@@ -112,9 +112,6 @@ Write-Host 'Running the main installer...'
 $smoke = & $tersio --version 2>&1
 if ($LASTEXITCODE -ne 0) {
   $reason = ($smoke | Out-String).Trim()
-  if (-not (Test-Command 'node')) {
-    throw "tersio installer: the installed CLI did not answer --version ($reason). Node.js is required: the bin starts with '#!/usr/bin/env node'. Install Node.js 20.12+ (https://nodejs.org), then run: tersio install"
-  }
   throw "tersio installer: the installed CLI did not answer --version ($reason)"
 }
 

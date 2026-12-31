@@ -295,7 +295,7 @@ export function providerMeta(provider: string): ProviderMeta {
 /** The agent that recorded a session, from the transcript path, the row's only host marker; matches `AgentLogo`. Each pattern allows either separator: a Windows run writes `C:\...\.omp\agent\sessions\`. */
 export function hostOfSession(sessionFile: string): {
   label: string
-  host: "omp" | "pi" | "opencode" | "dsh" | "codex" | "claude" | "unknown"
+  host: "omp" | "pi" | "pig" | "opencode" | "dsh" | "codex" | "claude" | "unknown"
 } {
   const file = String(sessionFile ?? "")
   // DeepSeek Harness writes one zstd transcript per session under its own tree.
@@ -306,6 +306,8 @@ export function hostOfSession(sessionFile: string): {
   // omp writes `~/.omp/agent/sessions/`; the older `.agent/agent/sessions/` spelling still counts.
   if (/[/\\]\.(?:omp|agent)[/\\]agent[/\\]sessions[/\\]/.test(file))
     return { label: "OMP", host: "omp" }
+  // PiG keeps its own agent tree, so its sessions sit under .pig rather than .pi.
+  if (/[/\\]\.pig[/\\]agent[/\\]sessions[/\\]/.test(file)) return { label: "PiG", host: "pig" }
   if (/[/\\]\.pi[/\\]agent[/\\]sessions[/\\]/.test(file)) return { label: "Pi", host: "pi" }
   if (/(?:config|local[/\\]share)[/\\]opencode[/\\]agent[/\\]sessions[/\\]/.test(file))
     return { label: "OpenCode", host: "opencode" }

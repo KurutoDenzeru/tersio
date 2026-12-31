@@ -3,7 +3,6 @@
 # ✂️ Tersio — Token Saver & Usage Tracker
 
 [![npm version](https://shieldcn.dev/npm/@krtclcdy%2Ftersio.svg?variant=branded&size=xs&logo=npm)](https://www.npmjs.com/package/@krtclcdy/tersio)
-[![node](https://shieldcn.dev/badge/node-%3E%3D20.12-22c55e.svg?variant=branded&size=xs&logo=nodedotjs)](https://nodejs.org)
 [![npm downloads](https://shieldcn.dev/npm/dm/@krtclcdy%2Ftersio.svg?variant=branded&size=xs&logo=npm)](https://www.npmjs.com/package/@krtclcdy/tersio)
 [![Build](https://shieldcn.dev/github/ci/KurutoDenzeru/tersio.svg?variant=branded&size=xs&logo=githubactions&label=Build)](https://github.com/KurutoDenzeru/tersio/actions)
 [![MIT](https://shieldcn.dev/badge/license-MIT-2563eb.svg?variant=branded&size=xs&logo=opensourceinitiative)](./LICENSE)
@@ -68,10 +67,9 @@ npm exec --yes --prefer-online --package=@krtclcdy/tersio@latest -- tersio insta
 
 | Need | Detail |
 |---|---|
-| Host | [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://github.com/earendil-works/pi), [OpenCode](https://opencode.ai), [PiG](https://pi-in-go.dev), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), Codex, or [Claude Code](https://code.claude.com) — `tersio install --host <omp\|pi\|opencode\|pig\|dsh\|codex\|claude>` |
-| Node.js | 20.12+ with npm. The installed bin starts with `#!/usr/bin/env node`, so the CLI needs Node.js even when Bun runs it |
-| Bun | Optional. Preferred when on PATH, npm otherwise; also supplies SQLite in process |
-| SQLite | Bun, Node 22.5+ `node:sqlite`, or the `sqlite3` binary on PATH |
+| Host | [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://github.com/earendil-works/pi), [OpenCode](https://opencode.ai), [PiG](https://pi-in-go.dev), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), [Codex](https://github.com/openai/codex), or [Claude Code](https://code.claude.com) — `tersio install --host <omp\|pi\|opencode\|pig\|dsh\|codex\|claude>` |
+| Tersio CLI | A standalone Go binary. It needs no Node.js or Bun at runtime and embeds SQLite. |
+| npm / Bun | Only for the npm/one-liner install and `npx` usage. Build the CLI from source with Go 1.26+; the TypeScript extensions and React dashboard still need Bun/Node to build and test. |
 | OS | macOS, Linux, or Windows, native (`install.ps1`). WSL works too, installed from inside it |
 
 ## 📊 Dashboard
@@ -129,7 +127,7 @@ Add this entry under `mcpServers` in the client's MCP settings:
 }
 ```
 
-For development, use an absolute Bun command with `args: ["/absolute/path/to/tersio/tersio.ts", "mcp"]`. A source checkout uses its own entry when creating an MCP registration, instead of another global installation. Existing server commands are preserved; restart the MCP server after changing one. This does not switch the installed agent extensions or an already running dashboard.
+The MCP server is the `tersio` binary with the `mcp` argument. Existing server commands are preserved; restart the MCP server after changing one. This does not switch the installed agent extensions or an already running dashboard.
 
 Your agent then gets seven tools:
 

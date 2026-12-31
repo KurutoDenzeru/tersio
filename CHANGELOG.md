@@ -15,10 +15,15 @@ Everything runs on your machine.
 ### Added
 - **Tokenfold replaces Headroom.** A bundled Rust proxy compresses tool output, logs, and JSON before the model reads them. Tersio downloads the native archive once per machine, verifies its checksum, and runs the loopback proxy on `127.0.0.1:8787`. No Python runtime is needed. Turn it on with `/tokenfold on`.
 - **Azure Blob Storage remote backups.** Settings → Data offers Azure beside WebDAV, S3, and GitHub. Enter the storage account, container, optional prefix, and a container SAS token with read, write, list, and delete permissions.
+- **A built-in menu for everyday tasks.** Running `tersio` with no command opens a terminal menu that installs, updates, removes, or checks Tersio, and starts the dashboard with a QR code for your network. The command-line app is now one stand-alone program and no longer needs Node.js or Bun.
+- **Every add-on can be managed from the menu.** Tokenfold, CodeGraph, Ponytail, and Caveman can each be updated or removed from one place, and Tersio asks for confirmation first.
 
 ### Changed
 - **Usage views load faster.** One read connection replaces a connection per query, tool and trace aggregates run in fewer scans, and a stats read snapshots prices once instead of stamping the cache per row.
 - **Doctor probes run together.** Host versions and the OpenCode service check no longer run one after another.
+- **The menu feels faster and fits your window.** It shows update results sooner, keeps installed add-on details ready instead of looking them up on every screen, and wraps or scrolls long lists in small terminals.
+- **The welcome box is cleaner.** The "tersio - AI agent toolkit" line is gone.
+- **Every change is checked automatically.** The project's automated checks now cover the command-line app on every non-documentation change.
 
 ### Removed
 - **pstack support.** The \`/pstack\` command, its \`pstackDefault\` setting, its dashboard rows, its rule files, and its benchmark files are gone. A saved \`pstackDefault\` reads as unset.
@@ -28,6 +33,7 @@ Everything runs on your machine.
 - **JSONC edits keep comments and layout.** Replacing a top-level value keeps its trailing comment, and replacing a nested scalar keeps the newline and indentation before its closing brace.
 - **Cache prefix scans are literal.** `cacheKeys` no longer treats `%` or `_` in a prefix as SQL wildcards.
 - **A busy MCP dashboard port reports the requested port** on every Node version.
+- **The menu can no longer get stuck.** Backing out of a busy screen such as an update check no longer leaves "Working…" on screen, and a late result no longer pulls you back to the old screen.
 
 ## v2.25.31
 
