@@ -159,6 +159,7 @@ Two resources answer without using a tool: `tersio://settings` and `tersio://hos
 | `tersio uninstall` | Remove extensions, registrations, the Ponytail plugin, and the `rtk.ts` OMP wiring (`--keep-ponytail` keeps Ponytail; `--remove-rtk` also removes that wiring, never the binary) |
 | `tersio version` | Print version |
 
+Flags: `--dry-run`, `--yes`/`-y`, `--verbose`, `--host <agent>`, `--combo-default`/`--caveman-default`/`--rtk-default`/`--ponytail-default`/`--tokenfold-default`/`--codegraph-default`, `--codegraph-sync <live|5m|15m|1h|manual>`, and `--currency <code>` (usage and dashboard currency; the flag wins, then the dashboard default, then USD). Legacy `--doctor` and `--uninstall` forms still work.
 
 `--bind lan` exposes dashboard data without authentication to the local network. State-changing requests are accepted only from the local machine and the dashboard's own origin. The dashboard prints LAN addresses at startup and a QR code for each address when stdout is a terminal and `NO_COLOR` is unset.
 
@@ -212,9 +213,9 @@ Active modes reassert after Ponytail's prompt block on every top-level turn, inc
 
 **RTK missing:** rtk is part of Tersio, so `tersio install` installs it when no binary is found — rtk's own install script from a pinned rtk release on macOS/Linux, `winget` on Windows — then binds it, reading `~/.local/bin` even before your shell picks it up. If that install cannot run, it prints rtk's install page — [rtk-ai.app/docs/getting-started/installation](https://www.rtk-ai.app/docs/getting-started/installation/) — and finishes everything else.
 
-**Tokenfold installed somewhere unusual:** point Tersio at the binary with `TERSIO_TOKENFOLD_BIN=/path/to/tokenfold`; the install and the routing both read it.
+**Tokenfold is installed in a different place:** set `TERSIO_TOKENFOLD_BIN` to the program's full path. Tersio reads it when it installs and when it connects an agent to Tokenfold.
 
-**Tokenfold dashboard port taken:** the durable proxy owns `8787`. An OMP session's Tokenfold dashboard never binds it: it always listens on `TERSIO_OMP_TOKENFOLD_DASHBOARD_PORT` (default `8790`). When that port is taken, the session runs without its own dashboard and compression is unaffected; it warns only when the holder is another program, not a sibling Tersio session.
+**Tokenfold port is busy:** every agent shares one Tokenfold proxy on port `8787`. If another program holds that port, Tokenfold cannot start and the session warns. Close the other program, then turn Tokenfold on again.
 
 **RTK savings and adoption:** the Gain numbers read rtk's own `history.db` (`%LOCALAPPDATA%\rtk` on Windows), so pi and OpenCode runs are already in them. The adoption row counts executed Bash calls from the omp and pi transcripts and OpenCode's v2 sqlite or pre-v2 JSON tree. The eligible list comes from `rtk rewrite`, cached per binary version. Native tool calls (`read`/`edit`/`eval`) and exact bytes bypass RTK.
 
