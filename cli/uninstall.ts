@@ -108,6 +108,7 @@ export const SHIPPED_TREE_DIRS = [
 
 /** A tree an older build wrote, or a foreign name that was never shipped here. */
 const LEGACY_TREE_DIRS = [
+  'pstack',
   'updater',
   'caveman-session',
   'rtk-session',

@@ -14,7 +14,6 @@ const modes: ModeState = {
   cavemanDefault: "off",
   rtkDefault: false,
   ponytailDefault: "off",
-  pstackDefault: "off",
   tokenfoldDefault: "off",
   codegraphDefault: "on",
   codegraphSync: "live",
@@ -26,9 +25,7 @@ describe("Quick start graph", () => {
     const positions = defaultPositions(["omp", "pi", "opencode"])
 
     expect(graph.edges).toContainEqual({ from: "prompt", to: "group-modes" })
-    // pstack is opt-in now, so it leaves the prompt chain and hands its work to the output with the extras.
     expect(graph.edges).toContainEqual({ from: "caveman", to: "rtk" })
-    expect(graph.edges).not.toContainEqual({ from: "caveman", to: "pstack" })
     expect(graph.edges).toContainEqual({ from: "rtk", to: "ponytail" })
     expect(graph.edges).toContainEqual({ from: "group-modes", to: "output" })
     expect(graph.edges).toContainEqual({ from: "group-optional", to: "output" })
@@ -104,8 +101,7 @@ test("shows CodeGraph as unavailable only for hosts without its extension", () =
     cavemanDefault: "off",
     rtkDefault: false,
     ponytailDefault: "off",
-    pstackDefault: "off",
-    tokenfoldDefault: "off",
+      tokenfoldDefault: "off",
     codegraphDefault: "on",
     codegraphSync: "live",
   }

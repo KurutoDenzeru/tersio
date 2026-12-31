@@ -127,6 +127,7 @@ export function treeFilesFor(id: 'omp' | 'pi' | 'opencode' | 'pig' | 'dsh'): rea
 
 /** Names only Tersio ever used, so the whole directory is its own. */
 const RETIRED_DIRS: readonly string[] = [
+  'pstack',
   'caveman-session',
   'rtk-filter',
   'rtk-session',

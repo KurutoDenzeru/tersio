@@ -767,7 +767,7 @@ test("doctor --fix extensions writes this build's plugin manifest", () => {
   try {
     const pkg = seedPluginPackage(home);
     const pkgPath = path.join(pkg, 'package.json');
-    // The state a published package leaves behind: one entry of the day, and no pstack.
+    // The state a published package leaves behind: one entry of the day.
     writeFileSync(
       pkgPath,
       JSON.stringify({
@@ -852,7 +852,7 @@ test('doctor does not count the exec row when rtk is absent', () => {
     });
 
     expect(result.status, result.stderr).toBe(0);
-    // The exec question is meaningless without a binary, and a missing pstack tree is one warning, not five.
+    // The exec question is meaningless without a binary, and a missing mode tree is one warning, not five.
     expect(result.stdout).toMatch(/—  RTK exec: not installed/);
     // Only the absent binary is named; the exec capability never gets a row of its own.
     expect(result.stdout).not.toMatch(/RTK exec:\s*(ok|MISSING)/);

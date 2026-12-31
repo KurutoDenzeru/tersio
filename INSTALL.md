@@ -100,9 +100,9 @@ claude plugin install tersio@tersio --scope user
 
 Claude Code reads `.claude-plugin/marketplace.json` at the repo root. The plugin it installs is `./plugins/claude`.
 
-How it works: the plugin lives inside Claude Code. It draws one line above your prompt with the modes that are on, and it draws nothing when every mode is off. On each prompt it adds the rules for the active Caveman, Ponytail, and pstack modes. Pstack carries its playbooks, skills, principles, and references beside the plugin, so every file the rule names can be opened. The plugin also bundles Tersio's MCP server, so Claude Code gets the same stats and Headroom recovery tools as the other hosts. It starts `tersio mcp`, so the Tersio CLI must be on your PATH.
+How it works: the plugin lives inside Claude Code. It draws one line above your prompt with the modes that are on, and it draws nothing when every mode is off. On each prompt it adds the rules for the active Caveman, Ponytail, and RTK modes. The plugin also bundles Tersio's MCP server, so Claude Code gets the same stats and Headroom recovery tools as the other hosts. It starts `tersio mcp`, so the Tersio CLI must be on your PATH.
 
-Nine slash commands set the modes inside the session: `/tersio:combo`, `/tersio:caveman`, `/tersio:ponytail`, `/tersio:pstack`, `/tersio:rtk`, `/tersio:headroom`, `/tersio:update`, `/tersio:help`, and `/tersio` for the current line. Each one carries `allowed-tools` for its own CLI call, so a mode change needs no second approval. Say `normal mode` to turn the style modes off.
+Seven slash commands set the modes inside the session: `/tersio:combo`, `/tersio:caveman`, `/tersio:ponytail`, `/tersio:rtk`, `/tersio:update`, `/tersio:help`, and `/tersio` for the current line. Each one carries `allowed-tools` for its own CLI call, so a mode change needs no second approval. Say `normal mode` to turn the style modes off.
 
 The line draws in the terminal, in the Code tab of the Desktop app, and in the VS Code extension (2.1.299+). `claude -p` runs the commands and draws nothing, so use `/tersio` there.
 

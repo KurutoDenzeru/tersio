@@ -132,23 +132,23 @@ async function caveman(entries: SessionEntry[], arg: string): Promise<string[]> 
   return ctx.notifications;
 }
 
-type pstackCommandHandler = (args: string, ctx: ExtensionCtx) => Promise<void>;
-type pstackEventHandler = (event: never, ctx?: ExtensionCtx) => Promise<unknown>;
+type modeCommandHandler = (args: string, ctx: ExtensionCtx) => Promise<void>;
+type modeEventHandler = (event: never, ctx?: ExtensionCtx) => Promise<unknown>;
 
-interface pstackTestPi {
-  commands: Map<string, pstackCommandHandler>;
-  handlers: Map<string, pstackEventHandler>;
+interface modeTestPi {
+  commands: Map<string, modeCommandHandler>;
+  handlers: Map<string, modeEventHandler>;
   zod: unknown;
   setLabel(): void;
-  registerCommand(name: string, config: { handler: pstackCommandHandler }): void;
-  on(event: string, handler: pstackEventHandler): void;
+  registerCommand(name: string, config: { handler: modeCommandHandler }): void;
+  on(event: string, handler: modeEventHandler): void;
   appendEntry(customType: string, data: Record<string, unknown>): void;
 }
 
-function instantiate(factory: (pi: ExtensionApi) => void, entries: SessionEntry[] = []): pstackTestPi {
-  const commands = new Map<string, pstackCommandHandler>();
-  const handlers = new Map<string, pstackEventHandler>();
-  const pi: pstackTestPi = {
+function instantiate(factory: (pi: ExtensionApi) => void, entries: SessionEntry[] = []): modeTestPi {
+  const commands = new Map<string, modeCommandHandler>();
+  const handlers = new Map<string, modeEventHandler>();
+  const pi: modeTestPi = {
     commands,
     handlers,
     // Present `zod` marks this as the OMP host, so the adapter treats `systemPrompt` as an array.
@@ -763,7 +763,7 @@ test('Pi Ponytail follows mode changes written to the current session', async ()
 });
 
 // The preset contract: a combo preset owns caveman, RTK and Ponytail.
-test('a combo preset leaves pstack where it was, so the level still matches its modes', async () => {
+test('a combo preset owns the prompt modes, so the level still matches its modes', async () => {
   resetSharedComboState();
   const entries: SessionEntry[] = [];
   const combo = instantiate(comboToggleExtension, entries);

@@ -1,1 +1,0 @@
-../../../../extensions/pstack/rule.md

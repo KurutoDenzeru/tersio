@@ -1,4 +1,4 @@
-// The scorecard's pure parts: a git blob id must match git's, every shipped pstack body must map to the upstream path it came from, and accuracy must count a fork that is present as a match.
+// The scorecard's pure parts: a git blob id must match git's, every shipped body must map to the upstream path it came from, and accuracy must count a fork that is present as a match.
 import { expect, test } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
