@@ -129,7 +129,7 @@ Add this entry under `mcpServers` in the client's MCP settings:
 }
 ```
 
-For development, use an absolute Bun command with `args: ["/absolute/path/to/tersio/tersio.ts", "mcp"]`. A source checkout uses its own entry when creating an MCP registration, instead of another global installation. Existing server commands are preserved; restart the MCP server after changing one. This does not switch the installed agent extensions or an already running dashboard.
+The MCP server is the `tersio` binary with the `mcp` argument. Existing server commands are preserved; restart the MCP server after changing one. This does not switch the installed agent extensions or an already running dashboard.
 
 Your agent then gets seven tools:
 

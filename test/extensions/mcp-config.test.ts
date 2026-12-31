@@ -1,6 +1,5 @@
 import fs, {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 import {
     enabledTersioMcpEntry,
@@ -157,7 +156,7 @@ test('an OMP agent directory override does not invent a profile selector', () =>
   });
 });
 
-test.each(['binary', 'source', 'installed'])(
+test.each(['binary', 'installed'])(
   'updates a generated OMP %s launch without changing its settings',
   (kind) => {
     withHome((home) => {
@@ -165,11 +164,9 @@ test.each(['binary', 'source', 'installed'])(
       vi.stubEnv('PATH', path.join(home, 'empty-bin'));
       const file = path.join(home, '.omp', 'profiles', 'work', 'agent', 'mcp.json');
       mkdirSync(path.dirname(file), { recursive: true });
-      const source = fileURLToPath(new URL('../../tersio.ts', import.meta.url));
       const installed = path.join(home, 'node_modules', '@krtclcdy', 'tersio', 'dist', 'tersio.js');
       const command = kind === 'binary' ? 'tersio' : 'bun';
-      const args = kind === 'binary' ? ['mcp'] : [kind === 'source' ? source : installed, 'mcp'];
-      if (kind === 'source') args.push('--tersio-omp-profile=old');
+      const args = kind === 'binary' ? ['mcp'] : [installed, 'mcp'];
       const server = { command, args, enabled: false };
       const before = { disabledServers: ['tersio'], mcpServers: { tersio: server, other: { command: 'other' } } };
       writeFileSync(file, JSON.stringify(before), 'utf8');
@@ -395,32 +392,6 @@ test('dsh reports the MCP entry its bundle already mounts', () => {
   });
 });
 
-test('a source checkout registers its own MCP entry instead of the global installation', () => {
-  withHome((home) => {
-    const binDir = path.join(home, 'bin');
-    mkdirSync(binDir, { recursive: true });
-    const bun = path.join(binDir, process.platform === 'win32' ? 'bun.exe' : 'bun');
-    writeFileSync(bun, '', { mode: 0o755 });
-    const previousPath = process.env.PATH;
-    process.env.PATH = binDir;
-    try {
-      expect(ensureTersioMcp('omp')).toBe(true);
-      const file = path.join(home, '.omp', 'agent', 'mcp.json');
-      const config = JSON.parse(readFileSync(file, 'utf8')) as {
-        mcpServers: { tersio: { command: string; args: string[] } };
-      };
-      expect(config.mcpServers.tersio.command).toBe(bun);
-      expect(config.mcpServers.tersio.args).toEqual([
-        fileURLToPath(new URL('../../tersio.ts', import.meta.url)),
-        'mcp',
-        '--tersio-omp-profile=default',
-      ]);
-    } finally {
-      if (previousPath === undefined) delete process.env.PATH;
-      else process.env.PATH = previousPath;
-    }
-  });
-});
 
 test.each(['json', 'jsonc'])('existing custom MCP entry and disabled state survive %s installation', (extension) => {
   withHome((home) => {
@@ -961,37 +932,6 @@ test('a stale MCP entry is detected and repointed, keeping its flags and denylis
   });
 });
 
-test('a different Tersio checkout is repointed without taking over unrelated scripts', () => {
-  withHome((home) => {
-    vi.stubEnv('PATH', path.join(home, 'empty-bin'));
-    const file = path.join(home, '.omp', 'agent', 'mcp.json');
-    const checkout = path.join(home, 'checkout');
-    const script = path.join(checkout, 'tersio.ts');
-    mkdirSync(path.dirname(file), { recursive: true });
-    mkdirSync(checkout, { recursive: true });
-    writeFileSync(script, '');
-    const entry = JSON.stringify({
-      mcpServers: { tersio: { command: 'bun', args: [script, 'mcp', '--dashboard'], enabled: false } },
-    });
-    writeFileSync(file, entry);
-    writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: 'unrelated', bin: 'dist/tersio.js' }));
-    expect(tersioMcpStale('omp')).toBe(false);
-    expect(repointTersioMcp('omp')).toBe(true);
-    expect(readFileSync(file, 'utf8')).toBe(entry);
-
-    writeFileSync(
-      path.join(checkout, 'package.json'),
-      JSON.stringify({ name: '@krtclcdy/tersio', bin: { tersio: 'other.js' } }),
-    );
-    expect(tersioMcpStale('omp')).toBe(true);
-    expect(repointTersioMcp('omp')).toBe(true);
-    const updated = JSON.parse(readFileSync(file, 'utf8')).mcpServers.tersio;
-    expect(updated.args).toContain('--dashboard');
-    expect(updated.args).not.toContain(script);
-    expect(updated.enabled).toBe(false);
-    expect(tersioMcpStale('omp')).toBe(false);
-  });
-});
 
 test('an entry the install just wrote is never stale, and repointing it writes nothing', () => {
   withHome((home) => {
@@ -1095,43 +1035,6 @@ test('a stranded profile tail keeps the comments inside the argument array', () 
   });
 });
 
-test('a repoint with no shared tail keeps the block comment between arguments', () => {
-  withHome((home) => {
-    // A bun on PATH makes the desired entry a four-argument one, like an entry this build wrote:
-    // the profile selector moves to the end without changing the length.
-    const bin = path.join(home, 'bin');
-    mkdirSync(bin, { recursive: true });
-    // Both names: launch() asks for `bun.exe` on Windows and plain `bun` elsewhere.
-    for (const name of ['bun', 'bun.exe']) writeFileSync(path.join(bin, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    vi.stubEnv('PATH', bin);
-    const file = path.join(home, '.omp', 'agent', 'mcp.json');
-    mkdirSync(path.dirname(file), { recursive: true });
-    const stale = path.join(home, 'node_modules', '@krtclcdy', 'tersio', 'dist', 'tersio.js');
-    mkdirSync(path.dirname(stale), { recursive: true });
-    writeFileSync(stale, '', 'utf8');
-    // The array is reordered, not just shortened: no suffix is shared, so only an element-by-element
-    // rewrite can keep the comment that sits before the last argument.
-    writeFileSync(
-      file,
-      `{
-  "mcpServers": {
-    "tersio": {
-      "command": "bun",
-      "args": [${JSON.stringify(stale)}, "mcp", "--tersio-omp-profile=default", /* dashboard */ "--dashboard"]
-    }
-  }
-}
-`,
-      'utf8',
-    );
-    expect(tersioMcpStale('omp')).toBe(true);
-    expect(repointTersioMcp('omp')).toBe(true);
-    const text = readFileSync(file, 'utf8');
-    expect(text).toContain('/* dashboard */');
-    expect(text).not.toContain(stale);
-    expect(tersioMcpStale('omp')).toBe(false);
-  });
-});
 
 test('a duplicate selector before a comment is removed without dropping the comment', () => {
   withHome((home) => {

@@ -91,7 +91,6 @@ function prepareFixture(work: string): { fixture: string; sha: string } {
   if (!/Tests\s+1 failed\b/.test(`${failing.stdout}${failing.stderr}`)) {
     throw new Error(`the bugged fixture did not fail with exactly one test failure:\n${`${failing.stdout}${failing.stderr}`.trim().slice(-800)}`);
   }
-  sh('bun', [path.join(repoRoot, 'tersio.ts'), 'codegraph', 'init'], fixture);
   return { fixture, sha };
 }
 

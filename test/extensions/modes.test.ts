@@ -1,5 +1,4 @@
 import {afterAll, afterEach, expect, test} from 'vitest';
-import {spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,7 +19,7 @@ import {
 import type {ExtensionApi, ExtensionCtx, SessionEntry} from '../../extensions/shared/types.ts';
 import {readCavemanDefault} from '../../extensions/shared/plugin-settings.ts';
 import {ruleBodyProblem, ruleDir} from '../../extensions/shared/utils.ts';
-import {cliEnv, withHome} from '../helpers/env.ts';
+import {withHome} from '../helpers/env.ts';
 
 // A fresh home per run: mode setters persist defaults, so a shared fixture would leak one test into the next.
 const TEST_HOME = mkdtempSync(path.join(os.tmpdir(), 'tersio-modes-'));
@@ -957,48 +956,6 @@ test('isComboPresetActive is true for presets, false for off', () => {
 });
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const installer = path.join(root, 'dist', 'tersio.js');
-
-function run(...args: string[]) {
-  const missingHome = mkdtempSync(path.join(os.tmpdir(), 'tersio-modes-install-'));
-  try {
-    const result = spawnSync(process.execPath, [installer, ...args], {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: 15000,
-      env: { ...cliEnv(missingHome), TERSIO_HOME: path.join(missingHome, '.tersio') },
-    });
-    return { status: result.status, stdout: result.stdout || '', stderr: result.stderr || '' };
-  } finally {
-    rmSync(missingHome, { recursive: true, force: true });
-  }
-}
-
-test('combo preset implies caveman, rtk, and ponytail defaults, and leaves the opt-in modes off', () => {
-  const result = run('install', '--dry-run', '--yes', '--combo-default', 'balanced');
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toMatch(
-    /Defaults: combo=balanced \(caveman=full · rtk=on · ponytail=full · tokenfold=off\)/,
-  );
-});
-
-test('caveman and rtk flags override the combo preset', () => {
-  const result = run(
-    'install',
-    '--dry-run',
-    '--yes',
-    '--combo-default',
-    'max',
-    '--caveman-default',
-    'lite',
-    '--rtk-default',
-    'off',
-  );
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toMatch(
-    /Defaults: combo=max \(caveman=lite · rtk=off · ponytail=ultra · tokenfold=off\)/,
-  );
-});
 
 test("ruleDir keeps a self-contained tree and falls back to the package's own extension dir", () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');

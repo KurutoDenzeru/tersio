@@ -6,11 +6,9 @@ import {readStatusVisible, saveStatusVisible} from '../shared/plugin-settings.ts
 import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
-import {existsSync} from 'node:fs';
-import {fileURLToPath} from 'node:url';
 import {appendUsage} from '../shared/usage-ledger.ts';
 import {runAddonUpdate} from '../shared/updater.ts';
-import {findPackageRoot, openCommand} from '../shared/utils.ts';
+import {openCommand} from '../shared/utils.ts';
 import {enabledTersioMcpEntry} from '../shared/mcp-config.ts';
 import type {ExtensionApi, ExtensionCtx} from '../shared/types.ts';
 
@@ -130,14 +128,11 @@ async function startDashboard(
     if (open) openDashboardTab(url);
     return;
   }
-  // Reuse the configured MCP launcher; fall back to the source entry or CLI on PATH.
+  // Reuse the configured MCP launcher; fall back to the CLI on PATH.
   const flags = ['dashboard', '--port', String(port), ...(open ? ['--open'] : [])];
-  const source = path.join(findPackageRoot(path.dirname(fileURLToPath(import.meta.url))), 'tersio.ts');
   const [cmd, argv]: [string, string[]] = launcher
     ? [launcher.command, [...launcher.args, ...flags]]
-    : existsSync(source)
-      ? ['bun', [source, ...flags]]
-      : ['tersio', flags];
+    : ['tersio', flags];
   const child = spawn(cmd, [...argv], { detached: true, stdio: 'ignore' });
   child.once('error', () => {
     dashboardStarted = false;

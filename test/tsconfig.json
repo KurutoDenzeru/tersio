@@ -5,6 +5,6 @@
     "allowImportingTsExtensions": true,
     "rewriteRelativeImportExtensions": false
   },
-  "include": ["**/*.ts", "../extensions/**/*.ts", "../cli/**/*.ts", "../tersio.ts"],
+  "include": ["**/*.ts", "../extensions/**/*.ts"],
   "exclude": ["../node_modules", "dashboard"]
 }

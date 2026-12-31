@@ -10,6 +10,8 @@ node_modules
 # via .npmignore (which npm reads instead of this file) plus the files allowlist.
 /dist/
 dashboard/dist/
+# Local Go CLI build output from `bun run cli:build`
+/bin/
 /skills/
 temp/
 
