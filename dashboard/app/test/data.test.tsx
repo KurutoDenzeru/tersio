@@ -2,7 +2,7 @@ import {afterEach, expect, test, vi} from "vitest"
 import {act, cleanup, renderHook, waitFor} from "@testing-library/react"
 import {useFx, useSessionTrace} from "../src/lib/data"
 
-/** A promise settled from outside; Promise.withResolvers needs Node 22 and the package supports 20.12. */
+/** A promise settled from outside; avoids Promise.withResolvers on older Node runtimes. */
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve: (value: T) => void = () => undefined
   const promise = new Promise<T>((done) => {

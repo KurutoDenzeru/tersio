@@ -113,8 +113,8 @@ Update with `claude plugin marketplace update tersio`, then reinstall from `/plu
 ## Requirements
 
 - OMP, pi, OpenCode, PiG, DeepSeek Harness, Codex, or Claude Code.
-- Node.js 20.12+ with npm, or Bun. The installer prefers Bun when it is present, but the installed `tersio` bin starts with `#!/usr/bin/env node`, so Node.js is required either way.
-- SQLite runs in process where the runtime provides it (Bun, or Node 22.5+); an older Node uses the `sqlite3` binary instead.
+- The Tersio CLI is a standalone Go binary with embedded SQLite; it needs no Node.js or Bun at runtime.
+- npm or Bun only for the npm/one-liner install and `npx` usage. Building the CLI from source needs Go 1.26+; the TypeScript extensions and dashboard still use Bun/Node tooling.
 - macOS, Linux, or Windows. Install from the environment where the host runs.
 
 ## After installing

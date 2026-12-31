@@ -90,9 +90,6 @@
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"
   },
-  "engines": {
-    "node": ">=20.12.0"
-  },
   "dsh": {
     "bundle": {
       "patch": "./extensions/dsh/cordis.patch.yml"
