@@ -169,7 +169,6 @@ func Intro(text string) string {
 
 // welcomeBlurbs are the three feature rows and three command tips beside the art.
 var welcomeBlurbs = []string{
-	"tersio - AI agent toolkit",
 	"tersio dashboard - usage ledger tracker",
 	"tersio install - set up add-ons",
 	"tersio update - update the CLI",
