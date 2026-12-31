@@ -183,7 +183,7 @@ func parse(args []string) (options, error) {
 func installBinaries(opts options) {
 	ponytailLevel := opts.ponytail
 	if ponytailLevel == "" && opts.combo != "" {
-		_, _, ponytailLevel = comboPreset(opts.combo)
+		_, _, ponytailLevel = ComboPreset(opts.combo)
 	}
 	ponytailWanted := ponytailLevel != "" && ponytailLevel != "off"
 	if opts.dryRun {
@@ -257,8 +257,8 @@ func uninstallBinaries(opts options) int {
 	return code
 }
 
-// comboPreset is what a Combo preset implies when no per-mode flag overrides it.
-func comboPreset(combo string) (caveman string, rtkOn bool, ponytail string) {
+// ComboPreset is what a Combo preset implies when no per-mode flag overrides it.
+func ComboPreset(combo string) (caveman string, rtkOn bool, ponytail string) {
 	switch combo {
 	case "lite":
 		return "lite", true, "lite"
@@ -298,7 +298,7 @@ func writeDefaults(host string, opts options) {
 	}
 	if opts.combo != "" {
 		set("comboDefault", opts.combo)
-		caveman, rtkOn, ponytail := comboPreset(opts.combo)
+		caveman, rtkOn, ponytail := ComboPreset(opts.combo)
 		if opts.caveman == "" {
 			set("cavemanDefault", caveman)
 		}
