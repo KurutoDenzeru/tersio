@@ -73,11 +73,22 @@ export async function tokenfoldRuntimeUp(): Promise<boolean> {
 }
 
 /** The upstream the running proxy forwards to, per dialect, or an empty map when it is down. */
-export function liveTokenfoldUpstreams(_port?: number, _dialects?: readonly string[]): TokenfoldUpstreams {
+export function liveTokenfoldUpstreams(_port?: number, dialects?: readonly string[]): TokenfoldUpstreams {
   const state = readProxyState();
   if (!state || !alive(state.pid)) return {};
-  const dialect: UpstreamDialect = /anthropic/i.test(state.upstream) ? 'anthropic' : 'openai';
-  return { [dialect]: state.upstream };
+  // One upstream serves every path the client sends, so each asked dialect reads the same origin.
+  const out: TokenfoldUpstreams = {};
+  for (const dialect of dialects ?? ['openai', 'anthropic']) out[dialect as UpstreamDialect] = state.upstream;
+  return out;
+}
+
+/** The origin the proxy forwards to: it appends the client path, so a base path would double it. */
+function proxyOrigin(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
 }
 
 /** Remember the upstream a proxy was started with, so a later session reuses it. */
@@ -125,11 +136,13 @@ export async function ensureTokenfoldRuntime(
   second?: TokenfoldUpstreams,
 ): Promise<TokenfoldRuntimeResult> {
   const upstreams = typeof first === 'string' ? (second ?? {}) : first;
-  const wanted = pickUpstream(upstreams);
-  if (!wanted) return { ok: false, detail: 'no upstream provider is configured for tokenfold' };
+  const picked = pickUpstream(upstreams);
+  if (!picked) return { ok: false, detail: 'no upstream provider is configured for tokenfold' };
+  const wanted = proxyOrigin(picked);
   const state = readProxyState();
   if (await tokenfoldRuntimeUp()) {
-    if (state && state.upstream === wanted) return { ok: true, detail: `tokenfold proxy is up at ${tokenfoldProxyUrl()}` };
+    if (state && proxyOrigin(state.upstream) === wanted)
+      return { ok: true, detail: `tokenfold proxy is up at ${tokenfoldProxyUrl()}` };
     stopTokenfoldProxy();
   }
   const proxy = await resolveTokenfoldProxyBinary();

@@ -13,11 +13,13 @@ import {
   opencodeConfigFiles,
 } from './tokenfold-proxy.ts';
 import { piCatalogEndpoint } from './tokenfold-agent.ts';
+import { activePiModel, liveSelector, liveModelFor, setLiveModel } from './live-model.ts';
 import { codexConfigFile } from './codex-state.ts';
 import { claudeHome } from './claude-state.ts';
 import { homeDir, piAgentDir, pigAgentDir } from './utils.ts';
 
-export { defaultOmpModel };
+export { defaultOmpModel, liveModelFor, setLiveModel };
+export type { LiveModel } from './live-model.ts';
 
 export interface TokenfoldRoute {
   /** True when a config was read far enough to answer. */
@@ -277,7 +279,7 @@ function readOmpRoute(proxyUrl: string): TokenfoldRoute {
   } catch (e) {
     return unreadableRoute('omp', proxyUrl, (e as Error).message, e);
   }
-  const model = defaultOmpModel(config);
+  const model = defaultOmpModel(config) ?? liveSelector('omp');
   if (!model) return emptyRoute('omp', proxyUrl, `${ompConfigFile()} has no modelRoles.default`);
   const endpoint = ompResolvedEndpoint(models, model);
   if (!endpoint) return emptyRoute('omp', proxyUrl, `${model} is not in ${path.basename(ompModelsFile())}`);
@@ -421,9 +423,7 @@ export function piRouteFrom(settingsText: string, modelsText: string, host: stri
   } catch (e) {
     return emptyRoute(host, proxyUrl, `settings are not valid JSON: ${(e as Error).message}`, true);
   }
-  const model = typeof settings.defaultModel === 'string' ? settings.defaultModel : '';
-  const named = typeof settings.defaultProvider === 'string' ? settings.defaultProvider : '';
-  const provider = named || (model.includes('/') ? model.slice(0, model.indexOf('/')) : '');
+  const { model, provider } = activePiModel(settings, host);
   if (!provider) return emptyRoute(host, proxyUrl, 'settings name no default provider');
   const providers =
     models.providers && typeof models.providers === 'object' ? (models.providers as Record<string, unknown>) : {};

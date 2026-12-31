@@ -884,6 +884,37 @@ test('pi install writes a local Ponytail package and drops the npm spec', () => 
   }
 }, 150000);
 
+test('pi install defers the Tokenfold route when the config pins no provider', () => {
+  const dir = home('tersio-pi-tokenfold-');
+  try {
+    const bin = path.join(dir, 'bin');
+    const tokenfold = fakeExecutable(
+      bin,
+      'tokenfold',
+      'printf "%s\n" "$@" >> tokenfold-started',
+      'echo %*>>tokenfold-started',
+    );
+    fakeExecutable(bin, 'pgrep', 'exit 1', 'exit /b 1');
+    const out = execFileSync(process.execPath, [installer, 'install', '--host', 'pi', '--yes', '--tokenfold-default', 'on'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 120000,
+      env: {
+        ...offline(dir),
+        PATH: bin,
+        TERSIO_TOKENFOLD_BIN: tokenfold,
+        TERSIO_TOKENFOLD_PROXY_URL: 'http://127.0.0.1:1/',
+        TERSIO_TOKENFOLD_WAIT_MS: '100',
+      },
+    });
+    expect(out).not.toContain('no upstream provider');
+    expect(out).not.toContain('integration failed');
+    expect(existsSync(path.join(dir, 'tokenfold-started'))).toBe(false);
+  } finally {
+    rmTree(dir);
+  }
+}, 150000);
+
 test('pi install writes every Caveman rule body', () => {
   const dir = home('tersio-pi-rules-');
   try {

@@ -7,14 +7,25 @@ import {
     tersioMcpConfigured,
     tersioMcpFile,
 } from '../../extensions/shared/mcp-config.ts';
-import {ompCachedEndpoint, ompModelsDb, restoreOmpGateway} from '../../extensions/shared/tokenfold-proxy.ts';
-import {readTokenfoldRoute} from '../../extensions/shared/tokenfold-routing.ts';
+import {ompCachedEndpoint, ompModelsDb, restoreOmpGateway, sameUpstream} from '../../extensions/shared/tokenfold-proxy.ts';
+import {liveTokenfoldUpstreams} from '../../extensions/shared/tokenfold-runtime.ts';
+import {readTokenfoldRoute, setLiveModel} from '../../extensions/shared/tokenfold-routing.ts';
+import {installNativeRoute, removeNativeRoute, tokenfoldRouteUpstreams} from '../../extensions/shared/tokenfold-routes.ts';
+import {patchState} from '../../extensions/shared/state.ts';
 import {ompHostProfile, ompMcpProfile, ompPluginsDir, setOmpHostPaths} from '../../extensions/shared/utils.ts';
 import {sqliteAvailable, sqliteExec} from '../../extensions/shared/sqlite.ts';
 import {withHome} from '../helpers/env.ts';
 
 beforeEach(() => {
-  for (const name of ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_DATA_HOME']) {
+  for (const name of [
+    'OMP_PROFILE',
+    'PI_PROFILE',
+    'PI_CONFIG_DIR',
+    'PI_CODING_AGENT_DIR',
+    'PI_PROVIDER',
+    'PI_MODEL',
+    'XDG_DATA_HOME',
+  ]) {
     vi.stubEnv(name, undefined);
   }
 });
@@ -183,6 +194,176 @@ test('Tokenfold reads and restores only the selected OMP profile', () => {
     expect(readFileSync(path.join(overrideDir, 'models.yml'), 'utf8')).toBe(models);
     expect(restoreOmpGateway(8787)).toBe(true);
     expect(readFileSync(path.join(profileDir, 'models.yml'), 'utf8')).toBe(models);
+  });
+});
+
+test('a host whose config pins no default role routes the model its session reported', () => {
+  withHome((home) => {
+    const dir = path.join(home, '.omp', 'agent');
+    mkdirSync(dir, {recursive: true});
+    writeFileSync(
+      path.join(dir, 'models.yml'),
+      'providers:\n  example:\n    api: openai-completions\n    baseUrl: https://example.test/v1\n    models:\n    - id: demo\n',
+      'utf8',
+    );
+    writeFileSync(path.join(dir, 'config.yml'), 'modelRoles:\n  smol: example/demo\n', 'utf8');
+    expect(readTokenfoldRoute('omp').measured, 'no default role, no route').toBe(false);
+
+    setLiveModel('omp', {provider: 'example', id: 'demo'});
+    try {
+      const route = readTokenfoldRoute('omp', 'http://127.0.0.1:8787/');
+      expect(route.measured).toBe(true);
+      expect(route.provider).toBe('example');
+      expect(route.baseUrl).toBe('https://example.test/v1');
+      expect(tokenfoldRouteUpstreams('omp')).toEqual({openai: 'https://example.test/v1'});
+    } finally {
+      setLiveModel('omp', null);
+    }
+    expect(readTokenfoldRoute('omp').measured, 'a dropped model leaves the route unknown').toBe(false);
+  });
+});
+
+test('Pi and PiG route the model their session reported when the config pins no default', () => {
+  withHome((home) => {
+    for (const [host, dir] of [['pi', '.pi/agent'], ['pig', '.pig/agent']] as const) {
+      const root = path.join(home, dir);
+      mkdirSync(root, { recursive: true });
+      writeFileSync(path.join(root, 'settings.json'), '{}\n', 'utf8');
+      writeFileSync(
+        path.join(root, 'models.json'),
+        JSON.stringify({
+          providers: { example: { api: 'openai-completions', baseUrl: 'https://example.test/v1', models: [{ id: 'demo' }] } },
+        }),
+        'utf8',
+      );
+      expect(readTokenfoldRoute(host).measured, `${host}: no pinned default, no route`).toBe(false);
+
+      setLiveModel(host, { provider: 'example', id: 'demo' });
+      try {
+        const route = readTokenfoldRoute(host, 'http://127.0.0.1:8787/');
+        expect(route.measured).toBe(true);
+        expect(route.provider).toBe('example');
+        expect(route.baseUrl).toBe('https://example.test/v1');
+        expect(tokenfoldRouteUpstreams(host)).toEqual({ openai: 'https://example.test/v1' });
+      } finally {
+        setLiveModel(host, null);
+      }
+      expect(readTokenfoldRoute(host).measured, `${host}: a dropped model leaves the route unknown`).toBe(false);
+
+      vi.stubEnv('PI_PROVIDER', 'example');
+      vi.stubEnv('PI_MODEL', 'demo');
+      expect(readTokenfoldRoute(host, 'http://127.0.0.1:8787/').measured, `${host}: the session env answers`).toBe(
+        true,
+      );
+      vi.stubEnv('PI_PROVIDER', undefined);
+      vi.stubEnv('PI_MODEL', undefined);
+    }
+  });
+});
+
+test('one proxy upstream serves every dialect, compared by origin', () => {
+  expect(sameUpstream('http://127.0.0.1:3425/v1', 'http://127.0.0.1:3425')).toBe(true);
+  expect(sameUpstream('http://127.0.0.1:3425/v1', 'http://127.0.0.1:9999/v1')).toBe(false);
+  withHome((home) => {
+    const dir = path.join(home, '.tersio', 'tokenfold');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, 'proxy.json'),
+      JSON.stringify({ pid: process.pid, port: 8787, upstream: 'http://127.0.0.1:3425', startedAt: 1 }),
+      'utf8',
+    );
+    expect(liveTokenfoldUpstreams()).toEqual({
+      openai: 'http://127.0.0.1:3425',
+      anthropic: 'http://127.0.0.1:3425',
+    });
+  });
+});
+
+test('every model entry that names its own endpoint routes beside its provider', () => {
+  withHome((home) => {
+    const state = path.join(home, '.tersio', 'tokenfold');
+    mkdirSync(state, { recursive: true });
+    writeFileSync(
+      path.join(state, 'proxy.json'),
+      JSON.stringify({ pid: process.pid, port: 8787, upstream: 'http://127.0.0.1:3425', startedAt: 1 }),
+      'utf8',
+    );
+
+    const omp = path.join(home, '.omp', 'agent');
+    mkdirSync(omp, { recursive: true });
+    writeFileSync(path.join(omp, 'config.yml'), 'modelRoles:\n  default: magpie/openai-model\n', 'utf8');
+    const modelsFile = path.join(omp, 'models.yml');
+    const models = 'providers:\n  magpie:\n    api: openai-completions\n    baseUrl: http://127.0.0.1:3425/v1\n    models:\n      - api: openai-completions\n        id: openai-model\n      - api: anthropic-messages\n        baseUrl: http://127.0.0.1:3425\n        id: kiro/claude-haiku-4.5\n      - api: anthropic-messages\n        baseUrl: http://127.0.0.1:3425\n        id: kiro/claude-sonnet-4.5\n';
+    writeFileSync(modelsFile, models, 'utf8');
+    expect(installNativeRoute('omp', 'http://127.0.0.1:8787/').ok).toBe(true);
+    const routed = readFileSync(modelsFile, 'utf8');
+    expect(routed).toContain('baseUrl: http://127.0.0.1:8787/v1');
+    expect(routed.match(/baseUrl: http:\/\/127\.0\.0\.1:8787$/gm)).toHaveLength(2);
+    expect(removeNativeRoute('omp').ok).toBe(true);
+    expect(readFileSync(modelsFile, 'utf8')).toBe(models);
+
+    const pi = path.join(home, '.pi', 'agent');
+    mkdirSync(pi, { recursive: true });
+    writeFileSync(path.join(pi, 'settings.json'), JSON.stringify({ defaultProvider: 'magpie' }), 'utf8');
+    const piModels = path.join(pi, 'models.json');
+    const piText = JSON.stringify(
+      {
+        providers: {
+          magpie: {
+            api: 'openai-completions',
+            baseUrl: 'http://127.0.0.1:3425/v1',
+            models: [
+              { id: 'openai-model' },
+              { id: 'kiro/claude-haiku-4.5', api: 'anthropic-messages', baseUrl: 'http://127.0.0.1:3425' },
+              { id: 'kiro/claude-sonnet-4.5', api: 'anthropic-messages', baseUrl: 'http://127.0.0.1:3425' },
+            ],
+          },
+        },
+      },
+      null,
+      2,
+    );
+    writeFileSync(piModels, `${piText}\n`, 'utf8');
+    expect(installNativeRoute('pi', 'http://127.0.0.1:8787/').ok).toBe(true);
+    const piRouted = JSON.parse(readFileSync(piModels, 'utf8')) as {
+      providers: { magpie: { baseUrl: string; models: Array<{ baseUrl?: string }> } };
+    };
+    expect(piRouted.providers.magpie.baseUrl).toBe('http://127.0.0.1:8787/v1');
+    expect(piRouted.providers.magpie.models[1]!.baseUrl).toBe('http://127.0.0.1:8787');
+    expect(piRouted.providers.magpie.models[2]!.baseUrl).toBe('http://127.0.0.1:8787');
+    expect(removeNativeRoute('pi').ok).toBe(true);
+    expect(readFileSync(piModels, 'utf8')).toBe(`${piText}\n`);
+  });
+});
+
+test('OMP restores a model-level endpoint beside its provider block', () => {
+  withHome((home) => {
+    const dir = path.join(home, '.omp', 'agent');
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'models.yml');
+    writeFileSync(
+      file,
+      'providers:\n  magpie:\n    baseUrl: http://127.0.0.1:8787/v1\n    models:\n      - api: anthropic-messages\n        baseUrl: http://127.0.0.1:8787\n        id: kiro/claude-haiku-4.5\n',
+      'utf8',
+    );
+    patchState({
+      tokenfoldRoutes: {
+        omp: [
+          { file, provider: 'magpie', original: 'http://127.0.0.1:3425/v1', written: 'http://127.0.0.1:8787/v1' },
+          {
+            file,
+            provider: 'magpie',
+            model: 'kiro/claude-haiku-4.5',
+            original: 'http://127.0.0.1:3425',
+            written: 'http://127.0.0.1:8787',
+          },
+        ],
+      },
+    });
+    expect(removeNativeRoute('omp').ok).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe(
+      'providers:\n  magpie:\n    baseUrl: http://127.0.0.1:3425/v1\n    models:\n      - api: anthropic-messages\n        baseUrl: http://127.0.0.1:3425\n        id: kiro/claude-haiku-4.5\n',
+    );
   });
 });
 

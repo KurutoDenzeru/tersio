@@ -19,6 +19,7 @@ import {
   upstreamMismatches,
 } from './tokenfold-proxy.ts';
 import { liveTokenfoldUpstreams, saveDeploymentUpstreams } from './tokenfold-runtime.ts';
+import { activePiModel } from './live-model.ts';
 import { agentProviderRoute, ensureAgentProviderRoute } from './tokenfold-agent.ts';
 import { codexConfigFile } from './codex-state.ts';
 import { claudeHome } from './claude-state.ts';
@@ -30,6 +31,7 @@ import {
   dshProviders,
   jsonBaseUrl,
   jsonModelEntry,
+  liveModelFor,
   readTokenfoldRoute,
   sameProxyEndpoint,
   stripJsonComments,
@@ -448,6 +450,14 @@ function sameOrigin(a: string, b: string): boolean {
   }
 }
 
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
+}
+
 /** Write one endpoint into the provider block, or into the model entry that overrides it. */
 function writeJsonEndpoint(file: string, provider: string, model: string | null, key: string, url: string): void {
   const fresh = readJson(file);
@@ -470,9 +480,7 @@ function piTargets(host: 'pi' | 'pig'): Target[] {
   const modelsFile = path.join(dir, 'models.json');
   const models = readJson(modelsFile);
   if (!settings || !models) return [];
-  const model = typeof settings.defaultModel === 'string' ? settings.defaultModel : '';
-  const named = typeof settings.defaultProvider === 'string' ? settings.defaultProvider : '';
-  const provider = named || (model.includes('/') ? model.slice(0, model.indexOf('/')) : '');
+  const { provider } = activePiModel(settings, host);
   if (!provider) return [];
   const providers =
     models.providers && typeof models.providers === 'object' ? (models.providers as Record<string, unknown>) : {};
@@ -491,18 +499,20 @@ function piTargets(host: 'pi' | 'pig'): Target[] {
       write: (url: string) => writeJsonEndpoint(modelsFile, provider, null, providerKey, url),
     });
   }
-  // A model that names its own endpoint beats the provider's, so it is routed beside it.
-  const modelEntry = model ? jsonModelEntry(record, model, provider) : null;
-  const modelKey = modelEntry ? endpointKey(modelEntry) : '';
-  const modelId = modelEntry && typeof modelEntry.id === 'string' ? modelEntry.id : '';
-  if (modelId && modelKey) {
+  // Every model that names its own endpoint beats the provider's, so each is routed beside it.
+  for (const item of Array.isArray(record.models) ? record.models : []) {
+    if (!item || typeof item !== 'object') continue;
+    const modelEntry = item as Record<string, unknown>;
+    const id = typeof modelEntry.id === 'string' ? modelEntry.id : '';
+    const key = endpointKey(modelEntry);
+    if (!id || !key) continue;
     targets.push({
       file: modelsFile,
       provider,
-      model: modelId,
-      api,
-      original: modelEntry![modelKey] as string,
-      write: (url: string) => writeJsonEndpoint(modelsFile, provider, modelId, modelKey, url),
+      model: id,
+      api: typeof modelEntry.api === 'string' ? modelEntry.api : api,
+      original: modelEntry[key] as string,
+      write: (url: string) => writeJsonEndpoint(modelsFile, provider, id, key, url),
     });
   }
   return targets;
@@ -696,8 +706,112 @@ function ompDefaultProvider(): string {
   }
 }
 
+/** The provider omp calls: its pinned default role, or the model the running session reported. */
+function ompActiveProvider(): string {
+  return ompDefaultProvider() || liveModelFor('omp')?.provider || '';
+}
+
+/** One `baseUrl:` line in models.yml, written in place. */
+function yamlBaseUrlTarget(file: string, provider: string, api: string, line: number, original: string): Target {
+  return {
+    file,
+    provider,
+    api,
+    original,
+    write: (url: string) => {
+      const fresh = readFileSync(file, 'utf8');
+      const freshLines = fresh.split(/\r?\n/);
+      const indent = freshLines[line]?.match(/^\s*/)?.[0] ?? '    ';
+      freshLines[line] = indent + 'baseUrl: ' + url;
+      writeTextAtomic(file, freshLines.join(fresh.includes('\r\n') ? '\r\n' : '\n'));
+    },
+  };
+}
+
+interface YamlEndpointLine {
+  line: number;
+  value: string;
+  api: string;
+}
+
+function yamlValue(trimmed: string): string {
+  return trimmed.slice(trimmed.indexOf(':') + 1).trim().replace(/^['"]|['"]$/g, '');
+}
+
+interface YamlModelEndpoint extends YamlEndpointLine {
+  id: string;
+}
+
+/** The `baseUrl:` lines of one provider block: its own, and every model entry that overrides it. */
+function ompEndpointLines(
+  text: string,
+  provider: string,
+): { provider: YamlEndpointLine | null; models: YamlModelEndpoint[] } {
+  const lines = text.split(/\r?\n/);
+  let inProvider = false;
+  let inModels = false;
+  let providerApi = '';
+  let providerHit: YamlEndpointLine | null = null;
+  const models: YamlModelEndpoint[] = [];
+  let entryId = '';
+  let entryApi = '';
+  let entryBase: { line: number; value: string } | null = null;
+  const finish = (): void => {
+    if (entryId && entryBase)
+      models.push({ ...entryBase, api: entryApi || providerApi || 'openai-completions', id: entryId });
+    entryId = '';
+    entryApi = '';
+    entryBase = null;
+  };
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+    const indent = line.length - line.trimStart().length;
+    if (indent === 2 && /^[^:\s][^:]*:\s*$/.test(trimmed)) {
+      finish();
+      inProvider = trimmed.slice(0, -1) === provider;
+      inModels = false;
+      providerApi = '';
+      continue;
+    }
+    if (!inProvider) continue;
+    if (indent === 4 && trimmed === 'models:') {
+      inModels = true;
+      continue;
+    }
+    if (indent === 4 && trimmed.startsWith('api:')) {
+      providerApi = yamlValue(trimmed);
+      continue;
+    }
+    if (indent === 4 && trimmed.startsWith('baseUrl:')) {
+      providerHit = { line: i, value: yamlValue(trimmed), api: providerApi || 'openai-completions' };
+      continue;
+    }
+    if (!inModels) continue;
+    if (trimmed.startsWith('- ')) {
+      finish();
+      const rest = trimmed.slice(2).trim();
+      if (rest.startsWith('api:')) entryApi = yamlValue(rest);
+      continue;
+    }
+    if (indent < 6) continue;
+    if (trimmed.startsWith('id:')) entryId = yamlValue(trimmed);
+    else if (trimmed.startsWith('api:')) entryApi = yamlValue(trimmed);
+    else if (trimmed.startsWith('baseUrl:')) entryBase = { line: i, value: yamlValue(trimmed) };
+  }
+  finish();
+  return { provider: providerHit, models };
+}
+
+/** One `baseUrl:` line of a provider block, or of the model entry that overrides it. */
+function ompEndpointLine(text: string, provider: string, model: string | null): YamlEndpointLine | null {
+  const found = ompEndpointLines(text, provider);
+  if (!model) return found.provider;
+  return found.models.find((entry) => entry.id === model) ?? null;
+}
+
 function ompTargets(): Target[] {
-  const provider = ompDefaultProvider();
+  const provider = ompActiveProvider();
   if (!provider) return [];
   const file = ompModelsFile();
   let text: string;
@@ -706,41 +820,17 @@ function ompTargets(): Target[] {
   } catch {
     return [];
   }
-  const lines = text.split(/\r?\n/);
-  let inProvider = false;
-  let baseLine = -1;
-  let original = '';
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    const indent = line.length - line.trimStart().length;
-    if (indent === 2 && /^[^:\s][^:]*:\s*$/.test(line.trim())) {
-      inProvider = line.trim().slice(0, -1) === provider;
-      continue;
-    }
-    if (!inProvider || indent !== 4) continue;
-    if (line.trim().startsWith('baseUrl:')) {
-      baseLine = i;
-      original = line.trim().slice('baseUrl:'.length).trim().replace(/^['"]|['"]$/g, '');
-      break;
-    }
+  const found = ompEndpointLines(text, provider);
+  const targets: Target[] = [];
+  if (found.provider)
+    targets.push(yamlBaseUrlTarget(file, provider, found.provider.api, found.provider.line, found.provider.value));
+  // Every model entry that names its own endpoint beats the provider's, so each is routed beside it.
+  for (const entry of found.models) {
+    const target = yamlBaseUrlTarget(file, provider, entry.api, entry.line, entry.value);
+    target.model = entry.id;
+    targets.push(target);
   }
-  if (baseLine < 0 || !original) return [];
-  return [
-    {
-      file,
-      provider,
-      api: 'openai-completions',
-      original,
-      write: (url: string) => {
-        const fresh = readFileSync(file, 'utf8');
-        const freshLines = fresh.split(/\r?\n/);
-        const line = freshLines[baseLine] ?? '';
-        const indent = line.match(/^\s*/)?.[0] ?? '    ';
-        freshLines[baseLine] = indent + 'baseUrl: ' + url;
-        writeTextAtomic(file, freshLines.join(fresh.includes('\r\n') ? '\r\n' : '\n'));
-      },
-    },
-  ];
+  return targets;
 }
 
 const TARGET_PLANNERS: Record<NativeRouteHost, () => Target[]> = {
@@ -784,6 +874,11 @@ export function installNativeRoute(host: NativeRouteHost, proxyUrl: string = tok
       (entry) => !entry.model && entry.file === target.file && entry.provider === target.provider,
     );
     const expected = provider ? provider.original : target.original;
+    // A leftover proxy URL from an interrupted restore is ours: the provider's endpoint is the original.
+    if (sameProxyEndpoint(target.original, proxyUrl)) {
+      target.original = /anthropic/i.test(target.api) ? originOf(expected) : expected;
+      continue;
+    }
     if (!sameOrigin(target.original, expected)) {
       return {
         ok: false,
@@ -1070,24 +1165,12 @@ export function removeNativeRoute(host: NativeRouteHost): NativeRouteResult {
     try {
       const text = readFileSync(record.file, 'utf8');
       if (host === 'omp') {
+        const hit = ompEndpointLine(text, record.provider, record.model ?? null);
+        if (!hit || !sameProxyEndpoint(hit.value, record.written)) continue;
         const lines = text.split(/\r?\n/);
-        let inProvider = false;
-        let restored = false;
-        for (let i = 0; i < lines.length; i += 1) {
-          const line = lines[i]!;
-          const indent = line.length - line.trimStart().length;
-          if (indent === 2 && /^[^:\s][^:]*:\s*$/.test(line.trim())) {
-            inProvider = line.trim().slice(0, -1) === record.provider;
-            continue;
-          }
-          if (!inProvider || indent !== 4 || !line.trim().startsWith('baseUrl:')) continue;
-          const current = line.trim().slice('baseUrl:'.length).trim().replace(/^['"]|['"]$/g, '');
-          if (!sameProxyEndpoint(current, record.written)) continue;
-          lines[i] = (line.match(/^\s*/)?.[0] ?? '    ') + 'baseUrl: ' + record.original;
-          restored = true;
-          break;
-        }
-        if (restored) writeTextAtomic(record.file, lines.join(text.includes('\r\n') ? '\r\n' : '\n'));
+        const line = lines[hit.line]!;
+        lines[hit.line] = (line.match(/^\s*/)?.[0] ?? '    ') + 'baseUrl: ' + record.original;
+        writeTextAtomic(record.file, lines.join(text.includes('\r\n') ? '\r\n' : '\n'));
       } else if (host === 'dsh') {
         const block = dshProviders(text).find((entry) => entry.name === record.provider && entry.baseLine >= 0);
         if (!block) continue;

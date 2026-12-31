@@ -87,6 +87,7 @@ import {ensureTokenfoldRuntime} from '../extensions/shared/tokenfold-runtime.ts'
 import {resolveCodeGraphLibrary} from '../extensions/codegraph/shared.ts';
 import {disableCodeGraphTelemetry, installCodeGraphBundle} from '../extensions/codegraph/install.ts';
 import {routedTokenfoldUpstreams, routeHostOn} from '../extensions/shared/tokenfold-routes.ts';
+import {readTokenfoldRoute} from '../extensions/shared/tokenfold-routing.ts';
 import type {HostDefaultField, Profile} from './profile.ts';
 import {formatCliStatus, saveHostDefaults, storedProfile, storedProfileSync, writePluginSettings} from './profile.ts';
 import type {CodegraphSyncMode} from '../extensions/shared/plugin-settings.ts';
@@ -735,6 +736,11 @@ async function lifecycleTokenfold(host: HostId, enabled: boolean, profile: Profi
     // The config points the agent at the proxy, so the runtime starts first, forwarding what the route needs.
     const needs = routedTokenfoldUpstreams(host);
     if (needs.conflict) throw new Error(needs.conflict);
+    // A host that pins no provider routes on its first session, where the live model answers.
+    if (Object.keys(needs.upstreams).length === 0 && !readTokenfoldRoute(host).provider) {
+      if (!quiet && verbose) sayTagged(`  🍃 Tokenfold — ${hostEntry(host).label} routes on the first session`);
+      return;
+    }
     const runtime = await ensureTokenfoldRuntime(bin, needs.upstreams);
     if (!runtime.ok) throw new Error(runtime.detail);
     // One writer per agent, all of them Tersio's: the route is written and put back here.

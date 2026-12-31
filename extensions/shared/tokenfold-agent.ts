@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {hostCap, type HostId} from './host-caps.ts';
 import {isTokenfoldCompatibleApi} from './tokenfold-proxy.ts';
+import {activePiModel} from './live-model.ts';
 import {piAgentDir, pigAgentDir} from './utils.ts';
 
 /** The endpoint an agent's own catalog records for a provider the agent keeps built in. */
@@ -42,13 +43,6 @@ function readJson(file: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
-}
-
-function providerOf(model: string, named: string): string {
-  if (named) return named;
-  const bare = model.replace(/:[^:]+$/, '');
-  const slash = bare.indexOf('/');
-  return slash > 0 ? bare.slice(0, slash) : '';
 }
 
 /** The model entries a written block keeps: the catalog's own fields, minus endpoints that would bypass the proxy. */
@@ -117,9 +111,7 @@ function piAgentProviderRoute(host: 'pi' | 'pig'): AgentProviderRoute | null {
   const dir = host === 'pig' ? pigAgentDir() : piAgentDir();
   const settings = readJson(path.join(dir, 'settings.json'));
   if (!settings) return null;
-  const model = typeof settings.defaultModel === 'string' ? settings.defaultModel : '';
-  const named = typeof settings.defaultProvider === 'string' ? settings.defaultProvider : '';
-  const provider = providerOf(model, named);
+  const {model, provider} = activePiModel(settings, host);
   if (!provider) return null;
   const models = readJson(path.join(dir, 'models.json'));
   const providers =

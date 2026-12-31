@@ -82,11 +82,10 @@ export function liveUpstream(live: TokenfoldUpstreams, dialect: UpstreamDialect)
 }
 
 /** The same upstream, path included: a proxy pointed at another provider must not take this route. */
+/** The proxy forwards the client path as-is, so one origin serves every path and dialect. */
 export function sameUpstream(a: string, b: string): boolean {
   try {
-    const left = new URL(a);
-    const right = new URL(b);
-    return left.origin === right.origin && left.pathname.replace(/\/+$/, '') === right.pathname.replace(/\/+$/, '');
+    return new URL(a).origin === new URL(b).origin;
   } catch {
     return a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
   }

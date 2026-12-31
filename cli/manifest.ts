@@ -28,6 +28,7 @@ export const TREE_FILES: readonly string[] = [
   'shared/updater.ts',
   'shared/tokenfold-proxy.ts',
   'shared/tokenfold-agent.ts',
+  'shared/live-model.ts',
   'shared/tokenfold-routing.ts',
   'shared/tokenfold-routes.ts',
   'shared/tokenfold-runtime.ts',
