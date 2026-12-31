@@ -321,36 +321,41 @@ func UpdateCaveman() (string, error) {
 	return version, nil
 }
 
+// OMPPluginDirs lists the OMP plugin roots for the given profile environment.
+func OMPPluginDirs(home, configHome, piConfigDir, profile string) []string {
+	root := piConfigDir
+	if root == "" {
+		root = ".omp"
+	}
+	if !filepath.IsAbs(root) {
+		root = filepath.Join(home, root)
+	}
+	if configHome == "" {
+		configHome = filepath.Join(home, ".config")
+	}
+	var out []string
+	for _, base := range []string{root, filepath.Join(configHome, "omp")} {
+		out = append(out, filepath.Join(base, "plugins"))
+		if profile != "" && profile != "default" {
+			out = append(out, filepath.Join(base, "profiles", profile, "plugins"))
+		}
+	}
+	return out
+}
+
 // ompPluginTreeDirs lists the extension folders of OMP's plugin package copies.
 func ompPluginTreeDirs() []string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil
 	}
-	ompRoot := os.Getenv("PI_CONFIG_DIR")
-	if ompRoot == "" {
-		ompRoot = ".omp"
-	}
-	if !filepath.IsAbs(ompRoot) {
-		ompRoot = filepath.Join(home, ompRoot)
-	}
-	configHome := os.Getenv("XDG_CONFIG_HOME")
-	if configHome == "" {
-		configHome = filepath.Join(home, ".config")
-	}
 	profile := strings.TrimSpace(os.Getenv("OMP_PROFILE"))
 	if profile == "" {
 		profile = strings.TrimSpace(os.Getenv("PI_PROFILE"))
 	}
 	var out []string
-	for _, base := range []string{ompRoot, filepath.Join(configHome, "omp")} {
-		roots := []string{filepath.Join(base, "plugins")}
-		if profile != "" && profile != "default" {
-			roots = append(roots, filepath.Join(base, "profiles", profile, "plugins"))
-		}
-		for _, root := range roots {
-			out = append(out, filepath.Join(root, "node_modules", "@krtclcdy", "tersio", "extensions"))
-		}
+	for _, root := range OMPPluginDirs(home, os.Getenv("XDG_CONFIG_HOME"), os.Getenv("PI_CONFIG_DIR"), profile) {
+		out = append(out, filepath.Join(root, "node_modules", "@krtclcdy", "tersio", "extensions"))
 	}
 	return out
 }
