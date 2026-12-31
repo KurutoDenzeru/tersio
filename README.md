@@ -67,7 +67,7 @@ npm exec --yes --prefer-online --package=@krtclcdy/tersio@latest -- tersio insta
 
 | Need | Detail |
 |---|---|
-| Host | [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://github.com/earendil-works/pi), [OpenCode](https://opencode.ai), [PiG](https://pi-in-go.dev), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), Codex, or [Claude Code](https://code.claude.com) — `tersio install --host <omp\|pi\|opencode\|pig\|dsh\|codex\|claude>` |
+| Host | [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://github.com/earendil-works/pi), [OpenCode](https://opencode.ai), [PiG](https://pi-in-go.dev), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), [Codex](https://github.com/openai/codex), or [Claude Code](https://code.claude.com) — `tersio install --host <omp\|pi\|opencode\|pig\|dsh\|codex\|claude>` |
 | Tersio CLI | A standalone Go binary. It needs no Node.js or Bun at runtime and embeds SQLite. |
 | npm / Bun | Only for the npm/one-liner install and `npx` usage. Build the CLI from source with Go 1.26+; the TypeScript extensions and React dashboard still need Bun/Node to build and test. |
 | OS | macOS, Linux, or Windows, native (`install.ps1`). WSL works too, installed from inside it |
