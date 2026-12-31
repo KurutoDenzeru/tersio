@@ -73,6 +73,29 @@ jobs:
     with:
       os: ubuntu-26.04
 
+  go:
+    name: go
+    needs: changes
+    # Go tests read the repo's extensions/ and root files, so run on every
+    # non-docs change; the changes job still skips markdown-only PRs.
+    if: needs.changes.outputs.code == 'true' && !github.event.pull_request.draft
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Vet, test, and build
+        run: |
+          go vet ./internal/... ./cmd/...
+          go test ./internal/... ./cmd/...
+          go build -o /dev/null ./cmd/tersio
+
   check-windows:
     name: check (windows-latest)
     needs: changes
@@ -124,7 +147,7 @@ jobs:
   # green instead of leaving the matrix names missing from branch protection.
   gate:
     if: always()
-    needs: [changes, check, check-windows, macos]
+    needs: [changes, check, check-windows, go, macos]
     runs-on: ubuntu-slim
     timeout-minutes: 2
     steps:
