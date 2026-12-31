@@ -23,6 +23,12 @@ const Pin = "0.7.0"
 
 const repo = "snchimata/tokenfold"
 
+// Overridable in tests so the download and checksum paths run against a local server.
+var (
+	githubAPIBase = "https://api.github.com"
+	githubBase    = "https://github.com"
+)
+
 func assetName() (string, string) {
 	targets := map[string]string{
 		"darwin/arm64":  "tokenfold-aarch64-apple-darwin.tar.gz",
@@ -71,10 +77,15 @@ func validVersion(value string) bool {
 	return true
 }
 
+// ReleaseAPI is the GitHub latest-release endpoint for Tokenfold.
+func ReleaseAPI() string {
+	return githubAPIBase + "/repos/" + repo + "/releases/latest"
+}
+
 // LatestVersion reads the newest Tokenfold release tag, falling back to Pin.
 func LatestVersion() string {
 	client := &http.Client{Timeout: 5 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repo+"/releases/latest", nil)
+	req, err := http.NewRequest(http.MethodGet, ReleaseAPI(), nil)
 	if err != nil {
 		return Pin
 	}
@@ -122,7 +133,7 @@ func InstallBundle() (string, error) {
 	}
 	defer os.RemoveAll(stage)
 	client := &http.Client{Timeout: 5 * time.Minute}
-	base := "https://github.com/" + repo + "/releases/download/v" + version
+	base := githubBase + "/" + repo + "/releases/download/v" + version
 	archive, sums := filepath.Join(stage, asset), filepath.Join(stage, "SHA256SUMS")
 	if err := download(client, base+"/SHA256SUMS", sums); err != nil {
 		return "", err
@@ -173,5 +184,19 @@ func InstallBundle() (string, error) {
 	if err := os.Rename(extract, destination); err != nil {
 		return "", err
 	}
+	pruneBundles(filepath.Dir(destination), target+"-", filepath.Base(destination))
 	return version, nil
+}
+
+// pruneBundles removes older bundles of the same platform so one version stays on disk.
+func pruneBundles(dir, prefix, keep string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && entry.Name() != keep && strings.HasPrefix(entry.Name(), prefix) {
+			_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
+		}
+	}
 }

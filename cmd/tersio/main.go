@@ -33,7 +33,7 @@ func usage() {
 		"  tersio [command] [flags]\n\n" +
 		"Commands:\n" +
 		"  install       Set up Tersio for the installed agents\n" +
-		"  uninstall     Remove Tersio from the installed agents\n" +
+		"  uninstall     Remove Tersio from installed agents (--binaries removes add-on bundles)\n" +
 		"  update        Check for updates (--apply CLI, --addons add-ons)\n" +
 		"  doctor        Verify the install (--fix repairs trees)\n" +
 		"  modes         Read or set session defaults\n" +

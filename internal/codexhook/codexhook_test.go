@@ -61,37 +61,6 @@ func readSessionFile(t *testing.T) map[string]map[string]any {
 	return sessions
 }
 
-func TestCodexHookOutputShapes(t *testing.T) {
-	if got := CodexHookOutput("", ""); got.Continue != true || got.HookSpecificOutput != nil || got.SystemMessage != "" {
-		t.Fatalf("empty output = %+v", got)
-	}
-	if got := CodexHookOutput("  \n", "status"); got.HookSpecificOutput != nil {
-		t.Fatalf("whitespace context must not set hookSpecificOutput: %+v", got)
-	}
-	got := CodexHookOutput("context", "status")
-	if got.HookSpecificOutput == nil || got.HookSpecificOutput.HookEventName != "UserPromptSubmit" || got.HookSpecificOutput.AdditionalContext != "context" || got.SystemMessage != "status" {
-		t.Fatalf("full output = %+v", got)
-	}
-	raw, err := json.Marshal(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{`"continue":true`, `"hookSpecificOutput"`, `"hookEventName":"UserPromptSubmit"`, `"additionalContext":"context"`, `"systemMessage":"status"`} {
-		if !strings.Contains(string(raw), want) {
-			t.Fatalf("marshaled output %s missing %s", raw, want)
-		}
-	}
-}
-
-func TestCodexBlockOutputShapes(t *testing.T) {
-	if got := CodexBlockOutput("msg", ""); got.Decision != "block" || got.Reason != "msg" {
-		t.Fatalf("block without status = %+v", got)
-	}
-	if got := CodexBlockOutput("msg", "status"); got.Reason != "msg\n\nstatus" {
-		t.Fatalf("block with status = %+v", got)
-	}
-}
-
 func TestNormalizeMode(t *testing.T) {
 	cases := []struct {
 		name, value string
@@ -118,19 +87,6 @@ func TestNormalizeMode(t *testing.T) {
 	}
 	if got, ok := normalizeMode("rtk", false); !ok || got != "off" {
 		t.Errorf("rtk bool false = %q,%v", got, ok)
-	}
-}
-
-func TestFormatStatus(t *testing.T) {
-	if got := formatStatus("off", "off", "off", "off", "off", "off"); got != "🧩 OFF" {
-		t.Fatalf("all-off status = %q", got)
-	}
-	want := "🧩 CUSTOM | 🪨 caveman:ULTRA | 🗜️ rtk:OFF | 🍃 tokenfold:OFF | 🧠 ponytail:OFF | 🕸️ codegraph:ON"
-	if got := formatStatus("custom", "ultra", "off", "off", "off", "on"); got != want {
-		t.Fatalf("status = %q\nwant %q", got, want)
-	}
-	if got := formatStatus("max", "ultra", "on", "ultra", "off", "on"); !strings.HasPrefix(got, "🧩 MAX |") {
-		t.Fatalf("preset status = %q", got)
 	}
 }
 

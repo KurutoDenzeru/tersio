@@ -140,7 +140,21 @@ func installBundleStage(version string) (string, error) {
 		}
 		return "", err
 	}
+	pruneBundles(bundlesDir, target+"-", target+"-"+installed)
 	return installed, nil
+}
+
+// pruneBundles removes older bundles of the same platform so one version stays on disk.
+func pruneBundles(dir, prefix, keep string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && entry.Name() != keep && strings.HasPrefix(entry.Name(), prefix) {
+			removeWithRetries(filepath.Join(dir, entry.Name()))
+		}
+	}
 }
 
 // removeWithRetries mirrors the TS stage sweep's retries: Windows can
@@ -384,6 +398,36 @@ func LinkCLI() string {
 		return "none"
 	}
 	return "linked"
+}
+
+// Uninstall removes Tersio's CodeGraph bundles and the CLI symlink it created.
+func Uninstall() (bool, error) {
+	removed := false
+	if runtime.GOOS != "windows" {
+		if home := homeDir(); home != "" {
+			dir := filepath.Join(home, ".local", "bin")
+			link := filepath.Join(dir, "codegraph")
+			if target, err := os.Readlink(link); err == nil {
+				resolved := target
+				if !filepath.IsAbs(resolved) {
+					resolved = filepath.Join(dir, resolved)
+				}
+				if strings.HasPrefix(absClean(resolved), absClean(TersioBundleRoot())+string(os.PathSeparator)) {
+					if err := os.Remove(link); err == nil {
+						removed = true
+					}
+				}
+			}
+		}
+	}
+	dir := filepath.Join(config.Home(), "codegraph")
+	if _, err := os.Stat(dir); err == nil {
+		removed = true
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return removed, err
+	}
+	return removed, nil
 }
 
 // shimCommand mirrors the TS shim: on Windows a .cmd/.bat npm must go

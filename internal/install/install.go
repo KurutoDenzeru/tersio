@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/KurutoDenzeru/tersio/internal/activity"
+	"github.com/KurutoDenzeru/tersio/internal/codegraph"
 	"github.com/KurutoDenzeru/tersio/internal/config"
 	"github.com/KurutoDenzeru/tersio/internal/hosts"
 	"github.com/KurutoDenzeru/tersio/internal/litellm"
@@ -18,6 +19,18 @@ import (
 	"github.com/KurutoDenzeru/tersio/internal/tokenfold"
 	"github.com/KurutoDenzeru/tersio/internal/tree"
 	"github.com/KurutoDenzeru/tersio/internal/ui"
+	"github.com/KurutoDenzeru/tersio/internal/update"
+)
+
+// Binary operations are overridable in tests.
+var (
+	installTokenfold = tokenfold.InstallBundle
+	installCodegraph = codegraph.Install
+	installPonytail  = update.UpdatePonytail
+	removeTokenfold  = tokenfold.Uninstall
+	removeCodegraph  = codegraph.Uninstall
+	removePonytail   = update.UninstallPonytail
+	removeCaveman    = update.UninstallCaveman
 )
 
 type options struct {
@@ -35,6 +48,8 @@ type options struct {
 	keepPonytail  bool
 	removeRtk     bool
 	noMcp         bool
+	binaries      bool
+	binary        string
 }
 
 func valueFlag(args []string, i int, name string) (string, error) {
@@ -139,7 +154,22 @@ func parse(args []string) (options, error) {
 			opts.removeRtk = true
 		case "--no-mcp":
 			opts.noMcp = true
+		case "--binaries":
+			opts.binaries = true
+		case "--binary":
+			v, err := valueFlag(args, i, "--binary")
+			if err != nil {
+				return opts, err
+			}
+			if v != "tokenfold" && v != "codegraph" && v != "ponytail" && v != "caveman" {
+				return opts, fmt.Errorf("invalid --binary: %s. Valid: tokenfold, codegraph, ponytail", v)
+			}
+			opts.binary = v
+			i++
 		}
+	}
+	if opts.binaries && opts.binary != "" {
+		return opts, fmt.Errorf("use --binaries or --binary, not both")
 	}
 	if opts.host != "" {
 		if _, ok := hosts.Find(opts.host); !ok {
@@ -147,6 +177,84 @@ func parse(args []string) (options, error) {
 		}
 	}
 	return opts, nil
+}
+
+// installBinaries downloads the add-on bundles the install enabled.
+func installBinaries(opts options) {
+	ponytailLevel := opts.ponytail
+	if ponytailLevel == "" && opts.combo != "" {
+		_, _, ponytailLevel = comboPreset(opts.combo)
+	}
+	ponytailWanted := ponytailLevel != "" && ponytailLevel != "off"
+	if opts.dryRun {
+		if opts.tokenfold == "on" {
+			fmt.Println("  [dry-run] would install 🍃 tokenfold")
+		}
+		if opts.codegraph == "on" {
+			fmt.Println("  [dry-run] would install 🕸️ codegraph")
+		}
+		if ponytailWanted {
+			fmt.Println("  [dry-run] would install 🧠 ponytail")
+		}
+		return
+	}
+	install := func(label string, fn func() (string, error)) {
+		version, err := fn()
+		if err != nil {
+			fmt.Printf("  [warn] %s install failed: %v\n", label, err)
+			return
+		}
+		fmt.Printf("  [ok] %s %s installed\n", label, version)
+	}
+	if opts.tokenfold == "on" {
+		install("🍃 tokenfold", installTokenfold)
+	}
+	if opts.codegraph == "on" {
+		install("🕸️ codegraph", installCodegraph)
+	}
+	if ponytailWanted {
+		install("🧠 ponytail", installPonytail)
+	}
+}
+
+func removeBinary(name string, dryRun bool) bool {
+	labels := map[string]string{"tokenfold": "🍃 tokenfold", "codegraph": "🕸️ codegraph", "ponytail": "🧠 ponytail", "caveman": "🪨 caveman"}
+	label := labels[name]
+	if dryRun {
+		fmt.Printf("  [dry-run] would remove %s\n", label)
+		return true
+	}
+	fns := map[string]func() (bool, error){
+		"tokenfold": removeTokenfold,
+		"codegraph": removeCodegraph,
+		"ponytail":  removePonytail,
+		"caveman":   removeCaveman,
+	}
+	removed, err := fns[name]()
+	if err != nil {
+		fmt.Printf("  [fail] %s: %v\n", label, err)
+		return false
+	}
+	if !removed {
+		fmt.Printf("  [skip] %s not installed\n", label)
+		return true
+	}
+	fmt.Printf("  [rm] %s\n", label)
+	return true
+}
+
+func uninstallBinaries(opts options) int {
+	names := []string{"tokenfold", "codegraph", "ponytail", "caveman"}
+	if opts.binary != "" {
+		names = []string{opts.binary}
+	}
+	code := 0
+	for _, name := range names {
+		if !removeBinary(name, opts.dryRun) {
+			code = 1
+		}
+	}
+	return code
 }
 
 // comboPreset is what a Combo preset implies when no per-mode flag overrides it.
@@ -486,6 +594,7 @@ func Run(args []string) int {
 			activity.Record("agent", "Installed Tersio", h.Label, true)
 		}
 	}
+	installBinaries(opts)
 	if !opts.dryRun {
 		fmt.Println("Done — restart the host to load the new tree.")
 	}
@@ -564,6 +673,9 @@ func RunUninstall(args []string) int {
 	if err != nil {
 		fmt.Println("[fail] " + err.Error())
 		return 1
+	}
+	if opts.binaries || opts.binary != "" {
+		return uninstallBinaries(opts)
 	}
 	list := targets(opts)
 	if len(list) == 0 {

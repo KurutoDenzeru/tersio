@@ -243,6 +243,22 @@ func rewriteYAML(file, provider, url string) error {
 	return os.WriteFile(file, []byte(strings.Join(lines, "\n")), 0o644)
 }
 
+// Uninstall restores every routed provider and removes Tersio's Tokenfold bundles.
+func Uninstall() (bool, error) {
+	for id := range loadRecords() {
+		if h, ok := hosts.Find(id); ok {
+			_, _ = Route(h, false)
+		}
+	}
+	dir := filepath.Join(config.Home(), "tokenfold")
+	_, err := os.Stat(dir)
+	existed := err == nil
+	if err := os.RemoveAll(dir); err != nil {
+		return false, err
+	}
+	return existed, nil
+}
+
 // Targets lists hosts with a measured route state.
 func Targets() []map[string]any {
 	out := []map[string]any{}

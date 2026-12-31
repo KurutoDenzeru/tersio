@@ -2,6 +2,7 @@
 package update
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,8 +19,16 @@ import (
 	"github.com/KurutoDenzeru/tersio/internal/config"
 	"github.com/KurutoDenzeru/tersio/internal/hosts"
 	"github.com/KurutoDenzeru/tersio/internal/tokenfold"
-	"github.com/KurutoDenzeru/tersio/internal/tree"
 	"github.com/KurutoDenzeru/tersio/internal/ui"
+)
+
+// Overridable in tests so every download path runs against a local server.
+var (
+	releaseDownloadBase = "https://github.com/KurutoDenzeru/tersio/releases/latest/download/"
+	executablePath      = os.Executable
+	ponytailLatestURL   = "https://registry.npmjs.org/@dietrichgebert/ponytail/latest"
+	cavemanReleaseURL   = "https://api.github.com/repos/JuliusBrussee/caveman/releases/latest"
+	cavemanRawBase      = "https://raw.githubusercontent.com/JuliusBrussee/caveman"
 )
 
 // URL is the registry feed; TERSIO_UPDATE_URL points it at a stub in tests.
@@ -29,148 +38,404 @@ func AssetName() string {
 	return "tersio-" + runtime.GOOS + "-" + runtime.GOARCH
 }
 
-// Apply downloads the newest release binary and replaces the running one.
+func downloadFile(url, dest string) error {
+	client := &http.Client{Timeout: 5 * time.Minute}
+	response, err := client.Get(url)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("download %s failed: %s", url, response.Status)
+	}
+	file, err := os.Create(dest)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = io.Copy(file, response.Body)
+	return err
+}
+
+// Apply downloads the newest release binary, smoke-checks it, and replaces the running one.
 func Apply() (string, error) {
 	latest := Latest()
 	if latest == "" {
 		return "", fmt.Errorf("could not read the latest release")
 	}
-	url := "https://github.com/KurutoDenzeru/tersio/releases/latest/download/" + AssetName()
-	client := &http.Client{Timeout: 120 * time.Second}
-	response, err := client.Get(url)
+	self, err := executablePath()
 	if err != nil {
 		return "", err
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("no release binary at %s (%d)", url, response.StatusCode)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	tmp := self + ".new"
-	file, err := os.Create(tmp)
-	if err != nil {
-		return "", err
-	}
-	if _, err := io.Copy(file, response.Body); err != nil {
-		file.Close()
-		return "", err
-	}
-	file.Close()
-	if err := os.Chmod(tmp, 0o755); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmp, self); err != nil {
+	if err := installReleaseBinary(self, latest); err != nil {
 		return "", err
 	}
 	activity.Record("update", "Updated Tersio CLI", latest, true)
 	return latest, nil
 }
 
-// UpdatePonytail fetches the newest Ponytail skills and license from npm into ~/.tersio/ponytail.
-func UpdatePonytail() (string, error) {
-	client := &http.Client{Timeout: 60 * time.Second}
-	response, err := client.Get("https://registry.npmjs.org/@dietrichgebert/ponytail/latest")
-	if err != nil {
-		return "", err
+func installReleaseBinary(self, latest string) error {
+	url := releaseDownloadBase + AssetName()
+	tmp := self + ".new"
+	keepTmp := false
+	defer func() {
+		if !keepTmp {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := downloadFile(url, tmp); err != nil {
+		return err
 	}
-	defer response.Body.Close()
+	info, err := os.Stat(tmp)
+	if err != nil {
+		return err
+	}
+	if info.Size() == 0 {
+		return fmt.Errorf("downloaded release binary is empty")
+	}
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, tmp, "--version").Output()
+	if err != nil {
+		return fmt.Errorf("downloaded release failed its smoke check: %w", err)
+	}
+	want := strings.TrimPrefix(latest, "v")
+	matched := false
+	for _, field := range strings.Fields(string(out)) {
+		if strings.TrimPrefix(field, "v") == want {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return fmt.Errorf("downloaded release reported %q, want %s", strings.TrimSpace(string(out)), latest)
+	}
+	if err := os.Rename(tmp, self); err != nil {
+		return err
+	}
+	keepTmp = true
+	return nil
+}
+
+// UpdatePonytail fetches the newest Ponytail skills and license from npm, validates
+// them in a staging folder, then swaps them into ~/.tersio/ponytail.
+func UpdatePonytail() (string, error) {
 	var meta struct {
 		Version string `json:"version"`
 		Dist    struct {
 			Tarball string `json:"tarball"`
 		} `json:"dist"`
 	}
-	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&meta) != nil || meta.Version == "" || meta.Dist.Tarball == "" {
+	if fetchJSON(ponytailLatestURL, &meta) != nil || meta.Version == "" || meta.Dist.Tarball == "" {
 		return "", fmt.Errorf("could not read the latest Ponytail release from npm")
 	}
-	archiveResponse, err := client.Get(meta.Dist.Tarball)
-	if err != nil {
+	if err := os.MkdirAll(config.Home(), 0o755); err != nil {
 		return "", err
 	}
-	defer archiveResponse.Body.Close()
-	if archiveResponse.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("ponytail download failed: %s", archiveResponse.Status)
-	}
-	stage, err := os.MkdirTemp("", "tersio-ponytail-")
+	stage, err := os.MkdirTemp(config.Home(), ".ponytail-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(stage)
 	archive := filepath.Join(stage, "pkg.tgz")
-	file, err := os.Create(archive)
-	if err != nil {
+	if err := downloadFile(meta.Dist.Tarball, archive); err != nil {
 		return "", err
 	}
-	if _, err := io.Copy(file, archiveResponse.Body); err != nil {
-		file.Close()
+	extract := filepath.Join(stage, "extract")
+	if err := os.MkdirAll(extract, 0o755); err != nil {
 		return "", err
 	}
-	file.Close()
-	target := filepath.Join(config.Home(), "ponytail")
-	if err := os.MkdirAll(target, 0o755); err != nil {
-		return "", err
-	}
-	paths := []string{"package/LICENSE", "package/package.json"}
+	files := []string{"LICENSE", "package.json"}
 	for _, name := range []string{"ponytail", "ponytail-audit", "ponytail-debt", "ponytail-gain", "ponytail-help", "ponytail-review"} {
-		paths = append(paths, "package/skills/"+name+"/SKILL.md")
+		files = append(files, "skills/"+name+"/SKILL.md")
 	}
-	args := append([]string{"-xzf", archive, "-C", target, "--strip-components=1"}, paths...)
+	args := []string{"-xzf", archive, "-C", extract, "--strip-components=1"}
+	for _, file := range files {
+		args = append(args, "package/"+file)
+	}
 	if err := exec.Command("tar", args...).Run(); err != nil {
+		return "", fmt.Errorf("ponytail extract failed: %w", err)
+	}
+	for _, file := range files {
+		if _, err := os.Stat(filepath.Join(extract, filepath.FromSlash(file))); err != nil {
+			return "", fmt.Errorf("ponytail archive missing %s", file)
+		}
+	}
+	if err := verifyPonytailVersion(extract, meta.Version); err != nil {
+		return "", err
+	}
+	if err := swapDir(extract, filepath.Join(config.Home(), "ponytail")); err != nil {
 		return "", err
 	}
 	activity.Record("update", "Updated Ponytail", meta.Version, true)
 	return meta.Version, nil
 }
 
-// UpdateCaveman refreshes the bundled Caveman rule files in every installed host tree.
-func UpdateCaveman() (string, error) {
-	source, err := tree.SourceDir()
+func verifyPonytailVersion(dir, want string) error {
+	raw, err := os.ReadFile(filepath.Join(dir, "package.json"))
 	if err != nil {
-		return "", err
+		return err
 	}
-	copied := 0
+	var pkg struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &pkg); err != nil || pkg.Version != want {
+		return fmt.Errorf("ponytail archive version %q does not match %q", pkg.Version, want)
+	}
+	return nil
+}
+
+// swapDir replaces target with stage, restoring the old folder if the swap fails.
+func swapDir(stage, target string) error {
+	backup := target + ".bak"
+	_ = os.RemoveAll(backup)
+	hadTarget := false
+	if _, err := os.Stat(target); err == nil {
+		if err := os.Rename(target, backup); err != nil {
+			return err
+		}
+		hadTarget = true
+	}
+	if err := os.Rename(stage, target); err != nil {
+		if hadTarget {
+			_ = os.Rename(backup, target)
+		}
+		return err
+	}
+	if hadTarget {
+		_ = os.RemoveAll(backup)
+	}
+	return nil
+}
+
+var cavemanRules = []struct {
+	name  string
+	body  string
+	adapt bool
+}{
+	{"rule.md", "skills/caveman/SKILL.md", true},
+	{"rule-ultra.md", "skills/ultracave/SKILL.md", false},
+	{"rule-megacave.md", "skills/megacave/SKILL.md", false},
+}
+
+func adaptCavemanFull(text string) string {
+	return strings.ReplaceAll(text, "`/caveman-compress` exempt.", "`/caveman-compress`, where the host offers it, is exempt.")
+}
+
+// UninstallPonytail removes the npm-installed Ponytail skills directory.
+func UninstallPonytail() (bool, error) {
+	dir := filepath.Join(config.Home(), "ponytail")
+	_, err := os.Stat(dir)
+	existed := err == nil
+	if err := os.RemoveAll(dir); err != nil {
+		return false, err
+	}
+	_ = os.RemoveAll(dir + ".bak")
+	return existed, nil
+}
+
+// UninstallCaveman removes the Caveman rule files from every installed host
+// extension tree and OMP plugin copy. It returns true if any files were removed.
+func UninstallCaveman() (bool, error) {
+	removed := false
+	dirs := map[string]bool{}
 	for _, h := range hosts.InstalledHosts() {
-		target := h.ExtensionsDir()
-		if target == "" {
-			continue
-		}
-		for _, rel := range tree.FilesFor(h.ID) {
-			if !strings.HasPrefix(rel, "caveman/") {
-				continue
-			}
-			raw, err := os.ReadFile(filepath.Join(source, "extensions", filepath.FromSlash(rel)))
-			if err != nil {
-				continue
-			}
-			dest := filepath.Join(target, filepath.FromSlash(rel))
-			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-				return "", err
-			}
-			if err := os.WriteFile(dest, raw, 0o644); err != nil {
-				return "", err
-			}
-			copied++
+		if dir := h.ExtensionsDir(); dir != "" {
+			dirs[dir] = true
 		}
 	}
-	if copied == 0 {
+	for _, dir := range ompPluginTreeDirs() {
+		dirs[dir] = true
+	}
+	for dir := range dirs {
+		cavemanDir := filepath.Join(dir, "caveman")
+		for _, name := range []string{"rule.md", "rule-ultra.md", "rule-megacave.md"} {
+			if _, err := os.Stat(filepath.Join(cavemanDir, name)); err == nil {
+				removed = true
+			}
+		}
+		if err := os.RemoveAll(cavemanDir); err != nil {
+			return removed, err
+		}
+	}
+	return removed, nil
+}
+
+// UpdateCaveman fetches the latest Caveman release bodies and refreshes the rule
+// files in every installed host extension tree, rolling back on any write error.
+func UpdateCaveman() (string, error) {
+	var release struct {
+		TagName string `json:"tag_name"`
+	}
+	if err := fetchJSON(cavemanReleaseURL, &release); err != nil || strings.TrimSpace(release.TagName) == "" {
+		return "", fmt.Errorf("could not read the latest Caveman release")
+	}
+	tag := strings.TrimSpace(release.TagName)
+	seen := map[string]bool{}
+	var targets []string
+	add := func(dir string) {
+		if dir == "" || seen[dir] {
+			return
+		}
+		if info, err := os.Stat(filepath.Join(dir, "caveman")); err == nil && info.IsDir() {
+			seen[dir] = true
+			targets = append(targets, dir)
+		}
+	}
+	for _, h := range hosts.InstalledHosts() {
+		add(h.ExtensionsDir())
+	}
+	for _, dir := range ompPluginTreeDirs() {
+		add(dir)
+	}
+	if len(targets) == 0 {
 		return "", fmt.Errorf("no installed host extension tree to refresh")
 	}
-	version := "5.1.0"
-	if data, err := os.ReadFile(filepath.Join(config.Home(), "state.json")); err == nil {
-		var state struct {
-			CavemanUpstream struct {
-				Tag string `json:"tag"`
-			} `json:"cavemanUpstream"`
+	bodies := make([]string, len(cavemanRules))
+	for i, rule := range cavemanRules {
+		text, err := fetchText(cavemanRawBase + "/" + tag + "/" + rule.body)
+		if err != nil {
+			return "", fmt.Errorf("caveman %s: %w", rule.name, err)
 		}
-		if json.Unmarshal(data, &state) == nil && strings.TrimSpace(state.CavemanUpstream.Tag) != "" {
-			version = strings.TrimPrefix(strings.TrimSpace(state.CavemanUpstream.Tag), "v")
+		if strings.TrimSpace(text) == "" {
+			return "", fmt.Errorf("caveman %s is empty at %s", rule.name, tag)
+		}
+		if rule.adapt {
+			text = adaptCavemanFull(text)
+		}
+		bodies[i] = text
+	}
+	for _, dir := range targets {
+		if err := applyCaveman(dir, bodies); err != nil {
+			return "", err
 		}
 	}
+	if err := saveCavemanTag(tag); err != nil {
+		return "", err
+	}
+	version := strings.TrimPrefix(tag, "v")
 	activity.Record("update", "Updated Caveman rule", version, true)
 	return version, nil
+}
+
+// ompPluginTreeDirs lists the extension folders of OMP's plugin package copies.
+func ompPluginTreeDirs() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	ompRoot := os.Getenv("PI_CONFIG_DIR")
+	if ompRoot == "" {
+		ompRoot = ".omp"
+	}
+	if !filepath.IsAbs(ompRoot) {
+		ompRoot = filepath.Join(home, ompRoot)
+	}
+	configHome := os.Getenv("XDG_CONFIG_HOME")
+	if configHome == "" {
+		configHome = filepath.Join(home, ".config")
+	}
+	profile := strings.TrimSpace(os.Getenv("OMP_PROFILE"))
+	if profile == "" {
+		profile = strings.TrimSpace(os.Getenv("PI_PROFILE"))
+	}
+	var out []string
+	for _, base := range []string{ompRoot, filepath.Join(configHome, "omp")} {
+		roots := []string{filepath.Join(base, "plugins")}
+		if profile != "" && profile != "default" {
+			roots = append(roots, filepath.Join(base, "profiles", profile, "plugins"))
+		}
+		for _, root := range roots {
+			out = append(out, filepath.Join(root, "node_modules", "@krtclcdy", "tersio", "extensions"))
+		}
+	}
+	return out
+}
+
+func applyCaveman(extDir string, bodies []string) error {
+	type saved struct {
+		path string
+		old  []byte
+		had  bool
+	}
+	var done []saved
+	rollback := func() {
+		for i := len(done) - 1; i >= 0; i-- {
+			item := done[i]
+			if item.had {
+				_ = os.WriteFile(item.path, item.old, 0o644)
+			} else {
+				_ = os.Remove(item.path)
+			}
+		}
+	}
+	for i, rule := range cavemanRules {
+		dest := filepath.Join(extDir, "caveman", rule.name)
+		old, err := os.ReadFile(dest)
+		had := err == nil
+		if had {
+			_ = os.WriteFile(dest+".bak", old, 0o644)
+		}
+		done = append(done, saved{dest, old, had})
+		if err := writeFileAtomic(dest, []byte(bodies[i]), 0o644); err != nil {
+			rollback()
+			return fmt.Errorf("caveman %s: %w", rule.name, err)
+		}
+		written, err := os.ReadFile(dest)
+		if err != nil || string(written) != bodies[i] {
+			rollback()
+			return fmt.Errorf("caveman %s did not match the fetched body", rule.name)
+		}
+	}
+	return nil
+}
+
+func saveCavemanTag(tag string) error {
+	path := filepath.Join(config.Home(), "state.json")
+	state := map[string]any{}
+	if raw, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(raw, &state); err != nil {
+			return fmt.Errorf("state.json is not valid JSON: %w", err)
+		}
+		if state == nil {
+			state = map[string]any{}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	state["cavemanUpstream"] = map[string]any{"tag": tag, "at": time.Now().UnixMilli()}
+	raw, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, append(raw, '\n'), 0o600)
+}
+
+func writeFileAtomic(dest string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tersio-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(name, mode); err != nil {
+		return err
+	}
+	return os.Rename(name, dest)
 }
 
 // Addons updates the add-ons Tersio owns: Tokenfold, CodeGraph, and Ponytail.
@@ -209,33 +474,57 @@ func ReleasesURL() string {
 	return "https://api.github.com/repos/KurutoDenzeru/tersio/releases/latest"
 }
 
-// FetchVersion reads one version field from a JSON feed, trimming a leading v.
-func FetchVersion(url, field string) string {
+func githubToken() string {
+	if token := os.Getenv("GITHUB_TOKEN"); token != "" {
+		return token
+	}
+	return os.Getenv("GH_TOKEN")
+}
+
+func fetchJSON(url string, out any) error {
 	client := &http.Client{Timeout: 5 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return ""
+		return err
 	}
 	req.Header.Set("Accept", "application/json")
 	if strings.HasPrefix(url, "https://api.github.com/") {
-		token := os.Getenv("GITHUB_TOKEN")
-		if token == "" {
-			token = os.Getenv("GH_TOKEN")
-		}
-		if token != "" {
+		if token := githubToken(); token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 	}
 	response, err := client.Do(req)
 	if err != nil {
-		return ""
+		return err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return ""
+		return fmt.Errorf("%s answered %s", url, response.Status)
 	}
+	return json.NewDecoder(response.Body).Decode(out)
+}
+
+func fetchText(url string) (string, error) {
+	client := &http.Client{Timeout: 30 * time.Second}
+	response, err := client.Get(url)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s answered %s", url, response.Status)
+	}
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// FetchVersion reads one version field from a JSON feed, trimming a leading v.
+func FetchVersion(url, field string) string {
 	var body map[string]json.RawMessage
-	if json.NewDecoder(response.Body).Decode(&body) != nil {
+	if fetchJSON(url, &body) != nil {
 		return ""
 	}
 	var value string

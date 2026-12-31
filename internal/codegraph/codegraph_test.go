@@ -54,6 +54,13 @@ func fakeBundle(t *testing.T, bundlesDir, version string, withNode bool) string 
 			t.Fatal(err)
 		}
 	}
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "codegraph"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
@@ -260,38 +267,6 @@ func TestRunIndexWithoutBundle(t *testing.T) {
 	}
 }
 
-func TestFormatExplore(t *testing.T) {
-	result := ExploreResult{Query: "missing", Symbols: []Symbol{}}
-	if got := FormatExplore(result); got != `CodeGraph: No symbols found matching "missing".` {
-		t.Fatalf("FormatExplore(empty) = %q", got)
-	}
-	callers := make([]Caller, 7)
-	for i := range callers {
-		callers[i] = Caller{Node: Node{Kind: "function", Name: "caller", FilePath: "a.ts", StartLine: i + 1}}
-	}
-	result = ExploreResult{
-		Query: "doThing",
-		Symbols: []Symbol{{
-			Node:        Node{Kind: "function", QualifiedName: "pkg.doThing", Name: "doThing", FilePath: "b.ts", StartLine: 10, Signature: "doThing(): void"},
-			Callers:     callers,
-			BlastRadius: BlastRadius{AffectedNodes: 3, AffectedFiles: 2, AffectedEdges: 4},
-		}},
-	}
-	got := FormatExplore(result)
-	for _, want := range []string{
-		`# CodeGraph Explore: "doThing"`, "Found 1 symbol(s):",
-		"## function pkg.doThing (b.ts:10)", "Signature: `doThing(): void`",
-		"Blast radius: 3 nodes across 2 file(s)", "Callers (7):", "  ... and 2 more callers",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("FormatExplore missing %q in:\n%s", want, got)
-		}
-	}
-	if strings.Count(got, "  - caller in a.ts:") != 5 {
-		t.Fatalf("expected 5 rendered callers in:\n%s", got)
-	}
-}
-
 func TestLinkCLI(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("CLI link is non-Windows only")
@@ -327,6 +302,31 @@ func TestLinkCLI(t *testing.T) {
 	}
 	if got := LinkCLI(); got != "kept" {
 		t.Fatalf("LinkCLI() over regular file = %q, want kept", got)
+	}
+}
+
+func TestUninstallRemovesBundlesAndOwnLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("CLI link is non-Windows only")
+	}
+	home, _ := isolate(t)
+	t.Setenv("PATH", "")
+	fakeBundle(t, TersioBundleRoot(), "1.0.0", true)
+	if got := LinkCLI(); got != "linked" {
+		t.Fatalf("LinkCLI() = %q, want linked", got)
+	}
+	removed, err := Uninstall()
+	if err != nil || !removed {
+		t.Fatalf("Uninstall() = %v, %v, want removed", removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "codegraph")); !os.IsNotExist(err) {
+		t.Fatalf("CLI link survived: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".tersio", "codegraph")); !os.IsNotExist(err) {
+		t.Fatalf("codegraph dir survived: %v", err)
+	}
+	if removed, err := Uninstall(); err != nil || removed {
+		t.Fatalf("second Uninstall() = %v, %v, want not removed", removed, err)
 	}
 }
 

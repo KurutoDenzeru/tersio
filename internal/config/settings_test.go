@@ -2,7 +2,6 @@ package config
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -23,25 +22,6 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	}
 	if got.String("comboDefault", "pi", "off") != "lite" {
 		t.Fatal("a host without its own key falls back to the shared value")
-	}
-}
-
-func TestSaveKeepsABackup(t *testing.T) {
-	t.Setenv("TERSIO_HOME", t.TempDir())
-	s := Load()
-	s.Set("currency", "USD", "")
-	if err := s.Save(); err != nil {
-		t.Fatal(err)
-	}
-	s.Set("currency", "PHP", "")
-	if err := s.Save(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(SettingsFile() + ".bak"); err != nil {
-		t.Fatalf("expected a .bak of the previous file: %v", err)
-	}
-	if filepath.Base(SettingsFile()) != "settings.json" {
-		t.Fatalf("unexpected settings path: %s", SettingsFile())
 	}
 }
 

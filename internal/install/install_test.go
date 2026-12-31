@@ -2,6 +2,7 @@ package install
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,8 @@ func TestParseRejectsBadValues(t *testing.T) {
 		{"--codegraph-sync", "weekly"},
 		{"--host", "nope"},
 		{"--combo-default"},
+		{"--binary", "nope"},
+		{"--binaries", "--binary", "tokenfold"},
 	} {
 		if _, err := parse(args); err == nil {
 			t.Fatalf("parse(%v) should fail", args)
@@ -224,5 +227,151 @@ func TestInstallOpencodeRegistersPluginAndMcp(t *testing.T) {
 	mcp, _ := data["mcp"].(map[string]any)
 	if mcp["tersio"] == nil {
 		t.Fatalf("opencode mcp entry missing: %#v", data)
+	}
+}
+
+func TestInstallUninstallRunsHostPluginManagers(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id, installArgs, removeArgs, envName string
+	}{
+		{"omp", "plugin install @krtclcdy/tersio", "plugin uninstall @krtclcdy/tersio", "OMP_AGENT_DIR"},
+		{"dsh", "plugin --profile web add @krtclcdy/tersio", "plugin --profile web remove @krtclcdy/tersio", "DSH_HOME"},
+		{"claude", "plugin install tersio@tersio --scope user", "plugin uninstall tersio@tersio", "CLAUDE_CONFIG_DIR"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("TERSIO_HOME", t.TempDir())
+			t.Setenv("TERSIO_SOURCE", root)
+			t.Setenv(tc.envName, t.TempDir())
+			logPath := filepath.Join(t.TempDir(), "calls.log")
+			t.Setenv("FAKE_HOST_LOG", logPath)
+			binDir := t.TempDir()
+			script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FAKE_HOST_LOG\"\n"
+			if err := os.WriteFile(filepath.Join(binDir, tc.id), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", binDir)
+
+			if code := Run([]string{"--host", tc.id, "--yes"}); code != 0 {
+				t.Fatalf("install exit = %d", code)
+			}
+			if code := RunUninstall([]string{"--host", tc.id, "--yes"}); code != 0 {
+				t.Fatalf("uninstall exit = %d", code)
+			}
+			raw, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			if len(lines) != 2 || lines[0] != tc.installArgs || lines[1] != tc.removeArgs {
+				t.Fatalf("plugin manager calls = %#v, want [%q %q]", lines, tc.installArgs, tc.removeArgs)
+			}
+		})
+	}
+}
+
+func TestInstallRunsSelectedBinaries(t *testing.T) {
+	_, _ = setupPi(t)
+	var calls []string
+	previousT, previousC, previousP := installTokenfold, installCodegraph, installPonytail
+	t.Cleanup(func() { installTokenfold, installCodegraph, installPonytail = previousT, previousC, previousP })
+	installTokenfold = func() (string, error) { calls = append(calls, "tokenfold"); return "1.0.0", nil }
+	installCodegraph = func() (string, error) { calls = append(calls, "codegraph"); return "2.0.0", nil }
+	installPonytail = func() (string, error) { calls = append(calls, "ponytail"); return "3.0.0", nil }
+
+	if code := Run([]string{"--host", "pi", "--yes", "--combo-default", "lite", "--tokenfold-default", "on", "--codegraph-default", "on"}); code != 0 {
+		t.Fatalf("install exit = %d", code)
+	}
+	if strings.Join(calls, ",") != "tokenfold,codegraph,ponytail" {
+		t.Fatalf("binary installs = %v, want all three", calls)
+	}
+
+	calls = nil
+	if code := Run([]string{"--host", "pi", "--yes", "--dry-run", "--combo-default", "lite", "--tokenfold-default", "on", "--codegraph-default", "on"}); code != 0 {
+		t.Fatalf("dry-run exit = %d", code)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("dry-run installed binaries: %v", calls)
+	}
+}
+
+func TestInstallBinaryFailureWarnsAndContinues(t *testing.T) {
+	_, _ = setupPi(t)
+	var calls []string
+	previousT, previousC, previousP := installTokenfold, installCodegraph, installPonytail
+	t.Cleanup(func() { installTokenfold, installCodegraph, installPonytail = previousT, previousC, previousP })
+	installTokenfold = func() (string, error) { calls = append(calls, "tokenfold"); return "", errors.New("offline") }
+	installCodegraph = func() (string, error) { calls = append(calls, "codegraph"); return "2.0.0", nil }
+	installPonytail = func() (string, error) { calls = append(calls, "ponytail"); return "3.0.0", nil }
+
+	if code := Run([]string{"--host", "pi", "--yes", "--combo-default", "lite", "--tokenfold-default", "on", "--codegraph-default", "on"}); code != 0 {
+		t.Fatalf("install exit = %d, want 0 despite one binary failing", code)
+	}
+	if strings.Join(calls, ",") != "tokenfold,codegraph,ponytail" {
+		t.Fatalf("binary installs = %v, want all three attempted", calls)
+	}
+}
+
+func TestUninstallBinaries(t *testing.T) {
+	var calls []string
+	previousT, previousC, previousP, previousV := removeTokenfold, removeCodegraph, removePonytail, removeCaveman
+	t.Cleanup(func() {
+		removeTokenfold, removeCodegraph, removePonytail, removeCaveman = previousT, previousC, previousP, previousV
+	})
+	removeTokenfold = func() (bool, error) { calls = append(calls, "tokenfold"); return true, nil }
+	removeCodegraph = func() (bool, error) { calls = append(calls, "codegraph"); return false, nil }
+	removePonytail = func() (bool, error) { calls = append(calls, "ponytail"); return true, nil }
+	removeCaveman = func() (bool, error) { calls = append(calls, "caveman"); return true, nil }
+
+	if code := RunUninstall([]string{"--binaries", "--yes"}); code != 0 {
+		t.Fatalf("uninstall --binaries exit = %d", code)
+	}
+	if strings.Join(calls, ",") != "tokenfold,codegraph,ponytail,caveman" {
+		t.Fatalf("removed binaries = %v", calls)
+	}
+	calls = nil
+	if code := RunUninstall([]string{"--binary", "codegraph", "--yes"}); code != 0 {
+		t.Fatalf("uninstall --binary exit = %d", code)
+	}
+	if strings.Join(calls, ",") != "codegraph" {
+		t.Fatalf("single binary removal = %v", calls)
+	}
+	calls = nil
+	if code := RunUninstall([]string{"--binaries", "--dry-run"}); code != 0 {
+		t.Fatalf("dry-run uninstall exit = %d", code)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("dry-run removed binaries: %v", calls)
+	}
+	removeCaveman = func() (bool, error) { return false, errors.New("boom") }
+	if code := RunUninstall([]string{"--binary", "caveman", "--yes"}); code != 1 {
+		t.Fatalf("failed binary removal exit = %d, want 1", code)
+	}
+}
+
+func TestInstallContinuesWhenHostPluginManagerFails(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("TERSIO_HOME", t.TempDir())
+	t.Setenv("TERSIO_SOURCE", root)
+	t.Setenv("DSH_HOME", t.TempDir())
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "dsh"), []byte("#!/bin/sh\necho boom >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	if code := Run([]string{"--host", "dsh", "--yes"}); code != 0 {
+		t.Fatalf("install should continue after a failing plugin manager, exit = %d", code)
 	}
 }

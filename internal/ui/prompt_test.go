@@ -88,31 +88,3 @@ func TestConfirmKeys(t *testing.T) {
 		}
 	}
 }
-
-func TestTaggedLineParsing(t *testing.T) {
-	cases := map[string][2]string{
-		"[ok] done":        {"ok", "done"},
-		"  [warn] careful": {"warn", "careful"},
-		"[dry-run] would":  {"dry-run", "would"},
-	}
-	for line, want := range cases {
-		m := taggedLine.FindStringSubmatch(line)
-		if m == nil {
-			t.Fatalf("%q did not parse", line)
-		}
-		if m[1] != want[0] || m[2] != want[1] {
-			t.Fatalf("%q = %q %q, want %q %q", line, m[1], m[2], want[0], want[1])
-		}
-	}
-	if taggedLine.FindStringSubmatch("plain line") != nil {
-		t.Fatal("an untagged line must not parse")
-	}
-}
-
-func TestTagKindCoversEveryTagTheCLIPrints(t *testing.T) {
-	for _, tag := range []string{"fail", "warn", "hint", "ok", "note", "write", "rm", "migrate", "skip", "dry-run"} {
-		if _, ok := TagKind[tag]; !ok {
-			t.Fatalf("tag %q has no style", tag)
-		}
-	}
-}

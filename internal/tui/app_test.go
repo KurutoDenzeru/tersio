@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -74,21 +75,39 @@ func TestHostPagesRenderSingleChoiceLists(t *testing.T) {
 	}
 }
 func TestBinaryChoicesIncludeCurrentAndLatest(t *testing.T) {
-	choices := binaryChoices([]binaryStatus{{name: "tokenfold", current: "1.0", latest: "2.0"}, {name: "ponytail", current: "1.2"}, {name: "caveman", current: "v5.1.0"}})
+	settings := config.Settings{
+		"cavemanDefault":   "lite",
+		"rtkDefault":       true,
+		"tokenfoldDefault": "off",
+		"ponytailDefault":  "lite",
+		"codegraphDefault": "on",
+	}
+	choices := binaryChoices([]binaryStatus{{name: "tokenfold", current: "1.0", latest: "2.0"}, {name: "ponytail", current: "1.2", latest: "1.2"}, {name: "caveman", current: "v5.1.0"}}, settings)
 	if len(choices) != 6 {
 		t.Fatalf("got %d binary choices, want 6", len(choices))
 	}
-	if choices[0].hint != "1.0 -> 2.0" {
-		t.Errorf("tokenfold stale jump = %q", choices[0].hint)
+	for i, want := range []string{
+		"🪨 caveman:LITE",
+		"🗜️ rtk:ON",
+		"🍃 tokenfold:OFF",
+		"🧠 ponytail:LITE",
+		"🕸️ codegraph:ON",
+	} {
+		if choices[i].label != want {
+			t.Errorf("choice %d label = %q, want %q", i, choices[i].label, want)
+		}
 	}
-	if choices[1].hint != "not installed" {
-		t.Errorf("missing binary hint = %q", choices[1].hint)
+	if choices[2].hint != "1.0 -> 2.0" {
+		t.Errorf("tokenfold stale jump = %q", choices[2].hint)
 	}
-	if choices[3].label != "Ponytail" || choices[3].hint != "up to date 1.2" {
+	if choices[4].hint != "not installed" {
+		t.Errorf("missing codegraph hint = %q", choices[4].hint)
+	}
+	if choices[3].hint != "up to date 1.2" {
 		t.Errorf("Ponytail hint = %+v", choices[3])
 	}
-	if choices[2].hint != "not installed" || choices[4].hint != "up to date 5.1.0" {
-		t.Errorf("RTK/Caveman hints = %+v %+v", choices[2], choices[4])
+	if choices[1].hint != "not installed" || choices[0].hint != "latest unknown" {
+		t.Errorf("RTK/Caveman hints = %+v %+v", choices[1], choices[0])
 	}
 	if choices[5].key != "everything" {
 		t.Fatalf("Everything update missing: %+v", choices[5])
@@ -96,7 +115,7 @@ func TestBinaryChoicesIncludeCurrentAndLatest(t *testing.T) {
 }
 func TestUpdateCheckStateAndTransition(t *testing.T) {
 	model := newModel("2.25.31")
-	model.cursor = 2
+	model.page, model.cursor = "home", 2
 	updated, cmd := model.enter()
 	checking := updated.(Model)
 	if checking.page != "update-checking" || !checking.busy || cmd == nil {
@@ -128,7 +147,7 @@ func TestUpdateBinariesOpensNativeSingleChoicePage(t *testing.T) {
 	if got.page != "update-binaries" || cmd != nil {
 		t.Fatal("binary page did not open cleanly")
 	}
-	for _, name := range []string{"tokenfold", "codegraph", "RTK", "Ponytail", "Caveman", "Everything", "1.2.3 -> 2.0"} {
+	for _, name := range []string{"🪨 caveman", "🗜️ rtk", "🍃 tokenfold", "🧠 ponytail", "🕸️ codegraph", "Everything", "1.2.3 -> 2.0"} {
 		if !strings.Contains(got.View(), name) {
 			t.Errorf("binary page missing %q", name)
 		}
@@ -141,13 +160,21 @@ func TestBinaryEnterRunsExactlySelectedAction(t *testing.T) {
 	model := newModel("2.25.31")
 	model.page, model.cursor = "update-binaries", 3
 	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd == nil || updated.(Model).page != "result" {
-		t.Fatal("Ponytail should now be selectable and start action")
+	if cmd != nil || updated.(Model).page != "update-binary-confirm" {
+		t.Fatal("Enter should open the confirmation dialog")
 	}
-	model.cursor = 2
-	updated, cmd = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m2 := updated.(Model)
+	updated, cmd = m2.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd == nil || updated.(Model).page != "result" {
-		t.Fatal("Enter should start selected RTK action")
+		t.Fatal("confirming should start the Ponytail action")
+	}
+	m2.page, m2.cursor = "update-binaries", 1
+	m2.binaryTarget = ""
+	updated, _ = m2.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m2 = updated.(Model)
+	updated, cmd = m2.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil || updated.(Model).page != "result" {
+		t.Fatal("confirming should start the RTK action")
 	}
 	if result, ok := cmd().(bodyMsg); !ok || !strings.Contains(result.text, "RTK updates itself") {
 		t.Fatalf("selected RTK action result = %#v", result)
@@ -227,6 +254,7 @@ func TestFormatCliStatus(t *testing.T) {
 }
 func TestHomeDisplaysClackStatus(t *testing.T) {
 	model := newModel("2.25.31")
+	model.page = "home"
 	if !strings.Contains(model.View(), "🧩 ") {
 		t.Fatalf("home missing mode status: %s", model.View())
 	}
@@ -243,19 +271,65 @@ func TestEveryPageShowsBannerAndStatus(t *testing.T) {
 	}
 }
 
-func TestUninstallMenuDropsManagedPackages(t *testing.T) {
+func TestUninstallMenuListsManagedBinaries(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("TERSIO_HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	bundle := filepath.Join(home, "tokenfold", "bundles", runtime.GOOS+"-"+runtime.GOARCH+"-1.0.0")
+	if err := os.MkdirAll(bundle, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "tokenfold"), []byte("#!/bin/sh\necho \"tokenfold 1.0.0\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pony := filepath.Join(home, "ponytail")
+	if err := os.MkdirAll(pony, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pony, "package.json"), []byte(`{"version":"1.2.3"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	items := uninstallItems()
+	if len(items) != 1 || items[0].key != "binaries" || !strings.Contains(items[0].hint, "tokenfold") || !strings.Contains(items[0].hint, "ponytail") {
+		t.Fatalf("uninstall items = %#v", items)
+	}
 	model := newModel("2.25.31")
-	model.page = "uninstall"
-	model.statuses = []binaryStatus{{name: "tokenfold", current: "1.0"}}
-	view := model.View()
-	for _, forbidden := range []string{"Everything", "Binaries", "Remove managed packages"} {
-		if strings.Contains(view, forbidden) {
-			t.Fatalf("uninstall still offers %q:\n%s", forbidden, view)
-		}
+	model.page, model.cursor = "uninstall", 0
+	press := func(m Model) Model {
+		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		return updated.(Model)
+	}
+	m := press(model)
+	if m.page != "uninstall-binaries" {
+		t.Fatalf("page = %q, want uninstall-binaries", m.page)
+	}
+	m = press(m)
+	if m.page != "uninstall-binary-confirm" || m.binaryTarget != "tokenfold" {
+		t.Fatalf("confirm page = %q target = %q", m.page, m.binaryTarget)
+	}
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if updated.(Model).page != "result" || cmd == nil {
+		t.Fatal("binary uninstall did not start")
+	}
+	if result, ok := cmd().(bodyMsg); !ok || !strings.Contains(result.text, "tokenfold") {
+		t.Fatalf("uninstall result = %#v", result)
+	}
+	if _, err := os.Stat(filepath.Join(home, "tokenfold")); !os.IsNotExist(err) {
+		t.Fatalf("tokenfold bundle directory survived uninstall: %v", err)
 	}
 }
 
 func TestUninstallMenuListsInstalledAgentsOnly(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("TERSIO_HOME", home)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	wd := t.TempDir()
+	oldWd, _ := os.Getwd()
+	if err := os.Chdir(wd); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(oldWd) })
 	t.Setenv("PATH", t.TempDir())
 	if items := uninstallItems(); len(items) != 1 || items[0].key != "back" || items[0].hint != "nothing installed" {
 		t.Fatalf("empty PATH uninstall items = %#v", items)
@@ -357,7 +431,7 @@ func TestInstallFlowHonorsMcpNo(t *testing.T) {
 	h := setupPiTUI(t)
 	model := newModel("2.25.31")
 	model.page, model.cursor = "install", 1 // hosts.All[1] is pi
-	model.combo, model.tokenfold, model.codegraph = "lite", "off", "on"
+	model.combo, model.tokenfold, model.codegraph = "off", "off", "off"
 	press := func(m Model) Model {
 		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 		return updated.(Model)
@@ -386,5 +460,83 @@ func TestInstallFlowHonorsMcpNo(t *testing.T) {
 	}
 	if mcpconfig.Present(h) {
 		t.Fatal("choosing No to MCP still wrote the entry")
+	}
+}
+func TestStartupShowsUpdateCheckBeforeMenu(t *testing.T) {
+	model := newModel("2.25.31")
+	view := model.View()
+	if !strings.Contains(view, "Checking npm and GitHub for updates") {
+		t.Fatalf("startup view missing update check:\n%s", view)
+	}
+	if strings.Contains(view, "Install plugin") || strings.Contains(view, "what next?") {
+		t.Fatalf("startup view showed the full menu before checking:\n%s", view)
+	}
+	updated, _ := model.Update(startupMsg{latest: ""})
+	home := updated.(Model)
+	if home.page != "home" || !strings.Contains(home.View(), "Install plugin") {
+		t.Fatalf("startup did not land on home: page %q\n%s", home.page, home.View())
+	}
+	updated, _ = model.Update(startupMsg{latest: "9.9.9"})
+	prompt := updated.(Model)
+	if prompt.page != "update-prompt" || !strings.Contains(prompt.View(), "9.9.9") {
+		t.Fatalf("startup update did not open prompt: page %q\n%s", prompt.page, prompt.View())
+	}
+}
+func TestReinstallPluginManagerHosts(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id, label, envName string
+		mcp                bool
+		removeCmd          string
+		installCmd         string
+	}{
+		{"omp", "Oh My Pi", "OMP_AGENT_DIR", true, "plugin uninstall @krtclcdy/tersio", "plugin install @krtclcdy/tersio"},
+		{"dsh", "DeepSeek Harness", "DSH_HOME", false, "plugin --profile web remove @krtclcdy/tersio", "plugin --profile web add @krtclcdy/tersio"},
+		{"claude", "Claude Code", "CLAUDE_CONFIG_DIR", false, "plugin uninstall tersio@tersio", "plugin install tersio@tersio --scope user"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("TERSIO_HOME", t.TempDir())
+			t.Setenv("TERSIO_SOURCE", root)
+			t.Setenv(tc.envName, t.TempDir())
+			logPath := filepath.Join(t.TempDir(), "calls.log")
+			t.Setenv("FAKE_HOST_LOG", logPath)
+			binDir := t.TempDir()
+			script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FAKE_HOST_LOG\"\n"
+			if err := os.WriteFile(filepath.Join(binDir, tc.id), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", binDir)
+			h, ok := hosts.Find(tc.id)
+			if !ok {
+				t.Fatalf("%s host missing", tc.id)
+			}
+			summary := reinstallHost(h)
+			for _, want := range []string{
+				"Reinstalled " + tc.label + " — ok",
+				"Reinstalled with the host's plugin manager",
+				"Session defaults: saved",
+			} {
+				if !strings.Contains(summary, want) {
+					t.Fatalf("reinstall summary missing %q:\n%s", want, summary)
+				}
+			}
+			if tc.mcp && !strings.Contains(summary, "MCP entry: added") {
+				t.Fatalf("reinstall summary missing MCP entry line:\n%s", summary)
+			}
+			raw, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			if len(lines) != 2 || lines[0] != tc.removeCmd || lines[1] != tc.installCmd {
+				t.Fatalf("reinstall plugin manager calls = %#v", lines)
+			}
+		})
 	}
 }
