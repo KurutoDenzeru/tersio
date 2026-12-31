@@ -15,6 +15,7 @@ import (
 	"github.com/KurutoDenzeru/tersio/internal/install"
 	"github.com/KurutoDenzeru/tersio/internal/mcpconfig"
 	"github.com/KurutoDenzeru/tersio/internal/tree"
+	"github.com/KurutoDenzeru/tersio/internal/update"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -211,7 +212,7 @@ func TestTopLevelVersionVisibilityAndUninstallConfirmation(t *testing.T) {
 	}
 }
 func TestOMPPluginDirs(t *testing.T) {
-	got := ompPluginDirs("/home/tester", "", "relative-omp", "work")
+	got := update.OMPPluginDirs("/home/tester", "", "relative-omp", "work")
 	want := []string{
 		"/home/tester/relative-omp/plugins",
 		"/home/tester/relative-omp/profiles/work/plugins",
@@ -289,11 +290,11 @@ func TestUninstallMenuListsManagedBinaries(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(pony, "package.json"), []byte(`{"version":"1.2.3"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	items := uninstallItems()
+	model := newModel("2.25.31")
+	items := model.uninstallItems()
 	if len(items) != 1 || items[0].key != "binaries" || !strings.Contains(items[0].hint, "tokenfold") || !strings.Contains(items[0].hint, "ponytail") {
 		t.Fatalf("uninstall items = %#v", items)
 	}
-	model := newModel("2.25.31")
 	model.page, model.cursor = "uninstall", 0
 	press := func(m Model) Model {
 		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -331,7 +332,8 @@ func TestUninstallMenuListsInstalledAgentsOnly(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(oldWd) })
 	t.Setenv("PATH", t.TempDir())
-	if items := uninstallItems(); len(items) != 1 || items[0].key != "back" || items[0].hint != "nothing installed" {
+	model := newModel("2.25.31")
+	if items := model.uninstallItems(); len(items) != 1 || items[0].key != "back" || items[0].hint != "nothing installed" {
 		t.Fatalf("empty PATH uninstall items = %#v", items)
 	}
 	bin := t.TempDir()
@@ -339,7 +341,7 @@ func TestUninstallMenuListsInstalledAgentsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	items := uninstallItems()
+	items := model.uninstallItems()
 	if len(items) != 1 || items[0].key != "agents" || !strings.Contains(items[0].hint, "Pi") {
 		t.Fatalf("installed host uninstall items = %#v", items)
 	}
@@ -538,5 +540,34 @@ func TestReinstallPluginManagerHosts(t *testing.T) {
 				t.Fatalf("reinstall plugin manager calls = %#v", lines)
 			}
 		})
+	}
+}
+
+func TestEscDuringBusyClearsBusyAndIgnoresLateResult(t *testing.T) {
+	model := newModel("2.25.31")
+	model.page = "home"
+	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	updated, _ = updated.(Model).Update(tea.KeyMsg{Type: tea.KeyDown})
+	updated, _ = updated.(Model).Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m := updated.(Model)
+	if m.page != "update-checking" || !m.busy {
+		t.Fatalf("expected busy update-checking, got page=%s busy=%v", m.page, m.busy)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.page != "home" || m.busy {
+		t.Fatalf("after Esc page=%s busy=%v", m.page, m.busy)
+	}
+	updated, _ = m.Update(bodyMsg{text: "late result"})
+	m = updated.(Model)
+	if m.page != "home" {
+		t.Fatalf("late result hijacked page: %s", m.page)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	updated, _ = updated.(Model).Update(tea.KeyMsg{Type: tea.KeyUp})
+	updated, _ = updated.(Model).Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if m.page != "install" || strings.Contains(m.View(), "Working…") {
+		t.Fatalf("install stuck after Esc: page=%s view=%q", m.page, m.View())
 	}
 }

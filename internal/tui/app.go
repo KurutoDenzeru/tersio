@@ -65,6 +65,8 @@ type Model struct {
 	combo, tokenfold   string
 	codegraph          string
 	mcp                bool
+	settings           config.Settings
+	cachedRows         []binaryStatus
 }
 
 func newModel(version string) Model {
@@ -72,7 +74,7 @@ func newModel(version string) Model {
 	s.Spinner = spinner.Dot
 	settings := readPluginSettings()
 	return Model{
-		version: version, page: "startup-check", spinner: s,
+		version: version, page: "startup-check", spinner: s, settings: settings,
 		combo:     settings.String("comboDefault", "", "lite"),
 		tokenfold: settings.String("tokenfoldDefault", "", "off"),
 		codegraph: settings.String("codegraphDefault", "", "on"),
@@ -82,7 +84,7 @@ func newModel(version string) Model {
 
 // startupCheckDelay keeps the update-check screen visible long enough to read
 // even when the network answers instantly; a slow probe can extend it to ~5s.
-var startupCheckDelay = 3 * time.Second
+var startupCheckDelay = 800 * time.Millisecond
 
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(m.spinner.Tick, func() tea.Msg {
@@ -182,12 +184,8 @@ func updateAgents(ids []string, version string) {
 
 func doctorReport(version string, args []string) tea.Cmd {
 	return func() tea.Msg {
-		start := time.Now()
 		code := 0
 		text := capture(func() { code = doctor.Report(args, version, false) })
-		if elapsed := time.Since(start); elapsed < 400*time.Millisecond {
-			time.Sleep(400*time.Millisecond - elapsed)
-		}
 		return doctorMsg{text: text, warn: code != 0, prompt: len(args) == 0}
 	}
 }
@@ -325,34 +323,13 @@ func versionFromPackage(path string) string {
 	return strings.TrimPrefix(strings.TrimSpace(version), "v")
 }
 
-func ompPluginDirs(home, configHome, piConfigDir, profile string) []string {
-	root := piConfigDir
-	if root == "" {
-		root = ".omp"
-	}
-	if !filepath.IsAbs(root) {
-		root = filepath.Join(home, root)
-	}
-	if configHome == "" {
-		configHome = filepath.Join(home, ".config")
-	}
-	var out []string
-	for _, base := range []string{root, filepath.Join(configHome, "omp")} {
-		out = append(out, filepath.Join(base, "plugins"))
-		if profile != "" && profile != "default" {
-			out = append(out, filepath.Join(base, "profiles", profile, "plugins"))
-		}
-	}
-	return out
-}
-
 func activeOMPPluginDirs() []string {
 	home, _ := os.UserHomeDir()
 	profile := strings.TrimSpace(os.Getenv("OMP_PROFILE"))
 	if profile == "" {
 		profile = strings.TrimSpace(os.Getenv("PI_PROFILE"))
 	}
-	return ompPluginDirs(home, os.Getenv("XDG_CONFIG_HOME"), os.Getenv("PI_CONFIG_DIR"), profile)
+	return update.OMPPluginDirs(home, os.Getenv("XDG_CONFIG_HOME"), os.Getenv("PI_CONFIG_DIR"), profile)
 }
 
 func ponytailCurrent() string {
@@ -418,6 +395,14 @@ func localBinaryRows() []binaryStatus {
 		{name: "rtk", current: normalizedVersion("rtk", commandVersion("rtk"))},
 		{name: "caveman", current: cavemanCurrent()},
 	}
+}
+
+// cachedBinaryRows returns cached local binary rows, refreshing once.
+func (m *Model) cachedBinaryRows() []binaryStatus {
+	if m.cachedRows == nil {
+		m.cachedRows = localBinaryRows()
+	}
+	return m.cachedRows
 }
 
 func binaryRows(version string) []binaryStatus {
@@ -524,9 +509,9 @@ func binaryLabel(key string) string {
 	return key
 }
 
-func installedManagedBinaries() []item {
+func (m *Model) installedManagedBinaries() []item {
 	byName := map[string]binaryStatus{}
-	for _, row := range localBinaryRows() {
+	for _, row := range m.cachedBinaryRows() {
 		byName[row.name] = row
 	}
 	var out []item
@@ -538,7 +523,7 @@ func installedManagedBinaries() []item {
 	return out
 }
 
-func uninstallItems() []item {
+func (m *Model) uninstallItems() []item {
 	var list []item
 	if installed := hosts.InstalledHosts(); len(installed) > 0 {
 		labels := make([]string, 0, len(installed))
@@ -547,7 +532,7 @@ func uninstallItems() []item {
 		}
 		list = append(list, item{"agents", "AI Agent Harnesses", strings.Join(labels, ", ") + " — pick one next"})
 	}
-	if binaries := installedManagedBinaries(); len(binaries) > 0 {
+	if binaries := m.installedManagedBinaries(); len(binaries) > 0 {
 		labels := make([]string, 0, len(binaries))
 		for _, b := range binaries {
 			labels = append(labels, b.label)
@@ -607,6 +592,13 @@ func yesNoIndex(v bool) int {
 		return 0
 	}
 	return 1
+}
+
+func onOff(yes bool) string {
+	if yes {
+		return "on"
+	}
+	return "off"
 }
 
 func comboIndex(v string) int {
@@ -674,13 +666,13 @@ func (m Model) items() []item {
 	case "update-agents":
 		return agentRows("update", m.version)
 	case "update-binaries":
-		return binaryChoices(m.statuses, readPluginSettings())
+		return binaryChoices(m.statuses, m.settings)
 	case "uninstall":
-		return uninstallItems()
+		return m.uninstallItems()
 	case "uninstall-agents":
 		return agentRows("remove", m.version)
 	case "uninstall-binaries":
-		if binaries := installedManagedBinaries(); len(binaries) > 0 {
+		if binaries := m.installedManagedBinaries(); len(binaries) > 0 {
 			return binaries
 		}
 		return []item{{"back", "Back", "nothing installed"}}
@@ -749,14 +741,16 @@ func (m Model) question() string {
 	return ""
 }
 
-func (m Model) footer() string {
+func (m Model) footerFor(items []item) string {
 	switch m.page {
 	case "dashboard":
 		return "Esc/q stops the dashboard and returns to menu"
 	case "result":
 		return "Enter/Esc back to menu"
+	case "home":
+		return "↑/↓ move · Enter open · q quit"
 	}
-	if len(m.items()) > 0 {
+	if len(items) > 0 {
 		return "↑/↓ move · Enter select · Esc back"
 	}
 	return ""
@@ -786,7 +780,8 @@ func (m Model) home() Model {
 	if m.page == "dashboard" {
 		m = m.stop()
 	}
-	m.page, m.cursor, m.body = "home", m.homeCursor, ""
+	m.page, m.cursor, m.body, m.busy = "home", m.homeCursor, "", false
+	m.cachedRows = nil
 	return m
 }
 
@@ -806,6 +801,9 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case startupMsg:
 		m.latest = msg.latest
+		if m.page != "startup-check" {
+			break
+		}
 		if msg.latest != "" && update.Newer(msg.latest, m.version) {
 			m.homeCursor, m.cursor, m.page = 0, 0, "update-prompt"
 		} else {
@@ -816,33 +814,40 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.statuses, m.busy, m.page, m.cursor = msg.rows, false, "update", 0
 		}
 	case doctorMsg:
-		m.body, m.busy, m.cursor = msg.text, false, 0
+		m.busy = false
+		if m.page == "home" {
+			break
+		}
+		m.body, m.cursor = msg.text, 0
 		if msg.warn && msg.prompt {
 			m.page = "doctor-confirm"
 		} else {
 			m.page = "doctor"
 		}
 	case bodyMsg:
-		m.body, m.busy = msg.text, false
-		if m.page != "dashboard" {
-			m.page = "result"
+		m.busy = false
+		if m.page == "result" || m.page == "dashboard" {
+			m.body = msg.text
 		}
 	case startedMsg:
+		m.busy = false
+		if m.page != "dashboard" {
+			if msg.server != nil {
+				_ = msg.server.Close()
+			}
+			break
+		}
 		if msg.server != nil {
 			m.server = msg.server
 		}
-		m.body, m.busy, m.page = msg.text, false, "dashboard"
+		m.body, m.page = msg.text, "dashboard"
 	case tea.KeyMsg:
 		key := msg.String()
 		if key == "ctrl+c" || (key == "q" && (m.page == "home" || m.page == "startup-check")) {
 			return m.stop(), tea.Quit
 		}
 		if key == "esc" || key == "q" {
-			if m.page == "dashboard" {
-				m = m.stop()
-			}
-			m.page, m.cursor, m.body = "home", m.homeCursor, ""
-			return m, nil
+			return m.home(), nil
 		}
 		switch key {
 		case "up", "k":
@@ -878,7 +883,7 @@ func (m Model) enter() (tea.Model, tea.Cmd) {
 		case "update":
 			return m.start("update-checking", checkUpdates(m.version))
 		case "uninstall":
-			m.page, m.statuses = key, localBinaryRows()
+			m.page, m.statuses = key, m.cachedBinaryRows()
 			return m, nil
 		case "doctor":
 			return m.start("doctor-run", doctorReport(m.version, nil))
@@ -907,10 +912,10 @@ func (m Model) enter() (tea.Model, tea.Cmd) {
 		m.combo = key
 		m.page, m.cursor = "install-tokenfold", yesNoIndex(m.tokenfold == "on")
 	case "install-tokenfold":
-		m.tokenfold = map[bool]string{true: "on", false: "off"}[key == "yes"]
+		m.tokenfold = onOff(key == "yes")
 		m.page, m.cursor = "install-codegraph", yesNoIndex(m.codegraph == "on")
 	case "install-codegraph":
-		m.codegraph = map[bool]string{true: "on", false: "off"}[key == "yes"]
+		m.codegraph = onOff(key == "yes")
 		m.page, m.cursor = "install-mcp", 0
 	case "install-mcp":
 		m.mcp = key == "yes"
@@ -933,7 +938,7 @@ func (m Model) enter() (tea.Model, tea.Cmd) {
 			m.page, m.cursor = "update-agents", 0
 		case "binaries":
 			if len(m.statuses) == 0 {
-				m.statuses = localBinaryRows()
+				m.statuses = m.cachedBinaryRows()
 			}
 			m.page, m.cursor = "update-binaries", firstStale(m.statuses)
 		}
@@ -948,10 +953,6 @@ func (m Model) enter() (tea.Model, tea.Cmd) {
 		}
 		return m.start("result", runCmd(func() { updateAgents(ids, m.version) }))
 	case "update-binaries":
-		if key == "back" || key == "" {
-			m.page, m.cursor = "update", 0
-			return m, nil
-		}
 		m.binaryTarget = key
 		m.page, m.cursor = "update-binary-confirm", 0
 	case "update-binary-confirm":
@@ -1029,13 +1030,15 @@ func (m Model) View() string {
 		b.WriteString(m.spinner.View() + " Checking npm and GitHub for updates…\n")
 		return fitView(b.String(), m.width, m.height)
 	}
-	status := formatCliStatus(readPluginSettings())
+	status := formatCliStatus(m.settings)
 	if m.width > 0 {
 		status = wrapPlain(status, m.width)
 	}
+	items := m.items()
+	footer := m.footerFor(items)
 	if m.page == "home" {
 		fmt.Fprintf(&b, "Tersio %s — what next?\n%s\n\n", m.version, status)
-		m.renderItems(&b, m.items(), "↑/↓ move · Enter open · q quit")
+		m.renderItems(&b, items, footer)
 		return fitView(b.String(), m.width, m.height)
 	}
 	fmt.Fprintf(&b, "Tersio %s — %s\n%s\n\n", m.version, m.pageTitle(), status)
@@ -1048,21 +1051,21 @@ func (m Model) View() string {
 		if question != "" {
 			b.WriteString(question + "\n\n")
 		}
-		m.renderItems(&b, m.items(), m.footer())
+		m.renderItems(&b, items, footer)
 		return fitView(b.String(), m.width, m.height)
 	}
 	if m.busy {
 		b.WriteString(m.spinner.View() + " " + m.busyLabel() + "\n")
-	} else if len(m.items()) > 0 {
+	} else if len(items) > 0 {
 		if question != "" {
 			b.WriteString(question + "\n\n")
 		}
-		m.renderItems(&b, m.items(), m.footer())
+		m.renderItems(&b, items, footer)
 		return fitView(b.String(), m.width, m.height)
 	} else {
 		b.WriteString(m.body + "\n")
 	}
-	if footer := m.footer(); footer != "" {
+	if footer != "" {
 		b.WriteString("\n" + footer)
 	}
 	return fitView(b.String(), m.width, m.height)
@@ -1157,21 +1160,6 @@ func fitView(text string, width, height int) string {
 	return strings.Join(lines, "\n")
 }
 
-func comboPreset(level string) (string, bool, string) {
-	switch level {
-	case "off":
-		return "off", false, "off"
-	case "lite":
-		return "lite", true, "lite"
-	case "balanced":
-		return "full", true, "full"
-	case "max":
-		return "ultra", true, "ultra"
-	default:
-		return "", false, ""
-	}
-}
-
 func mergePluginSettings(legacy, current config.Settings) config.Settings {
 	merged := make(config.Settings, len(legacy)+len(current))
 	for key, value := range legacy {
@@ -1247,23 +1235,16 @@ func readPluginSettings() config.Settings {
 
 func formatCliStatus(settings config.Settings) string {
 	combo := settings.String("comboDefault", "", "off")
-	caveman := settings.String("cavemanDefault", "", "off")
-	rtk := settings.Bool("rtkDefault", "", false)
-	ponytail := settings.String("ponytailDefault", "", "off")
-	tokenfoldMode := settings.String("tokenfoldDefault", "", "off")
-	codegraphMode := settings.String("codegraphDefault", "", "on")
-	presetCaveman, presetRTK, presetPonytail := comboPreset(combo)
+	states := binaryStates(settings)
 	label := strings.ToUpper(combo)
-	if !presetRTK && combo != "off" || presetCaveman != caveman || presetRTK != rtk || presetPonytail != ponytail {
-		label = "CUSTOM"
-	}
-	if label == "OFF" && caveman == "off" && !rtk && ponytail == "off" && tokenfoldMode == "off" && codegraphMode == "off" {
+	allOff := states["caveman"] == "OFF" && states["rtk"] == "OFF" && states["tokenfold"] == "OFF" && states["ponytail"] == "OFF" && states["codegraph"] == "OFF"
+	if allOff {
 		return "🧩 OFF"
 	}
-	if label == "OFF" {
+	presetCaveman, presetRTK, presetPonytail := install.ComboPreset(combo)
+	if combo == "off" || presetCaveman != strings.ToLower(states["caveman"]) || presetRTK != (states["rtk"] == "ON") || presetPonytail != strings.ToLower(states["ponytail"]) {
 		label = "CUSTOM"
 	}
-	states := binaryStates(settings)
 	return fmt.Sprintf("🧩 %s | 🪨 caveman:%s | 🗜️ rtk:%s | 🍃 tokenfold:%s | 🧠 ponytail:%s | 🕸️ codegraph:%s",
 		label, states["caveman"], states["rtk"], states["tokenfold"], states["ponytail"], states["codegraph"])
 }
