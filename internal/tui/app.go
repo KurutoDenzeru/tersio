@@ -31,6 +31,7 @@ import (
 	"github.com/KurutoDenzeru/tersio/internal/update"
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type item struct{ key, label, hint string }
@@ -51,6 +52,7 @@ type startedMsg struct {
 type Model struct {
 	version, page         string
 	cursor, homeCursor    int
+	width, height         int
 	body                  string
 	busy, startupChecking bool
 	latest                string
@@ -472,32 +474,8 @@ func binaryChoices(rows []binaryStatus) []item {
 	}
 }
 
-var managedBinaries = []struct{ name, label string }{
-	{"tokenfold", "Tokenfold"},
-	{"codegraph", "CodeGraph"},
-	{"ponytail", "Ponytail"},
-	{"caveman", "Caveman"},
-}
-
-func managedRows(rows []binaryStatus) []item {
-	byName := make(map[string]binaryStatus, len(rows))
-	for _, row := range rows {
-		byName[row.name] = row
-	}
-	var out []item
-	for _, m := range managedBinaries {
-		if row, ok := byName[m.name]; ok && row.current != "" {
-			out = append(out, item{m.name, m.label, "current " + row.current})
-		}
-	}
-	return out
-}
-
-func uninstallItemsFor(rows []binaryStatus) []item {
+func uninstallItems() []item {
 	var list []item
-	if len(managedRows(rows)) > 0 {
-		list = append(list, item{"binaries", "Binaries", "review installed managed packages and versions"})
-	}
 	if installed := hosts.InstalledHosts(); len(installed) > 0 {
 		labels := make([]string, 0, len(installed))
 		for _, h := range installed {
@@ -509,28 +487,6 @@ func uninstallItemsFor(rows []binaryStatus) []item {
 		list = append(list, item{"back", "Back", "nothing installed"})
 	}
 	return list
-}
-
-func uninstallBinaryRows(rows []binaryStatus) []item {
-	if out := managedRows(rows); len(out) > 0 {
-		return out
-	}
-	return []item{{"tokenfold", "Tokenfold", "not installed"}}
-}
-
-func removeManagedPackages() {
-	for _, dir := range []string{
-		filepath.Join(config.Home(), "tokenfold", "bundles"),
-		filepath.Join(config.Home(), "codegraph", "bundles"),
-		filepath.Join(config.Home(), "ponytail"),
-	} {
-		_ = os.RemoveAll(dir)
-	}
-	for _, h := range hosts.InstalledHosts() {
-		if dir := h.ExtensionsDir(); dir != "" {
-			_ = os.RemoveAll(filepath.Join(dir, "caveman"))
-		}
-	}
 }
 
 func runBinaryAction(name string) {
@@ -649,10 +605,7 @@ func (m Model) items() []item {
 	case "update-binaries":
 		return binaryChoices(m.statuses)
 	case "uninstall":
-		return uninstallItemsFor(m.statuses)
-	case "uninstall-binaries-confirm":
-		rows := uninstallBinaryRows(m.statuses)
-		return append(rows, item{"confirm", "Remove managed packages", "press Enter to remove; Esc returns to Uninstall"})
+		return uninstallItems()
 	case "uninstall-agents":
 		return agentRows("remove", m.version)
 	case "doctor":
@@ -662,24 +615,23 @@ func (m Model) items() []item {
 }
 
 var pageTitles = map[string]string{
-	"install-confirm":            "INSTALL",
-	"install-combo":              "INSTALL",
-	"install-tokenfold":          "INSTALL",
-	"install-codegraph":          "INSTALL",
-	"install-mcp":                "INSTALL",
-	"update-prompt":              "UPDATE",
-	"update-agents":              "UPDATE AI AGENT HARNESSES",
-	"update-binaries":            "SELECT BINARY ACTION",
-	"uninstall-confirm":          "UNINSTALL",
-	"uninstall-agents":           "UNINSTALL AI AGENT HARNESSES",
-	"uninstall-binaries-confirm": "REVIEW BINARY REMOVAL",
-	"update-checking":            "UPDATE",
-	"update":                     "UPDATE",
-	"doctor-confirm":             "DOCTOR",
-	"doctor-run":                 "DOCTOR",
-	"doctor":                     "DOCTOR",
-	"dashboard":                  "DASHBOARD",
-	"result":                     "RESULT",
+	"install-confirm":   "INSTALL",
+	"install-combo":     "INSTALL",
+	"install-tokenfold": "INSTALL",
+	"install-codegraph": "INSTALL",
+	"install-mcp":       "INSTALL",
+	"update-prompt":     "UPDATE",
+	"update-agents":     "UPDATE AI AGENT HARNESSES",
+	"update-binaries":   "SELECT BINARY ACTION",
+	"uninstall-confirm": "UNINSTALL",
+	"uninstall-agents":  "UNINSTALL AI AGENT HARNESSES",
+	"update-checking":   "UPDATE",
+	"update":            "UPDATE",
+	"doctor-confirm":    "DOCTOR",
+	"doctor-run":        "DOCTOR",
+	"doctor":            "DOCTOR",
+	"dashboard":         "DASHBOARD",
+	"result":            "RESULT",
 }
 
 func (m Model) pageTitle() string {
@@ -762,6 +714,9 @@ func (m Model) start(page string, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 
 func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
 	case spinner.TickMsg:
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
@@ -912,19 +867,11 @@ func (m Model) enter() (tea.Model, tea.Cmd) {
 		return m.start("result", runCmd(func() { runBinaryAction(key) }))
 	case "uninstall":
 		switch key {
-		case "binaries":
-			m.statuses = localBinaryRows()
-			m.page, m.cursor = "uninstall-binaries-confirm", 0
 		case "agents":
 			m.page, m.cursor = "uninstall-agents", 0
 		case "back":
 			return m.home(), nil
 		}
-	case "uninstall-binaries-confirm":
-		if key != "confirm" {
-			return m, nil
-		}
-		return m.start("result", runCmd(removeManagedPackages))
 	case "uninstall-agents":
 		m.targetAll = key == "all"
 		if !m.targetAll {
@@ -962,41 +909,51 @@ func (m Model) enter() (tea.Model, tea.Cmd) {
 
 func (m Model) View() string {
 	var b strings.Builder
-	b.WriteString(ui.WelcomeBox() + "\n")
+	b.WriteString(ui.Welcome(m.width, m.height) + "\n")
 	status := formatCliStatus(readPluginSettings())
+	if m.width > 0 {
+		status = wrapPlain(status, m.width)
+	}
 	if m.page == "home" {
 		fmt.Fprintf(&b, "Tersio %s — what next?\n%s\n", m.version, status)
 		if m.startupChecking {
 			b.WriteString(m.spinner.View() + " Checking npm and GitHub for updates…\n")
 		}
 		b.WriteString("\n")
-		return m.renderItems(&b, m.items(), "↑/↓ move · Enter open · q quit")
+		m.renderItems(&b, m.items(), "↑/↓ move · Enter open · q quit")
+		return fitView(b.String(), m.width, m.height)
 	}
 	fmt.Fprintf(&b, "Tersio %s — %s\n%s\n\n", m.version, m.pageTitle(), status)
+	question := m.question()
+	if question != "" && m.width > 0 {
+		question = wrapPlain(question, m.width)
+	}
 	if m.page == "doctor" || m.page == "doctor-confirm" {
 		b.WriteString(m.body + "\n\n")
-		if q := m.question(); q != "" {
-			b.WriteString(q + "\n\n")
+		if question != "" {
+			b.WriteString(question + "\n\n")
 		}
-		return m.renderItems(&b, m.items(), m.footer())
+		m.renderItems(&b, m.items(), m.footer())
+		return fitView(b.String(), m.width, m.height)
 	}
 	if m.busy {
 		b.WriteString(m.spinner.View() + " " + m.busyLabel() + "\n")
 	} else if len(m.items()) > 0 {
-		if q := m.question(); q != "" {
-			b.WriteString(q + "\n\n")
+		if question != "" {
+			b.WriteString(question + "\n\n")
 		}
-		return m.renderItems(&b, m.items(), m.footer())
+		m.renderItems(&b, m.items(), m.footer())
+		return fitView(b.String(), m.width, m.height)
 	} else {
 		b.WriteString(m.body + "\n")
 	}
 	if footer := m.footer(); footer != "" {
 		b.WriteString("\n" + footer)
 	}
-	return b.String()
+	return fitView(b.String(), m.width, m.height)
 }
 
-func (m Model) renderItems(b *strings.Builder, list []item, footer string) string {
+func (m Model) renderItems(b *strings.Builder, list []item, footer string) {
 	for i, x := range list {
 		mark := "○"
 		if i == m.cursor {
@@ -1005,7 +962,80 @@ func (m Model) renderItems(b *strings.Builder, list []item, footer string) strin
 		fmt.Fprintf(b, "%s %s (%s)\n", mark, x.label, x.hint)
 	}
 	b.WriteString("\n" + footer)
-	return b.String()
+}
+
+// wrapPlain word-wraps plain text to width, leaving ANSI-free lines intact.
+func wrapPlain(text string, width int) string {
+	if width <= 0 {
+		return text
+	}
+	var out []string
+	for _, paragraph := range strings.Split(text, "\n") {
+		words := strings.Fields(paragraph)
+		if len(words) == 0 {
+			out = append(out, "")
+			continue
+		}
+		line := words[0]
+		for _, word := range words[1:] {
+			if ansi.StringWidth(line)+1+ansi.StringWidth(word) > width {
+				out = append(out, line)
+				line = word
+			} else {
+				line += " " + word
+			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+// fitView keeps every line within the terminal width and height. On overflow it
+// scrolls the list window around the selected row and keeps the footer visible.
+func fitView(text string, width, height int) string {
+	lines := strings.Split(text, "\n")
+	if width > 0 {
+		for i, line := range lines {
+			if ansi.StringWidth(line) <= width {
+				continue
+			}
+			tail := ""
+			if width > 1 {
+				tail = "…"
+			}
+			lines[i] = ansi.Truncate(line, width, tail)
+		}
+	}
+	if height > 0 && len(lines) > height {
+		last := lines[len(lines)-1]
+		content := lines[:len(lines)-1]
+		room := height - 1
+		if room < 1 {
+			room = 1
+		}
+		start := 0
+		for i, line := range content {
+			if strings.Contains(line, "● ") {
+				start = i - room/2
+				break
+			}
+		}
+		if start < 0 {
+			start = 0
+		}
+		if start+room > len(content) {
+			start = len(content) - room
+		}
+		if start < 0 {
+			start = 0
+		}
+		end := start + room
+		if end > len(content) {
+			end = len(content)
+		}
+		lines = append(append([]string{}, content[start:end]...), last)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func comboPreset(level string) (string, bool, string) {

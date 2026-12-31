@@ -2,6 +2,8 @@ package tui
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -9,7 +11,11 @@ import (
 	"github.com/KurutoDenzeru/tersio/internal/config"
 	"github.com/KurutoDenzeru/tersio/internal/dashboard"
 	"github.com/KurutoDenzeru/tersio/internal/hosts"
+	"github.com/KurutoDenzeru/tersio/internal/install"
+	"github.com/KurutoDenzeru/tersio/internal/mcpconfig"
+	"github.com/KurutoDenzeru/tersio/internal/tree"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestQuitReleasesDashboardPort(t *testing.T) {
@@ -41,7 +47,7 @@ func TestQuitReleasesDashboardPort(t *testing.T) {
 }
 
 func TestViewRendersMenuPagesWithoutCopyingBuilder(t *testing.T) {
-	for _, tt := range []struct{ name, page, want string }{{"home", "home", "Install"}, {"update", "update", "Select binaries"}, {"uninstall", "uninstall", "Binaries"}} {
+	for _, tt := range []struct{ name, page, want string }{{"home", "home", "Install"}, {"update", "update", "Select binaries"}, {"uninstall", "uninstall", "UNINSTALL"}} {
 		t.Run(tt.name, func(t *testing.T) {
 			model := newModel("2.25.31")
 			model.page = tt.page
@@ -157,19 +163,6 @@ func TestVersionAwareRows(t *testing.T) {
 	if rows2[0].hint != "version unknown" || rows2[1].hint != "version unknown" {
 		t.Fatalf("both hosts should show version unknown: %#v", rows2)
 	}
-	uninstall := uninstallBinaryRows([]binaryStatus{{name: "tokenfold", current: "1.2.3"}, {name: "codegraph", current: "4.5"}, {name: "rtk"}})
-	if len(uninstall) != 2 || uninstall[0].key != "tokenfold" || uninstall[0].hint != "current 1.2.3" || uninstall[1].key != "codegraph" {
-		t.Fatalf("uninstall review should show managed Tokenfold and CodeGraph: %#v", uninstall)
-	}
-	if strings.Contains(strings.Join([]string{uninstall[0].label, uninstall[1].label}, " "), "RTK") {
-		t.Fatal("uninstall review claims RTK is removed")
-	}
-	if got := uninstallBinaryRows(nil); len(got) != 1 || got[0].hint != "not installed" {
-		t.Fatalf("missing Tokenfold status = %#v", got)
-	}
-	if strings.Contains(uninstallItemsFor([]binaryStatus{{name: "tokenfold", current: "1.2.3"}})[0].hint, "1.2.3") {
-		t.Fatal("top-level uninstall leaked binary version")
-	}
 }
 func TestTopLevelVersionVisibilityAndUninstallConfirmation(t *testing.T) {
 	model := newModel("2.25.30")
@@ -181,33 +174,13 @@ func TestTopLevelVersionVisibilityAndUninstallConfirmation(t *testing.T) {
 		}
 	}
 	model.page = "uninstall"
-	var updated tea.Model
-	var cmd tea.Cmd
-	model.statuses = []binaryStatus{{name: "tokenfold", current: "1.2.0", latest: "1.3.0"}}
-	model.cursor = 0
 	for _, version := range []string{"1.2.0", "1.3.0"} {
 		if strings.Contains(model.View(), version) {
 			t.Errorf("top-level uninstall exposed %s", version)
 		}
 	}
-	localRows := uninstallBinaryRows(localBinaryRows())
-	updated, cmd = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	got := updated.(Model)
-	if got.page != "uninstall-binaries-confirm" || cmd != nil {
-		t.Fatal("binaries did not open review")
-	}
-	if !strings.Contains(got.View(), localRows[0].label) || !strings.Contains(got.View(), localRows[0].hint) {
-		t.Fatalf("review missing local package %+v: %s", localRows[0], got.View())
-	}
-	updated, cmd = got.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd != nil || updated.(Model).page != "uninstall-binaries-confirm" {
-		t.Fatal("package row should only select")
-	}
-	got = updated.(Model)
-	got.cursor = len(uninstallBinaryRows(got.statuses))
-	updated, cmd = got.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd == nil || updated.(Model).page != "result" {
-		t.Fatal("explicit confirmation did not start removal")
+	if strings.Contains(model.View(), "Binaries") {
+		t.Fatalf("uninstall still offers managed package removal: %s", model.View())
 	}
 }
 func TestOMPPluginDirs(t *testing.T) {
@@ -270,16 +243,55 @@ func TestEveryPageShowsBannerAndStatus(t *testing.T) {
 	}
 }
 
-func TestUninstallMenuIsDynamicAndDropsEverything(t *testing.T) {
+func TestUninstallMenuDropsManagedPackages(t *testing.T) {
 	model := newModel("2.25.31")
 	model.page = "uninstall"
 	model.statuses = []binaryStatus{{name: "tokenfold", current: "1.0"}}
 	view := model.View()
-	if strings.Contains(view, "Everything") {
-		t.Fatalf("uninstall still offers Everything:\n%s", view)
+	for _, forbidden := range []string{"Everything", "Binaries", "Remove managed packages"} {
+		if strings.Contains(view, forbidden) {
+			t.Fatalf("uninstall still offers %q:\n%s", forbidden, view)
+		}
 	}
-	if !strings.Contains(view, "Binaries") {
-		t.Fatalf("uninstall missing installed binaries:\n%s", view)
+}
+
+func TestUninstallMenuListsInstalledAgentsOnly(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	if items := uninstallItems(); len(items) != 1 || items[0].key != "back" || items[0].hint != "nothing installed" {
+		t.Fatalf("empty PATH uninstall items = %#v", items)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "pi"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	items := uninstallItems()
+	if len(items) != 1 || items[0].key != "agents" || !strings.Contains(items[0].hint, "Pi") {
+		t.Fatalf("installed host uninstall items = %#v", items)
+	}
+}
+
+func TestWindowSizeMsgMakesViewFit(t *testing.T) {
+	for _, size := range []struct{ width, height int }{{80, 24}, {60, 20}, {40, 12}, {20, 8}, {10, 5}} {
+		model := newModel("2.25.31")
+		updated, _ := model.Update(tea.WindowSizeMsg{Width: size.width, Height: size.height})
+		got := updated.(Model)
+		if got.width != size.width || got.height != size.height {
+			t.Fatalf("window size = %dx%d, want %dx%d", got.width, got.height, size.width, size.height)
+		}
+		for _, page := range []string{"home", "update", "uninstall", "install-confirm"} {
+			got.page = page
+			view := got.View()
+			lines := strings.Split(view, "\n")
+			if len(lines) > size.height {
+				t.Errorf("%s at %dx%d has %d lines, want <= %d:\n%s", page, size.width, size.height, len(lines), size.height, view)
+			}
+			for i, line := range lines {
+				if w := ansi.StringWidth(line); w > size.width {
+					t.Errorf("%s at %dx%d line %d width %d > %d: %q", page, size.width, size.height, i, w, size.width, line)
+				}
+			}
+		}
 	}
 }
 
@@ -302,5 +314,77 @@ func TestDoctorPromptsYesNoWhenIssues(t *testing.T) {
 	updated, cmd = got.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if updated.(Model).page != "doctor" || cmd != nil {
 		t.Fatal("no did not return to doctor report")
+	}
+}
+
+func setupPiTUI(t *testing.T) hosts.Host {
+	t.Helper()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TERSIO_HOME", t.TempDir())
+	t.Setenv("TERSIO_SOURCE", root)
+	t.Setenv("PI_CODING_AGENT", "true")
+	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+	h, ok := hosts.Find("pi")
+	if !ok {
+		t.Fatal("pi host missing")
+	}
+	return h
+}
+
+func TestReinstallSummaryReportsTreeAndMcp(t *testing.T) {
+	h := setupPiTUI(t)
+	if code := install.Run([]string{"--host", "pi", "--yes"}); code != 0 {
+		t.Fatalf("install exit = %d", code)
+	}
+	summary := reinstallHost(h)
+	for _, want := range []string{
+		"Reinstalled Pi — ok",
+		"Removed:",
+		"Installed:",
+		"MCP entry: present",
+		"Session defaults: saved",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("reinstall summary missing %q:\n%s", want, summary)
+		}
+	}
+}
+
+func TestInstallFlowHonorsMcpNo(t *testing.T) {
+	h := setupPiTUI(t)
+	model := newModel("2.25.31")
+	model.page, model.cursor = "install", 1 // hosts.All[1] is pi
+	model.combo, model.tokenfold, model.codegraph = "lite", "off", "on"
+	press := func(m Model) Model {
+		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		return updated.(Model)
+	}
+	m := press(model)
+	if m.page != "install-confirm" {
+		t.Fatalf("install confirm page = %q", m.page)
+	}
+	for _, want := range []string{"install-combo", "install-tokenfold", "install-codegraph", "install-mcp"} {
+		m = press(m)
+		if m.page != want {
+			t.Fatalf("install flow page = %q, want %q", m.page, want)
+		}
+	}
+	m.cursor = 1 // No to MCP
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if m.page != "result" || cmd == nil {
+		t.Fatalf("install did not finish: page %q cmd %v", m.page, cmd != nil)
+	}
+	if _, ok := cmd().(bodyMsg); !ok {
+		t.Fatal("install command did not return output")
+	}
+	if len(tree.Missing(h)) != 0 {
+		t.Fatal("install flow did not write the tree")
+	}
+	if mcpconfig.Present(h) {
+		t.Fatal("choosing No to MCP still wrote the entry")
 	}
 }

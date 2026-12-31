@@ -187,6 +187,18 @@ func WelcomeBox() string {
 	return Note(strings.Join(rows, "\n"))
 }
 
+// Welcome picks the header that fits the terminal: the boxed art when there is
+// room, a compact note on small widths or heights.
+func Welcome(width, height int) string {
+	if (width > 0 && width < 62) || (height > 0 && height < 16) {
+		if width > 0 && width < 33 {
+			return "✂ tersio"
+		}
+		return Note("✂ tersio - AI agent toolkit")
+	}
+	return WelcomeBox()
+}
+
 // PrintWelcome prints the scissor banner and the three tips, on a terminal only.
 // It is a no-op when dryRun is set or stdout is not a terminal, so piped output stays byte-identical.
 func PrintWelcome(version string, dryRun bool) {
