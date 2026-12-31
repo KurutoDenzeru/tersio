@@ -168,6 +168,7 @@ Two resources answer without using a tool: `tersio://settings` and `tersio://hos
 Mode switches live on their own commands; bare `/tersio` prints status. A switch also saves the default for the next session, while reopening a session restores the entries that session already carries. Every mode command, and every session start, prints the status line:
 
 ```
+🧩 LITE | 🪨 caveman:LITE | 🗜️ rtk:ON | 🍃 tokenfold:ON | 🧠 ponytail:LITE | 🕸️ codegraph:ON
 ```
 
 It is display-only — it never enters the model context, so it costs the session nothing.
@@ -192,6 +193,7 @@ Shared, and identical for every host:
 
 | What | Path |
 |---|---|
+| Session defaults | `~/.tersio/settings.json` — combo, caveman, rtk, ponytail, tokenfold, codegraph, status line (`statusVisible`), and currency. `hosts.<agent>` overrides one agent; `inherit` restores the shared value |
 | RTK binary | Not Tersio's: whatever `rtk` resolves to on `PATH` (or `~/.bun/bin`). rtk installs and updates it |
 | Ledger and caches | `~/.tersio/usage.db` — usage rows, prices, scorecard, state, Tokenfold records, and layout. Local only |
 | Activity log | `~/.tersio/activity.jsonl` — one line per change, as the Logs page reads it |
