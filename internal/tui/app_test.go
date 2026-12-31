@@ -61,6 +61,13 @@ func TestViewRendersMenuPagesWithoutCopyingBuilder(t *testing.T) {
 	}
 }
 func TestHostPagesRenderSingleChoiceLists(t *testing.T) {
+	bin := t.TempDir()
+	for _, name := range []string{"pi", "pi.exe"} {
+		if err := os.WriteFile(filepath.Join(bin, name), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
 	for _, page := range []string{"install", "reinstall", "update-agents", "uninstall-agents"} {
 		t.Run(page, func(t *testing.T) {
 			model := newModel("2.25.31")
