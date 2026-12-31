@@ -27,8 +27,6 @@ export interface HostCap {
   rtkAgent: string | null;
   /** The Tersio plugin owns rtk's rewrite; no separate rtk entry exists. */
   rtkPlugin?: boolean;
-  /** rtk has no agent for this host, so copy the named host's hook. */
-  rtkCopyFrom?: HostId;
   /** Tokenfold can route this host when its provider endpoint points at the proxy. */
   tokenfold: boolean;
   /** The Tokenfold route is written to this host's config and survives a restart. */
@@ -96,7 +94,8 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     removeCmd: 'pi remove npm:@krtclcdy/tersio',
     mcp: 'mcpServers',
     mcpFile: () => path.join(piAgentDir(), 'mcp.json'),
-    rtkAgent: 'pi',
+    rtkAgent: null,
+    rtkPlugin: true,
     tokenfold: true,
     trim2: true,
   },
@@ -122,8 +121,8 @@ export const HOST_CAPS: Record<HostId, HostCap> = {
     removeCmd: 'pig remove npm:@krtclcdy/tersio',
     mcp: 'mcpServers',
     mcpFile: () => path.join(pigAgentDir(), 'mcp.json'),
-    rtkAgent: 'pi',
-    rtkCopyFrom: 'pi',
+    rtkAgent: null,
+    rtkPlugin: true,
     tokenfold: true,
     trim2: true,
   },

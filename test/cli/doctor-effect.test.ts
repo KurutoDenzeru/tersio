@@ -87,11 +87,11 @@ test('tokenfold-effect never sends the payload beyond loopback', async () => {
 test('duplicate rtk hook is reported only when the legacy file exists and the Tersio hook is on', () => {
   const omp = mkdtempSync(path.join(os.tmpdir(), 'tersio-dup-'));
   dirs.push(omp);
-  expect(duplicateRtkHook(omp, true)).toBeNull();
+  expect(duplicateRtkHook([omp], true)).toBeNull();
   mkdirSync(path.join(omp, 'extensions'));
   const legacy = path.join(omp, 'extensions', 'rtk.ts');
   writeFileSync(legacy, '// legacy', 'utf8');
-  expect(duplicateRtkHook(omp, true)).toBe(legacy);
-  expect(duplicateRtkHook(omp, false)).toBeNull();
-  expect(duplicateRtkHook(null, true)).toBeNull();
+  expect(duplicateRtkHook([omp], true)).toBe(legacy);
+  expect(duplicateRtkHook([omp], false)).toBeNull();
+  expect(duplicateRtkHook([null], true)).toBeNull();
 });

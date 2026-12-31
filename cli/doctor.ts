@@ -207,11 +207,15 @@ async function tokenfoldEffect(proxyUrl: string): Promise<TokenfoldEffect> {
   return { kind: 'ok', detail: `${counts} (-${saved}%), sentinel kept` };
 }
 
-/** The legacy installer hook at `<omp>/extensions/rtk.ts`, when Tersio's rtk hook is on for omp: both rewrite bash. */
-function duplicateRtkHook(ompDir: string | null, rtkOn: boolean): string | null {
-  if (ompDir === null || !rtkOn) return null;
-  const legacy = path.join(ompDir, 'extensions', 'rtk.ts');
-  return existsSync(legacy) ? legacy : null;
+/** The installer hook at `<agent>/extensions/rtk.ts`, when Tersio's rtk hook is on for that host: both rewrite bash. */
+function duplicateRtkHook(dirs: ReadonlyArray<string | null>, rtkOn: boolean): string | null {
+  if (!rtkOn) return null;
+  for (const dir of dirs) {
+    if (dir === null) continue;
+    const legacy = path.join(dir, 'extensions', 'rtk.ts');
+    if (existsSync(legacy)) return legacy;
+  }
+  return null;
 }
 
 // Session defaults come from tersio's store; naming the source keeps a harness from reading as a second default.
@@ -536,8 +540,8 @@ async function runDoctor(recheck = false): Promise<DoctorSummary> {
   const rtkUrl = process.env.TERSIO_RTK_URL || RTK_RELEASE_API;
   const rtkGap = await latestGap(rtkUrl, normalizeRtkVersion(rtkVersion ?? undefined), 'tag_name');
   if (rtkGap) console.log(`  —  RTK version: ${rtkGap} · update it with rtk's own installer`);
-  // Tersio's rtk hook and the legacy installer hook both rewrite bash for omp.
-  const legacyRtk = duplicateRtkHook(ompDir, readRtkDefault('omp'));
+  // Tersio's rtk hook and the installer hook both rewrite bash, on every host whose tree Tersio owns.
+  const legacyRtk = duplicateRtkHook([ompDir, piAgentDir(), pigAgentDir()], readRtkDefault('omp'));
   if (legacyRtk !== null)
     warnLine(
       'rtk-duplicate-hook',

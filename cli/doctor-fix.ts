@@ -336,6 +336,9 @@ async function fixRegistrations(agentDir: string, pluginsDir: string): Promise<v
     'retired mode reinforcement',
     { dryRun, verbose },
   );
+  // The legacy rtk hook is gone or generated: its config line would name a missing module.
+  if (!existsSync(path.join(extDir, 'rtk.ts')))
+    await removeExtensionFromConfig(configPath, path.join(extDir, 'rtk.ts'), 'stale rtk hook', { dryRun, verbose });
   const pkgPath = path.join(pluginsDir, 'package.json');
   const pkg = await readPluginsPackage(pkgPath);
   // The exact version: a range lets npm install a release this CLI never wrote. A linked checkout takes no pin.
