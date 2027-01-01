@@ -76,7 +76,7 @@ jobs:
             || gh release create "${GITHUB_REF_NAME}" install.sh install.ps1 \
               tersio-npm.tgz --generate-notes --repo "${GITHUB_REPOSITORY}"
       - name: Publish to npm
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
