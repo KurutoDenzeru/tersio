@@ -89,7 +89,7 @@
     "@clack/prompts": "^1.8.1"
   },
   "devDependencies": {
-    "@opencode/plugin": "^2.2.6",
+    "@opencode/plugin": "^2.7.0",
     "@types/node": "^26.6.6",
     "happy-dom": "^21.0.4",
     "oxfmt": "0.80.0",
